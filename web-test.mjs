@@ -38,6 +38,38 @@ try{
   await page.mouse.click(1344,852);
   await page.waitForTimeout(900);
   await page.screenshot({path:'editor.png'});
+  // Use a second, unauthenticated tab to confirm that a write from the
+  // Flutter editor reaches the server and becomes visible to a spectator.
+  const watcher = await browser.newPage({viewport:{width:1440,height:900}});
+  const snapshot=()=>watcher.waitForResponse(r=>r.url()===base+'/v1/public' && r.ok());
+  const first=snapshot();
+  await watcher.goto(base+'/');
+  await first;
+  await page.mouse.click(1188,740);
+  await page.waitForTimeout(800);
+  await page.screenshot({path:'subject.png'});
+  await page.locator('flt-semantics-placeholder').evaluate(el=>el.click());
+  const clickText=async label=>{
+    const control=page.getByText(label,{exact:false}).last();
+    await control.waitFor({state:'attached',timeout:6000});
+    const box=await control.boundingBox();
+    assert.ok(box);
+    await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+    await page.waitForTimeout(650);
+  };
+  await clickText('自定义填写作业');
+  await page.screenshot({path:'custom.png'});
+  await clickText('试卷');
+  const saved=page.waitForResponse(r=>r.request().method()==='PUT' && r.url()===base+'/v1/homework');
+  const changed=snapshot();
+  await clickText('添加到今天');
+  assert.equal((await saved).status(),200);
+  const received=await (await changed).json();
+  assert.equal(received.days[date].math.length,2);
+  assert.ok(received.days[date].math.some(item=>item.book==='试卷'));
+  await watcher.waitForTimeout(1000);
+  await watcher.screenshot({path:'received.png'});
+  console.log('PASS Flutter editor -> server -> live spectator in separate browser context');
   assert.deepEqual(errors,[]);
   console.log('PASS browser authorized read and board rendering');
 }finally{
