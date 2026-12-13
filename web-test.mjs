@@ -10,10 +10,11 @@ page.on('request',req=>{if(req.method()!=='GET')requests.push(req.method());});
 page.on('console',m=>{if(m.type()==='error')console.log(m.text().slice(0,150));});
 const request=(url)=>page.waitForResponse(r=>r.url()===base+url && r.ok(),{timeout:35000});
 try{
-  const guest=request('/v1/public');
+  const guest=request('/v1/changes?after=-1');
   await page.goto(base+'/');
   await guest;
   await page.waitForSelector('flutter-view',{state:'attached'});
+  await page.waitForSelector('#loading',{state:'detached'});
   await page.waitForTimeout(1800);
   await page.screenshot({path:'guest.png'});
   const incoming=request('/v1/public');
@@ -42,9 +43,10 @@ try{
   // Flutter editor reaches the server and becomes visible to a spectator.
   const watcher = await browser.newPage({viewport:{width:1440,height:900}});
   const snapshot=()=>watcher.waitForResponse(r=>r.url()===base+'/v1/public' && r.ok());
-  const first=snapshot();
+  const first=watcher.waitForResponse(r=>r.url()===base+'/v1/changes?after=-1' && r.ok());
   await watcher.goto(base+'/');
   await first;
+  await watcher.waitForSelector('#loading',{state:'detached'});
   await page.mouse.click(1188,740);
   await page.waitForTimeout(800);
   await page.screenshot({path:'subject.png'});
@@ -63,6 +65,16 @@ try{
   assert.equal(received.days[date].math.length,2);
   assert.ok(received.days[date].math.some(item=>item.book==='试卷'));
   await watcher.waitForTimeout(1000);
+  const fallback=await browser.newPage();
+  await fallback.route('**/flutter_bootstrap.js',r=>r.abort());
+  await fallback.goto(base+'/');
+  await fallback.waitForSelector('#today[data-ready=true]');
+  assert.match(await fallback.locator('#today').innerText(),/同步练习册/);
+  assert.match(await fallback.locator('#today').innerText(),/试卷/);
+  assert.equal(await fallback.locator('#retry').isVisible(),true);
+  await fallback.screenshot({path:'instant.png'});
+  await fallback.close();
+  console.log('PASS system-font preview with current homework and retry without Flutter');
   await watcher.screenshot({path:'received.png'});
   console.log('PASS Flutter editor -> server -> live spectator in separate browser context');
   assert.deepEqual(errors,[]);

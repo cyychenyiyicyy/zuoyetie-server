@@ -1,5 +1,5 @@
 FROM debian:bookworm-slim AS board
-RUN apt-get update && apt-get install -y --no-install-recommends git curl unzip xz-utils ca-certificates libglu1-mesa
+RUN apt-get update && apt-get install -y --no-install-recommends git curl unzip xz-utils ca-certificates libglu1-mesa python3-fonttools
 RUN git clone --quiet --depth 1 --branch 3.50.1 https://github.com/flutter/flutter.git /opt/flutter
 ENV PATH=/opt/flutter/bin:$PATH CI=true FLUTTER_SUPPRESS_ANALYTICS=true
 WORKDIR /src
