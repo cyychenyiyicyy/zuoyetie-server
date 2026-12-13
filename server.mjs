@@ -72,10 +72,13 @@ async function proxy(req, env, audio) {
     if (!(file instanceof Blob) || file.size > limit) fail(400);
     body = new FormData();
     body.set('file', file, 'voice.wav');
-    body.set('model', model);
+    if (env.ASR_FORMAT !== 'deepseek') body.set('model', model);
   } else {
     const input = await json(req, 256 * 1024);
     if (!Array.isArray(input?.messages)) fail(400);
+    if (env.LLM_SESSION && new URL(url).hostname === 'opencode.ai') {
+      headers['x-opencode-session'] = env.LLM_SESSION;
+    }
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify({messages:input.messages, model, temperature:input.temperature,
       response_format:input.response_format, stream:false});
@@ -112,7 +115,7 @@ export function createApp(env) {
     };
     try {
       const route = req.method + ' ' + req.url;
-      if (route === 'GET /health') return send(200, {ok:true,asrModel:env.ASR_MODEL,llmModel:env.LLM_MODEL});
+      if (route === 'GET /health') return send(200, {ok:true,version:'1.0.0',asrModel:env.ASR_MODEL,llmModel:env.LLM_MODEL});
       if (route === 'POST /v1/activate') {
         const data = await json(req, 4096);
         if (typeof data?.code !== 'string' || !timingSafeEqual(digest(data.code), digest(code))) fail(401);

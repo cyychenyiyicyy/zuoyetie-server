@@ -18,12 +18,13 @@ jobs:
           docker compose up --build --wait --wait-timeout 100
           curl -fsS http://127.0.0.1:8080/health
           image="$(docker inspect --format '{{.Config.Image}}' "$(docker compose ps -q sync)")"
-          docker tag "$image" zuoyetie-server:preview
-          docker image save --output "$RUNNER_TEMP/server.tar" zuoyetie-server:preview
+          docker tag "$image" zuoyetie-server:1.0.0
+          docker image save --output "$RUNNER_TEMP/server.tar" zuoyetie-server:1.0.0
           gzip -c "$RUNNER_TEMP/server.tar" > zuoyetie-server.tar.gz
           docker image load --input zuoyetie-server.tar.gz
-          docker run --rm --network none zuoyetie-server:preview node --check /app/server.mjs
+          docker run --rm --network none zuoyetie-server:1.0.0 node --check /app/server.mjs
           sha256sum zuoyetie-server.tar.gz > SHA256SUMS
+          sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v6
         with:
           name: zuoyetie-server

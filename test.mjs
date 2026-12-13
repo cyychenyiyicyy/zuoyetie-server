@@ -39,3 +39,31 @@ test('auth, mobile append, desktop CAS, invalid writes, restart', async t=>{
   url = await start();
   assert.deepEqual(await get(),{...board,revision:2});
 });
+
+test('AI proxy keeps upstream keys on the server and supports file-only ASR', async t=>{
+  const code = randomBytes(24).toString('hex');
+  const originalFetch = globalThis.fetch;
+  const url = 'https://opencode.ai/example';
+  const server = createApp({AUTH_CODE:code,DATA_DIR:mkdtempSync(join(tmpdir(),'zyt-')),
+    LLM_URL:url,LLM_SESSION:'session',LLM_KEY:'chat',LLM_MODEL:'model',
+    ASR_URL:'https://api.deepseek.com/v1/tools/asr',ASR_KEY:'voice',ASR_MODEL:'asr',ASR_FORMAT:'deepseek'
+  }).listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const base='http://127.0.0.1:'+server.address().port;
+  t.mock.method(globalThis,'fetch',async (endpoint,{headers,body})=>{
+    if(endpoint===url) {
+      assert.equal(headers['x-opencode-session'],'session');
+      assert.equal(headers.Authorization,'Bearer chat');
+      return Response.json({answer:'ok'});
+    }
+    assert.equal(headers.Authorization,'Bearer voice');
+    assert.deepEqual([...body.keys()],['file']);
+    return Response.json({text:'数学'});
+  });
+  const post=async (route,body)=>(await originalFetch(base+'/v1/'+route,{method:'POST',headers:{Authorization:'Bearer '+code},body})).json();
+  const data=new FormData();
+  data.append('file',new Blob(['sample']),'voice.wav');
+  assert.equal((await post('speech_to_text',data)).text,'数学');
+  assert.equal((await post('chat/completions',JSON.stringify({messages:[]}))).answer,'ok');
+});
