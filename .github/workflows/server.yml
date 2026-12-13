@@ -13,11 +13,22 @@ jobs:
       - run: node --test test.mjs
       - name: Verify deployment and export image
         run: |
+          set -euo pipefail
           echo "AUTH_CODE=$(openssl rand -hex 32)" > .env
           docker compose up --build --wait --wait-timeout 100
           curl -fsS http://127.0.0.1:8080/health
-          docker save "$(docker compose images -q sync)" | gzip > zuoyetie-server.tar.gz
+          image="$(docker inspect --format '{{.Config.Image}}' "$(docker compose ps -q sync)")"
+          docker tag "$image" zuoyetie-server:preview
+          docker image save --output "$RUNNER_TEMP/server.tar" zuoyetie-server:preview
+          gzip -c "$RUNNER_TEMP/server.tar" > zuoyetie-server.tar.gz
+          docker image load --input zuoyetie-server.tar.gz
+          docker run --rm --network none zuoyetie-server:preview node --check /app/server.mjs
+          sha256sum zuoyetie-server.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@v6
         with:
           name: zuoyetie-server
-          path: zuoyetie-server.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            zuoyetie-server.tar.gz
+            SHA256SUMS
