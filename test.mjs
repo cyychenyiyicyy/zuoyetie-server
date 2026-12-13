@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {mkdtempSync} from 'node:fs';
+import {mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
@@ -66,4 +66,43 @@ test('AI proxy keeps upstream keys on the server and supports file-only ASR', as
   data.append('file',new Blob(['sample']),'voice.wav');
   assert.equal((await post('speech_to_text',data)).text,'数学');
   assert.equal((await post('chat/completions',JSON.stringify({messages:[]}))).answer,'ok');
+});
+
+test('read only public board, changes, six digit code, write and AI permissions',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'web-'));
+  const dir=mkdtempSync(join(tmpdir(),'private-'));
+  writeFileSync(join(root,'index.html'),'作业帖');
+  const env={AUTH_CODE:'032719',PUBLIC_READ:'1',WEB_ROOT:root,DATA_DIR:dir,GLM_KEY:'mock-only'};
+  const app=createApp(env).listen(0,'127.0.0.1');
+  t.after(()=>app.close());
+  await once(app,'listening');
+  const base='http://127.0.0.1:'+app.address().port;
+  const get=globalThis.fetch;
+  const call=(path,init={})=>get(base+path,init);
+  assert.equal(await (await call('/')).text(),'作业帖');
+  assert.equal((await call('/ai-signing.key')).status,404);
+  const board=await (await call('/v1/public')).json();
+  assert.deepEqual(Object.keys(board).sort(),['archivedSubjects','days','revision','subjects']);
+  for(const [method,path] of [['PUT','homework'],['POST','items'],['POST','chat/completions'],['POST','speech_to_text']]){
+    assert.equal((await call('/v1/'+path,{method})).status,401);
+  }
+  const watch=call('/v1/changes?after=0');
+  const headers={Authorization:'Bearer '+env.AUTH_CODE};
+  const body=JSON.stringify({date:'2026-12-13',subject:'math',item:{id:'a',book:'练习册',ts:12}});
+  assert.equal((await call('/v1/items',{headers,method:'POST',body})).status,200);
+  assert.equal((await (await watch).json()).revision,1);
+  assert.equal((await (await call('/v1/public')).json()).days['2026-12-13'].math[0].book,'练习册');
+  const tried=[];
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    assert.equal(url,'https://open.bigmodel.cn/api/paas/v4/chat/completions');
+    const model=JSON.parse(options.body).model;
+    tried.push(model);
+    return tried.length===1?new Response('',{status:429}):Response.json({choices:[{message:{content:'ok'}}]});
+  });
+  const reply=await call('/v1/chat/completions',{method:'POST',headers,body:JSON.stringify({model:'unexpected',messages:[{role:'user',content:'test'}]})});
+  assert.equal(reply.status,200);
+  assert.deepEqual(tried,['glm-4.7-flash','glm-4.5-flash']);
+  for(let i=0;i<6;i++)assert.equal((await call('/v1/homework',{headers:{Authorization:'Bearer wrong'}})).status,401);
+  assert.equal((await call('/v1/activate',{method:'POST',body:JSON.stringify({code:'wrong'})})).status,429);
+  assert.equal((await call('/v1/public')).status,200);
 });

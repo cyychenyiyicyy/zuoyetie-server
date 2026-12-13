@@ -1,7 +1,7 @@
 import {createServer} from 'node:http';
-import {createHash, timingSafeEqual} from 'node:crypto';
-import {mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {createHash, createHmac, randomBytes, timingSafeEqual} from 'node:crypto';
+import {createReadStream, existsSync, mkdirSync, realpathSync, statSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
+import {join, extname, sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const limit = 8 * 1024 * 1024;
@@ -59,7 +59,54 @@ async function json(req, max) {
   try { return JSON.parse(bytes); } catch { fail(400); }
 }
 
+const freeModels = ['glm-4.7-flash','glm-4.5-flash'];
+async function glm(req, key) {
+  const {messages, response_format} = await json(req,256*1024);
+  if(!Array.isArray(messages) || messages.length > 120 || messages.some(m=>
+    !['user','assistant','system'].includes(m?.role) || typeof m.content !== 'string')) fail(400);
+  for(const model of freeModels){
+    try {
+      const res=await fetch('https://open.bigmodel.cn/api/paas/v4/chat/completions',{
+        method:'POST',redirect:'error',signal:AbortSignal.timeout(38000),
+        headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
+        body:JSON.stringify({model,messages:messages.map(({role,content})=>({role,content})),
+          thinking:{type:'disabled'},stream:false,max_tokens:4096,
+          response_format:response_format?.type==='json_object'?{type:'json_object'}:undefined})
+      });
+      if(!res.ok){await res.body?.cancel();continue;}
+      const out=await res.json();
+      if(typeof out?.choices?.[0]?.message?.content==='string' && out.choices[0].message.content.trim())return out;
+    } catch { /* The next free endpoint is the only fallback. */ }
+  }
+  fail(502);
+}
+
+const media={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript',
+  '.css':'text/css','.wasm':'application/wasm','.json':'application/json','.png':'image/png','.svg':'image/svg+xml',
+  '.webp':'image/webp','.ttf':'font/ttf','.otf':'font/otf','.woff2':'font/woff2','.ico':'image/x-icon'};
+function serve(req,res,root) {
+  const raw=req.url.split('?')[0];
+  let path;
+  try{path=decodeURIComponent(raw);}catch{fail(400);}
+  if(path==='/' && !root)fail(404);
+  if(!root||!path.startsWith('/')||path.includes('\\')||path.includes('\0')||
+    path.split('/').some(part=>part.startsWith('.')))fail(404);
+  let file,st;
+  try{
+    file=realpathSync(join(root,path==='/'?'index.html':path));
+    st=statSync(file);
+  }catch{fail(404);}
+  if(!file.startsWith(root+sep)||!st.isFile())fail(404);
+  res.writeHead(200,{'content-type':media[extname(file)]||'application/octet-stream',
+    'content-length':st.size,'cache-control':'no-cache','x-content-type-options':'nosniff',
+    'x-frame-options':'DENY','referrer-policy':'no-referrer',
+    'permissions-policy':'camera=(), microphone=(self), geolocation=()'});
+  if(req.method==='HEAD')return res.end();
+  createReadStream(file).on('error',()=>res.destroy()).pipe(res);
+}
+
 async function proxy(req, env, audio) {
+  if(!audio && env.GLM_KEY)return glm(req,env.GLM_KEY);
   const key = audio ? 'ASR' : 'LLM';
   const url = env[key + '_URL'], token = env[key + '_KEY'], model = env[key + '_MODEL'];
   if (!url || !token || !model) fail(503);
@@ -90,10 +137,25 @@ async function proxy(req, env, audio) {
 
 export function createApp(env) {
   const code = env.AUTH_CODE;
-  if (!/^[!-~]{16,256}$/.test(code ?? '')) throw new Error('Set AUTH_CODE to a long random ASCII string');
-  const token = digest('ai:' + code).toString('hex');
+  if(!/^(?:\d{6}|[!-~]{16,256})$/.test(code??''))throw new Error('Use six digits or 16-256 random ASCII characters');
+  const root=env.WEB_ROOT ? realpathSync(env.WEB_ROOT) : null;
+  const isPublic=env.PUBLIC_READ==='1';
+  const waiters=new Set();
+  const failures=new Map();
+  let attemptStart=0,total=0;
+  function authorize(req,valid){
+    const now=Date.now();
+    if(now-attemptStart>=600000){attemptStart=now;total=0;failures.clear();}
+    const addr=(env.TRUST_LOCAL_PROXY==='1' && ['::1','127.0.0.1'].includes(req.socket.remoteAddress)
+      && req.headers['x-real-ip']) || req.socket.remoteAddress;
+    if(total>=80 || (failures.get(addr)||0)>=6) fail(429);
+    if(!valid){total++;failures.set(addr,(failures.get(addr)||0)+1);fail(401);}
+  }
   const dir = env.DATA_DIR || './data';
   mkdirSync(dir,{recursive:true});
+  const keyFile=join(dir,'ai-signing.key');
+  if(!existsSync(keyFile))writeFileSync(keyFile,randomBytes(32),{mode:0o600,flag:'wx'});
+  const token=createHmac('sha256',readFileSync(keyFile)).update('ai:'+code).digest('hex');
   const file = join(dir, 'homework.json');
   let current = {revision:0, subjects:[], archivedSubjects:[], days:{}};
   try { current = JSON.parse(readFileSync(file, 'utf8')); }
@@ -107,6 +169,7 @@ export function createApp(env) {
     writeFileSync(file+'.tmp', payload, {flush:true,mode:0o600});
     renameSync(file+'.tmp', file);
     current = next;
+    for(const wake of [...waiters])wake();
   }
   return createServer(async (req,res) => {
     const send = (status, value) => {
@@ -115,15 +178,33 @@ export function createApp(env) {
     };
     try {
       const route = req.method + ' ' + req.url;
-      if (route === 'GET /health') return send(200, {ok:true,version:'1.0.0',asrModel:env.ASR_MODEL,llmModel:env.LLM_MODEL});
+      if (route === 'GET /health') return send(200,{ok:true,version:'1.1.0',publicRead:isPublic,asrModel:env.ASR_MODEL,llmModel:env.GLM_KEY?freeModels[0]:env.LLM_MODEL});
+      if ((req.method==='GET'||req.method==='HEAD') && !req.url.startsWith('/v1/'))return serve(req,res,root);
+      if (route==='GET /v1/public') {
+        if(!isPublic)fail(403);
+        return send(200,current);
+      }
+      if (route.startsWith('GET /v1/changes?')) {
+        if(!isPublic)fail(404);
+        const after=new URL(req.url,'http://localhost').searchParams.get('after');
+        if(after!==String(current.revision))return send(200,{revision:current.revision});
+        if(waiters.size>=512)fail(503);
+        const release=()=>{clearTimeout(timer);waiters.delete(wake);};
+        const wake=()=>{release();if(!res.destroyed)send(200,{revision:current.revision});};
+        const timer=setTimeout(wake,22000);
+        res.once('close',release);
+        waiters.add(wake);
+        return;
+      }
       if (route === 'POST /v1/activate') {
         const data = await json(req, 4096);
-        if (typeof data?.code !== 'string' || !timingSafeEqual(digest(data.code), digest(code))) fail(401);
+        authorize(req,typeof data?.code==='string' && timingSafeEqual(digest(data.code),digest(code)));
         return send(200,{token});
       }
-      const auth = digest(req.headers.authorization || '');
+      if(!req.headers.authorization)fail(401);
+      const auth = digest(req.headers.authorization);
       const full = timingSafeEqual(auth,digest('Bearer '+code));
-      if (!full && !timingSafeEqual(auth,digest('Bearer '+token))) fail(401);
+      authorize(req,full || timingSafeEqual(auth,digest('Bearer '+token)));
       if (route === 'GET /v1/activation') return send(200,{ok:true});
       if (['POST /v1/chat/completions','POST /v1/audio/transcriptions','POST /v1/speech_to_text'].includes(route)) {
         return send(200,await proxy(req,env,!route.endsWith('completions')));
