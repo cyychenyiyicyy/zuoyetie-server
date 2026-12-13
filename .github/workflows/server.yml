@@ -1,0 +1,23 @@
+name: Server
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: node --test test.mjs
+      - name: Verify deployment and export image
+        run: |
+          echo "AUTH_CODE=$(openssl rand -hex 32)" > .env
+          docker compose up --build --wait --wait-timeout 100
+          curl -fsS http://127.0.0.1:8080/health
+          docker save "$(docker compose images -q sync)" | gzip > zuoyetie-server.tar.gz
+      - uses: actions/upload-artifact@v6
+        with:
+          name: zuoyetie-server
+          path: zuoyetie-server.tar.gz
