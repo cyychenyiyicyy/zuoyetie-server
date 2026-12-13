@@ -22,13 +22,13 @@ homework.example.org {
 }
 ```
 
-4. 在桌面端「设置 → 云同步与 AI」及手机输入同一 HTTPS 根地址和 .env 里的 AUTH_CODE。首次同步会合并本地作业，请先导出备份。一个实例只运行一个进程，使用独立的 homework 卷。定期备份卷内 homework.json。轮换授权码后再次执行 docker compose up -d 并更新所有客户端。切勿把数据卷、.env 提交到仓库。
+4. 在桌面端「设置 → 作业同步」及手机输入同一 HTTPS 根地址和 .env 里的 AUTH_CODE。首次同步会合并本地作业，请先导出备份。一个实例只运行一个进程，使用独立的 homework 卷。定期备份卷内 homework.json。轮换授权码后再次执行 docker compose up -d 并更新所有客户端。切勿把数据卷、.env 提交到仓库。
 
 也可用 Node 24 运行 `node --env-file=.env server.mjs`，默认绑定回环地址，数据目录为 ./data。GitHub Actions 测试接口并实际启动 Compose，提供镜像归档。
 
 ## 可选 AI
 
-参照 .env.example 添加 LLM 和 ASR 的完整 OpenAI 兼容地址（分别以 /v1/chat/completions 和 /v1/audio/transcriptions 结尾）、密钥和模型。桌面端 AI 设置选择自部署，使用同一地址和码。仅调用识别功能时转发音频或文本，按上游计费，请在上游设置额度。未配置时代理返回 503，作业同步仍可用。
+参照 .env.example 添加 LLM 和 ASR 的完整 OpenAI 兼容地址（分别以 /v1/chat/completions 和 /v1/audio/transcriptions 结尾）、密钥和模型。在桌面「设置 → AI 接入」选择「使用服务端」，可点「填入作业同步的地址和授权码」，确认后保存。仅调用识别功能时转发音频或文本，按上游计费，请在上游设置额度。未配置时代理返回 503，作业同步仍可用。
 
 ## 协议
 
