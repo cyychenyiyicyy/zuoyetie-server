@@ -1,7 +1,7 @@
 name: Server
 on: [push, pull_request, workflow_dispatch]
 permissions:
-  contents: read
+  contents: write
 jobs:
   integration:
     runs-on: ubuntu-latest
@@ -23,11 +23,11 @@ jobs:
           npm install --no-save --ignore-scripts playwright-core@1.55.0
           node --env-file=.env web-test.mjs
           image="$(docker inspect --format '{{.Config.Image}}' "$(docker compose ps -q sync)")"
-          docker tag "$image" zuoyetie-server:1.1.0
-          docker image save --output "$RUNNER_TEMP/server.tar" zuoyetie-server:1.1.0
+          docker tag "$image" zuoyetie-server:1.2.0
+          docker image save --output "$RUNNER_TEMP/server.tar" zuoyetie-server:1.2.0
           gzip -c "$RUNNER_TEMP/server.tar" > zuoyetie-server.tar.gz
           docker image load --input zuoyetie-server.tar.gz
-          docker run --rm --network none zuoyetie-server:1.1.0 node --check /app/server.mjs
+          docker run --rm --network none zuoyetie-server:1.2.0 node --check /app/server.mjs
           sha256sum zuoyetie-server.tar.gz zuoyetie-web.tar.gz > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v6
@@ -45,3 +45,23 @@ jobs:
             zuoyetie-server.tar.gz
             zuoyetie-web.tar.gz
             SHA256SUMS
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          ver="${tag#v}"
+          grep -Fq "version:'$ver'" server.mjs
+          sha256sum -c SHA256SUMS
+          cat > release-notes.md <<'EOF'
+          ## 作业帖服务端 v1.2.0
+
+          - **缺交登记云同步**：`/v1/homework` 与 `/v1/public` 新增 `checkin` 字段校验与持久化（支持全班座号数、排除座号、每日请假与分作业缺交名单），完全向后兼容旧版客户端。
+          - **预构建极速原生 HTML 网页版（全面适配手机端）**：内置 `web/index.html` 与 PWA 配置，移除耗时的 Flutter Web / CanvasKit 加载，打开即现无需等待；支持手机端与桌面端双模式（「作业看板」与「缺交登记」）、实时长轮询同步、授权码内存级解锁编辑与深浅色切换。
+          - **零配置裸机托管与极速 Docker 镜像**：裸机运行默认自动托管内置 `web/` 目录，Docker 构建移除 Flutter 编译阶段，数秒完成打包。
+          EOF
+          gh release create "$tag" --verify-tag --latest --title "作业帖服务端 $tag" \
+            --notes-file release-notes.md \
+            zuoyetie-server.tar.gz zuoyetie-web.tar.gz SHA256SUMS

@@ -198,7 +198,7 @@ export function createApp(env) {
     };
     try {
       const route = req.method + ' ' + req.url;
-      if (route === 'GET /health') return send(200,{ok:true,version:'1.1.0',publicRead:isPublic,asrModel:env.ASR_MODEL,llmModel:env.GLM_KEY?freeModels[0]:env.LLM_MODEL});
+      if (route === 'GET /health') return send(200,{ok:true,version:'1.2.0',publicRead:isPublic,asrModel:env.ASR_MODEL,llmModel:env.GLM_KEY?freeModels[0]:env.LLM_MODEL});
       if ((req.method==='GET'||req.method==='HEAD') && !req.url.startsWith('/v1/'))return serve(req,res,root);
       if (route==='GET /v1/public') {
         if(!isPublic)fail(403);

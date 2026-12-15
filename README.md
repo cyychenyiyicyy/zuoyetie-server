@@ -30,7 +30,7 @@ homework.example.org {
 
 4. 在桌面端「设置 → 作业同步」及手机输入同一 HTTPS 根地址和 .env 里的 AUTH_CODE。首次同步会合并本地作业，请先导出备份。一个实例只运行一个进程，使用独立的 homework 卷。定期备份卷内 homework.json。轮换授权码后再次执行 docker compose up -d 并更新所有客户端。切勿把数据卷、.env 提交到仓库。
 
-也可用 Node 24 运行 `node --env-file=.env server.mjs`，默认绑定回环地址，数据目录为 ./data。GitHub Actions 测试接口并实际启动 Compose，提供镜像归档和 SHA256SUMS。使用预构建镜像时，解开 Actions 制品压缩包，执行 `sha256sum -c SHA256SUMS` 和 `docker image load -i zuoyetie-server.tar.gz`，在 compose.yaml 中将 `build: .` 改成 `image: zuoyetie-server:1.1.0`，按上述说明配置 .env 后执行 `docker compose up -d --wait`。
+也可用 Node 24 运行 `node --env-file=.env server.mjs`，默认绑定回环地址，数据目录为 ./data。GitHub Actions 测试接口并实际启动 Compose，提供镜像归档和 SHA256SUMS。使用预构建镜像时，解开 Actions 制品压缩包，执行 `sha256sum -c SHA256SUMS` 和 `docker image load -i zuoyetie-server.tar.gz`，在 compose.yaml 中将 `build: .` 改成 `image: zuoyetie-server:1.2.0`，按上述说明配置 .env 后执行 `docker compose up -d --wait`。
 
 裸机运行时直接执行 `node --env-file=.env server.mjs` 即会自动托管同目录的 `web/` 静态网页；如需自定义目录，可设置 `WEB_ROOT` 指向对应静态目录（切勿指向数据目录）。Docker 镜像已内置网页。
 
