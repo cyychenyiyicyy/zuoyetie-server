@@ -140,3 +140,19 @@ test('checkin sync validates seats, persists across restart, and rejects malform
   url = await start();
   assert.deepEqual((await (await call('GET','homework')).json()).checkin, checkin);
 });
+
+test('serves built-in prebuilt HTML web app by default when WEB_ROOT is unset', async t=>{
+  const code = randomBytes(24).toString('hex');
+  const app = createApp({AUTH_CODE:code, DATA_DIR:mkdtempSync(join(tmpdir(),'zyt-webdef-')), PUBLIC_READ:'1'}).listen(0,'127.0.0.1');
+  t.after(()=>app.close());
+  await once(app,'listening');
+  const base = 'http://127.0.0.1:' + app.address().port;
+  const htmlRes = await fetch(base + '/');
+  assert.equal(htmlRes.status, 200);
+  assert.match(htmlRes.headers.get('content-type') || '', /text\/html/);
+  const html = await htmlRes.text();
+  assert.match(html, /<title>作业帖<\/title>/);
+  const manifestRes = await fetch(base + '/manifest.webmanifest');
+  assert.equal(manifestRes.status, 200);
+  assert.match(manifestRes.headers.get('content-type') || '', /application\/manifest\+json/);
+});

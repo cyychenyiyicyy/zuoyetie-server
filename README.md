@@ -2,9 +2,9 @@
 
 [作业帖桌面端](https://github.com/cyychenyiyicyy/zuoyetie) 的独立配套项目，供 [Android](https://github.com/cyychenyiyicyy/zuoyetie-android) 与教室电脑共用。MIT，Node.js 24，无 npm 依赖。每个实例对应一个班级，持码人可读写整个班级的作业。请只给可信成员发码。
 
-## 网页看板
+## 网页看板（预构建极速 HTML · 手机端全面适配）
 
-打开部署地址（子路径部署请保留结尾的 /）。网页由主项目同一套 Flutter 看板构建，构建提交见 web.ref。若要公开作业，设置 `PUBLIC_READ=1`。所有访问者都能查看全班的历史作业、科目和备注，请勿在作业中填写敏感个人信息。未开启时只有输入授权码才能加载作业。浏览器仅在当前页面内保留凭证，刷新或退出编辑即回到访客模式。修改通过修订号通知已连接的页面。
+打开部署地址（子路径部署请保留结尾的 `/`）。服务端内置提前构建好的轻量级原生 HTML 页面（`web/index.html`，零 WASM / 零外链依赖，打开即现无需等待加载），完整适配手机端与桌面端，支持「作业看板」与「缺交登记」双模式、深浅色切换与主屏幕图标（PWA）。若要公开作业，设置 `PUBLIC_READ=1`。所有访问者都能查看全班的历史作业、缺交登记与备注，请勿在作业中填写敏感个人信息。未开启时只有输入授权码才能加载作业。浏览器仅在当前页面内保留凭证，刷新或退出编辑即回到访客模式。修改通过修订号实时通知已连接的页面。
 
 支持六位数字码，也支持 16 至 256 位随机 ASCII 密钥。六位码更容易猜测，建议仅在可信班级范围分发。每十分钟最多允许同一来源 6 次失败，总计 80 次失败。直接暴露的容器请保留默认配置。仅在本机可信反向代理覆写 X-Real-IP 且应用只监听回环地址时可开 TRUST_LOCAL_PROXY=1。
 
@@ -32,7 +32,7 @@ homework.example.org {
 
 也可用 Node 24 运行 `node --env-file=.env server.mjs`，默认绑定回环地址，数据目录为 ./data。GitHub Actions 测试接口并实际启动 Compose，提供镜像归档和 SHA256SUMS。使用预构建镜像时，解开 Actions 制品压缩包，执行 `sha256sum -c SHA256SUMS` 和 `docker image load -i zuoyetie-server.tar.gz`，在 compose.yaml 中将 `build: .` 改成 `image: zuoyetie-server:1.1.0`，按上述说明配置 .env 后执行 `docker compose up -d --wait`。
 
-裸机运行时将 Release 附带的 zuoyetie-web.tar.gz 解压到独立静态目录，配置 WEB_ROOT 指向该目录，切勿指向数据目录。Docker 镜像已包含网页。
+裸机运行时直接执行 `node --env-file=.env server.mjs` 即会自动托管同目录的 `web/` 静态网页；如需自定义目录，可设置 `WEB_ROOT` 指向对应静态目录（切勿指向数据目录）。Docker 镜像已内置网页。
 
 ## 可选 AI
 

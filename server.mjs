@@ -1,8 +1,8 @@
 import {createServer} from 'node:http';
 import {createHash, createHmac, randomBytes, timingSafeEqual} from 'node:crypto';
 import {createReadStream, existsSync, mkdirSync, realpathSync, statSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
-import {join, extname, sep} from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {join, extname, sep, dirname} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const limit = 8 * 1024 * 1024;
 const digest = value => createHash('sha256').update(value).digest();
@@ -100,8 +100,8 @@ async function glm(req, key) {
 }
 
 const media={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript',
-  '.css':'text/css','.wasm':'application/wasm','.json':'application/json','.png':'image/png','.svg':'image/svg+xml',
-  '.webp':'image/webp','.ttf':'font/ttf','.otf':'font/otf','.woff2':'font/woff2','.ico':'image/x-icon'};
+  '.css':'text/css','.wasm':'application/wasm','.json':'application/json','.webmanifest':'application/manifest+json; charset=utf-8',
+  '.png':'image/png','.svg':'image/svg+xml','.webp':'image/webp','.ttf':'font/ttf','.otf':'font/otf','.woff2':'font/woff2','.ico':'image/x-icon'};
 function serve(req,res,root) {
   const raw=req.url.split('?')[0];
   let path;
@@ -156,7 +156,9 @@ async function proxy(req, env, audio) {
 export function createApp(env) {
   const code = env.AUTH_CODE;
   if(!/^(?:\d{6}|[!-~]{16,256})$/.test(code??''))throw new Error('Use six digits or 16-256 random ASCII characters');
-  const root=env.WEB_ROOT ? realpathSync(env.WEB_ROOT) : null;
+  const defaultWeb=join(dirname(fileURLToPath(import.meta.url)),'web');
+  const root=env.WEB_ROOT ? realpathSync(env.WEB_ROOT)
+    : (env.WEB_ROOT===undefined && existsSync(join(defaultWeb,'index.html')) ? realpathSync(defaultWeb) : null);
   const isPublic=env.PUBLIC_READ==='1';
   const waiters=new Set();
   const failures=new Map();

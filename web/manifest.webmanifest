@@ -1,0 +1,17 @@
+{
+  "name": "作业帖",
+  "short_name": "作业帖",
+  "description": "班级作业看板与缺交登记",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#F4F7F5",
+  "theme_color": "#145341",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

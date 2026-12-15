@@ -1,0 +1,2883 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#145341">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="作业帖">
+  <title>作业帖</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="apple-touch-icon" href="favicon.svg">
+  <link rel="manifest" href="manifest.webmanifest">
+  <script>
+    (function(){
+      try {
+        var saved = localStorage.getItem('zuoyetie-theme');
+        var dark = saved === 'dark' || (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        if (dark) document.documentElement.classList.add('dark');
+      } catch (e) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #f3f6f4;
+      --surface: #ffffff;
+      --surface-soft: #f8faf9;
+      --surface-muted: #edf2ef;
+      --border: rgba(16, 46, 38, 0.10);
+      --border-strong: rgba(16, 46, 38, 0.16);
+      --text: #132923;
+      --text-2: #4b615a;
+      --text-3: #768b84;
+      --primary: #0f5f49;
+      --primary-hover: #0b4d3b;
+      --primary-soft: rgba(15, 95, 73, 0.11);
+      --primary-fg: #ffffff;
+      --danger: #c62828;
+      --danger-soft: rgba(198, 40, 40, 0.11);
+      --amber: #c47a00;
+      --amber-deep: #8a5300;
+      --amber-soft: rgba(212, 136, 6, 0.14);
+      --ok: #1f8a4c;
+      --ok-soft: rgba(31, 138, 76, 0.13);
+      --shadow-sm: 0 2px 8px rgba(13, 38, 30, 0.05);
+      --shadow-md: 0 8px 24px rgba(13, 38, 30, 0.08);
+      --shadow-dock: 0 8px 26px rgba(13, 38, 30, 0.10);
+      --radius-lg: 22px;
+      --radius-md: 16px;
+      --radius-sm: 11px;
+      --hero-bg: linear-gradient(135deg, #123f33 0%, #1b5e4b 100%);
+      --leave-bg: linear-gradient(135deg, #fffbf0 0%, #fff3d6 100%);
+      --leave-border: rgba(212, 136, 6, 0.36);
+      --allclear-bg: linear-gradient(135deg, #f3fbf6 0%, #e5f6ec 100%);
+      --allclear-border: rgba(15, 95, 73, 0.24);
+      --keycap-bg: #ffffff;
+      --keycap-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
+      --dock-bg: rgba(255, 255, 255, 0.94);
+    }
+
+    html.dark {
+      --bg: #0f1614;
+      --surface: #18211e;
+      --surface-soft: #1d2824;
+      --surface-muted: #22302b;
+      --border: rgba(212, 238, 228, 0.10);
+      --border-strong: rgba(212, 238, 228, 0.18);
+      --text: #eaf3ef;
+      --text-2: #a5bab2;
+      --text-3: #768d85;
+      --primary: #4dd0a1;
+      --primary-hover: #67ddb3;
+      --primary-soft: rgba(77, 208, 161, 0.15);
+      --primary-fg: #0b241c;
+      --danger: #ff7b7b;
+      --danger-soft: rgba(255, 107, 107, 0.18);
+      --amber: #ffca63;
+      --amber-deep: #ffe09e;
+      --amber-soft: rgba(255, 202, 99, 0.16);
+      --ok: #5be08f;
+      --ok-soft: rgba(91, 224, 143, 0.15);
+      --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.24);
+      --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.36);
+      --shadow-dock: 0 10px 28px rgba(0, 0, 0, 0.42);
+      --hero-bg: linear-gradient(135deg, #103229 0%, #184a3b 100%);
+      --leave-bg: linear-gradient(135deg, #322815 0%, #2a2113 100%);
+      --leave-border: rgba(255, 202, 99, 0.36);
+      --allclear-bg: linear-gradient(135deg, #172b22 0%, #14251d 100%);
+      --allclear-border: rgba(77, 208, 161, 0.30);
+      --keycap-bg: #1e2a26;
+      --keycap-shadow: 0 2px 5px rgba(0, 0, 0, 0.28);
+      --dock-bg: rgba(24, 33, 30, 0.94);
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+        "HarmonyOS Sans SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+      font-size: 15px;
+      line-height: 1.5;
+      min-height: 100%;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, textarea, select {
+      font: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+      border: 0;
+      background: none;
+      padding: 0;
+    }
+
+    button:focus-visible, input:focus-visible, textarea:focus-visible {
+      outline: 2px solid var(--primary);
+      outline-offset: 2px;
+    }
+
+    .icon {
+      width: 18px;
+      height: 18px;
+      display: inline-block;
+      vertical-align: -3px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex-shrink: 0;
+    }
+
+    /* Top Header (compact & mobile-native, minimal on desktop) */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: var(--dock-bg);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding-top: env(safe-area-inset-top);
+    }
+
+    .topbar-inner {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      justify-content: space-between;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .brand-logo {
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
+      flex-shrink: 0;
+      box-shadow: 0 2px 6px rgba(15, 95, 73, 0.22);
+    }
+
+    .brand-title {
+      font-weight: 800;
+      font-size: 16px;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-2);
+      background: var(--surface-muted);
+      padding: 4px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok);
+    }
+
+    .status-dot.warn { background: var(--amber); }
+    .status-dot.err { background: var(--danger); }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .icon-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-2);
+      background: var(--surface-muted);
+      transition: background 0.15s ease, color 0.15s ease, transform 0.1s ease;
+    }
+
+    .icon-btn:hover { background: var(--primary-soft); color: var(--primary); }
+    .icon-btn:active { transform: scale(0.95); }
+
+    /* Mobile Date Bar right below topbar */
+    .mobile-datebar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 14px 10px;
+      max-width: 1320px;
+      margin: 0 auto;
+    }
+
+    .date-stepper {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 3px;
+      box-shadow: var(--shadow-sm);
+      flex: 1;
+      max-width: 340px;
+      justify-content: space-between;
+    }
+
+    .date-nav-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-2);
+      transition: background 0.15s ease;
+    }
+
+    .date-nav-btn:hover { background: var(--surface-muted); color: var(--text); }
+
+    .date-picker-trigger {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .date-picker-trigger:hover { background: var(--surface-soft); }
+
+    .date-picker-label {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      line-height: 1.15;
+    }
+
+    .date-rel {
+      font-size: 13px;
+      font-weight: 800;
+      color: var(--text);
+    }
+
+    .date-full {
+      font-size: 11px;
+      color: var(--text-2);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .date-input-native {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      cursor: pointer;
+      width: 100%;
+      height: 100%;
+    }
+
+    .quick-date-chip {
+      padding: 7px 12px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-size: 12.5px;
+      font-weight: 700;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    /* Main Container */
+    .main {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 14px 14px calc(92px + env(safe-area-inset-bottom));
+    }
+
+    /* Filter Chips Row (Board Mode) */
+    .filter-row {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding: 2px 2px 12px;
+      scrollbar-width: none;
+    }
+    .filter-row::-webkit-scrollbar { display: none; }
+
+    .filter-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-2);
+      white-space: nowrap;
+      transition: all 0.15s ease;
+    }
+
+    .filter-chip.active {
+      background: var(--primary);
+      color: var(--primary-fg);
+      border-color: var(--primary);
+      box-shadow: 0 3px 10px rgba(15, 95, 73, 0.22);
+    }
+
+    .filter-count {
+      font-size: 11px;
+      font-weight: 800;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(128, 128, 128, 0.16);
+    }
+
+    .filter-chip.active .filter-count {
+      background: rgba(255, 255, 255, 0.22);
+    }
+
+    /* Board Grid */
+    .board-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 14px;
+    }
+
+    .subject-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .subject-accent-bar {
+      height: 4px;
+      width: 100%;
+    }
+
+    .subject-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 14px 16px 10px;
+    }
+
+    .subject-head-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .subject-badge {
+      width: 36px;
+      height: 36px;
+      border-radius: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 900;
+      font-size: 15px;
+      flex-shrink: 0;
+    }
+
+    .subject-name {
+      font-size: 18px;
+      font-weight: 900;
+      line-height: 1.2;
+    }
+
+    .subject-sub {
+      font-size: 12px;
+      color: var(--text-3);
+    }
+
+    .subject-add-mini {
+      padding: 6px 11px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: opacity 0.15s ease;
+    }
+
+    .hw-list {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      padding: 0 14px 14px;
+    }
+
+    .hw-item {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .hw-item.editable { cursor: pointer; }
+    .hw-item.editable:hover { border-color: var(--border-strong); }
+
+    .hw-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .hw-title {
+      font-size: 15.5px;
+      font-weight: 800;
+      color: var(--text);
+      word-break: break-word;
+    }
+
+    .hw-detail {
+      font-weight: 600;
+      color: var(--text-2);
+      margin-left: 6px;
+    }
+
+    .hw-tags {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .tag-due {
+      padding: 2px 8px;
+      border-radius: 8px;
+      font-size: 11.5px;
+      font-weight: 800;
+      background: var(--primary-soft);
+      color: var(--primary);
+      white-space: nowrap;
+    }
+
+    .tag-missing {
+      padding: 2px 8px;
+      border-radius: 8px;
+      font-size: 11.5px;
+      font-weight: 800;
+      background: var(--danger-soft);
+      color: var(--danger);
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .hw-lesson {
+      font-size: 12.5px;
+      color: var(--text-2);
+    }
+
+    .hw-note {
+      font-size: 12.5px;
+      color: var(--text-2);
+      background: var(--surface-muted);
+      padding: 6px 10px;
+      border-radius: 10px;
+      word-break: break-word;
+    }
+
+    .hw-item-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .mini-link-btn {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 9px;
+      border-radius: 8px;
+      color: var(--text-2);
+      background: var(--surface-muted);
+    }
+    .mini-link-btn:hover { color: var(--primary); background: var(--primary-soft); }
+    .mini-link-btn.danger:hover { color: var(--danger); background: var(--danger-soft); }
+
+    /* Empty / Locked States */
+    .state-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 36px 22px;
+      text-align: center;
+      max-width: 460px;
+      margin: 28px auto;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .state-icon {
+      width: 54px;
+      height: 54px;
+      border-radius: 18px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 14px;
+    }
+
+    .state-title {
+      font-size: 18px;
+      font-weight: 900;
+      margin: 0 0 6px;
+    }
+
+    .state-desc {
+      font-size: 13.5px;
+      color: var(--text-2);
+      margin: 0 0 18px;
+    }
+
+    /* Check-in Bento Dashboard */
+    .bento-top {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .hero-card {
+      background: var(--hero-bg);
+      color: #ffffff;
+      border-radius: var(--radius-lg);
+      padding: 18px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 16px;
+      box-shadow: 0 10px 24px rgba(15, 68, 52, 0.22);
+    }
+
+    .hero-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex: 1;
+      min-width: 220px;
+    }
+
+    .ring-wrap {
+      position: relative;
+      width: 68px;
+      height: 68px;
+      flex-shrink: 0;
+    }
+
+    .ring-svg {
+      width: 68px;
+      height: 68px;
+      transform: rotate(-90deg);
+    }
+
+    .ring-center {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      line-height: 1.05;
+    }
+
+    .ring-pct {
+      font-size: 16px;
+      font-weight: 900;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ring-lbl {
+      font-size: 9.5px;
+      opacity: 0.8;
+    }
+
+    .hero-meta-top {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+
+    .hero-badge {
+      font-size: 11.5px;
+      font-weight: 800;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.16);
+      color: #9bf0c2;
+    }
+
+    .hero-kicker {
+      font-size: 12.5px;
+      opacity: 0.86;
+    }
+
+    .hero-date {
+      font-size: 22px;
+      font-weight: 900;
+      letter-spacing: -0.01em;
+      line-height: 1.2;
+    }
+
+    .hero-sub {
+      font-size: 12px;
+      opacity: 0.78;
+      margin-top: 3px;
+    }
+
+    .hero-stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      width: 100%;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.14);
+    }
+
+    .hero-stat {
+      text-align: center;
+    }
+
+    .hero-stat-val {
+      font-size: 24px;
+      font-weight: 900;
+      line-height: 1.1;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .hero-stat-lbl {
+      font-size: 11.5px;
+      opacity: 0.8;
+      margin-top: 3px;
+    }
+
+    .leave-bento {
+      border-radius: var(--radius-lg);
+      padding: 16px 18px;
+      border: 1px solid var(--leave-border);
+      background: var(--leave-bg);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 10px;
+    }
+
+    .leave-bento.allclear {
+      background: var(--allclear-bg);
+      border-color: var(--allclear-border);
+    }
+
+    .leave-bento.clickable { cursor: pointer; }
+
+    .leave-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .leave-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 11px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--amber-soft);
+      color: var(--amber);
+      flex-shrink: 0;
+    }
+
+    .leave-bento.allclear .leave-icon {
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+
+    .leave-title {
+      font-size: 15.5px;
+      font-weight: 900;
+      color: var(--amber-deep);
+    }
+
+    .leave-bento.allclear .leave-title {
+      color: var(--primary);
+    }
+
+    .leave-sub {
+      font-size: 12px;
+      color: var(--text-2);
+    }
+
+    .seat-pill-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+
+    .seat-pill {
+      padding: 4px 11px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .seat-pill.leave {
+      background: rgba(212, 136, 6, 0.16);
+      color: var(--amber-deep);
+      border: 1px solid rgba(212, 136, 6, 0.28);
+    }
+
+    .seat-pill.missing {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border: 1px solid rgba(198, 40, 40, 0.24);
+    }
+
+    .progress-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 4px 0 6px;
+    }
+
+    .progress-track {
+      flex: 1;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--surface-muted);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.25s ease;
+    }
+
+    .progress-text {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-2);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .done-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 10px;
+      background: var(--ok-soft);
+      color: var(--ok);
+      font-size: 13px;
+      font-weight: 800;
+      width: fit-content;
+    }
+
+    .rollup-card {
+      margin-top: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px 18px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .rollup-head {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .rollup-title {
+      font-size: 15px;
+      font-weight: 900;
+    }
+
+    .rollup-sub {
+      font-size: 12.5px;
+      color: var(--text-2);
+    }
+
+    .rollup-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .rollup-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px 5px 5px;
+      border-radius: 12px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .rollup-seat {
+      padding: 2px 8px;
+      border-radius: 8px;
+      background: var(--danger);
+      color: #ffffff;
+      font-weight: 900;
+      font-size: 12.5px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Check-in Interactive Register Workbench */
+    .workbench {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 14px;
+    }
+
+    .rail-panel {
+      min-width: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .rail-mini-hero {
+      background: var(--hero-bg);
+      color: #ffffff;
+      border-radius: 16px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .rail-scroll {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+      scrollbar-width: none;
+    }
+    .rail-scroll::-webkit-scrollbar { display: none; }
+
+    .rail-item {
+      flex-shrink: 0;
+      min-width: 156px;
+      max-width: 240px;
+      text-align: left;
+      background: var(--surface-soft);
+      border: 1.5px solid var(--border);
+      border-radius: 14px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      position: relative;
+      overflow: hidden;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .rail-item.selected {
+      background: var(--surface);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .rail-item-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .rail-badge {
+      font-size: 11px;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 7px;
+    }
+
+    .rail-status {
+      font-size: 11px;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+
+    .rail-title {
+      font-size: 13.5px;
+      font-weight: 800;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .seat-panel {
+      min-width: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .seat-panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .seat-panel-title {
+      font-size: 17px;
+      font-weight: 900;
+    }
+
+    .seat-panel-sub {
+      font-size: 12.5px;
+      color: var(--text-2);
+    }
+
+    .legend {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--text-2);
+      font-weight: 600;
+    }
+
+    .legend-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      display: inline-block;
+      margin-right: 4px;
+      vertical-align: -1px;
+    }
+
+    .seat-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .keycap {
+      position: relative;
+      height: 52px;
+      border-radius: 13px;
+      background: var(--keycap-bg);
+      border: 1.5px solid var(--border-strong);
+      box-shadow: var(--keycap-shadow);
+      font-size: 18px;
+      font-weight: 900;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+      transition: transform 0.08s ease, background 0.12s ease, border-color 0.12s ease;
+    }
+
+    .keycap:active { transform: scale(0.94); }
+
+    .keycap.leave {
+      background: var(--leave-bg);
+      border-color: #d48806;
+      color: var(--amber-deep);
+    }
+
+    .keycap.missing {
+      background: linear-gradient(135deg, #d32f2f 0%, #b71c1c 100%);
+      border-color: #b71c1c;
+      color: #ffffff;
+      box-shadow: 0 4px 12px rgba(211, 47, 47, 0.28);
+    }
+
+    .keycap-tag {
+      position: absolute;
+      top: 3px;
+      right: 5px;
+      font-size: 9.5px;
+      font-weight: 900;
+      line-height: 1;
+      opacity: 0.9;
+    }
+
+    .seat-footer {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 15px;
+      padding: 10px 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .seat-footer-chips {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 13px;
+      font-weight: 800;
+      flex: 1;
+      min-width: 160px;
+    }
+
+    .seat-footer-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-left: auto;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 10px 16px;
+      border-radius: 13px;
+      font-size: 14px;
+      font-weight: 800;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .btn:active { transform: scale(0.97); }
+
+    .btn-primary {
+      background: var(--primary);
+      color: var(--primary-fg);
+      box-shadow: 0 4px 12px rgba(15, 95, 73, 0.22);
+    }
+    .btn-primary:hover { background: var(--primary-hover); }
+
+    .btn-tonal {
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+
+    .btn-ghost {
+      background: var(--surface-muted);
+      color: var(--text-2);
+    }
+
+    .btn-danger {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+
+    /* Mobile Bottom Tab Bar */
+    .mobile-dock {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 40;
+      background: var(--dock-bg);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-top: 1px solid var(--border);
+      padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+      display: grid;
+      grid-template-columns: 1fr 1fr auto 1fr;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .tab-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      padding: 6px 4px;
+      border-radius: 12px;
+      color: var(--text-2);
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .tab-btn.active {
+      color: var(--primary);
+      background: var(--primary-soft);
+    }
+
+    .mobile-primary-cta {
+      padding: 10px 15px;
+      border-radius: 999px;
+      background: var(--primary);
+      color: var(--primary-fg);
+      font-size: 13.5px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      box-shadow: 0 4px 14px rgba(15, 95, 73, 0.28);
+      white-space: nowrap;
+    }
+
+    /* Desktop Floating Capsule Dock */
+    .desktop-dock {
+      display: none;
+    }
+
+    /* Modal / Bottom Sheet */
+    .backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: rgba(10, 22, 18, 0.45);
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 0;
+      animation: fadeIn 0.16s ease;
+    }
+
+    .sheet {
+      width: 100%;
+      max-height: 90vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border-radius: 24px 24px 0 0;
+      border: 1px solid var(--border);
+      padding: 18px 18px calc(20px + env(safe-area-inset-bottom));
+      box-shadow: var(--shadow-md);
+      animation: slideUp 0.18s ease;
+    }
+
+    .sheet-handle {
+      width: 40px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--border-strong);
+      margin: 0 auto 14px;
+    }
+
+    .sheet-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .sheet-title {
+      font-size: 18px;
+      font-weight: 900;
+      margin: 0;
+    }
+
+    .field {
+      margin-bottom: 13px;
+    }
+
+    .field-label {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 800;
+      color: var(--text-2);
+      margin-bottom: 6px;
+    }
+
+    .input, .textarea {
+      width: 100%;
+      background: var(--surface-soft);
+      border: 1.5px solid var(--border-strong);
+      border-radius: 13px;
+      padding: 10px 13px;
+      font-size: 15px;
+      transition: border-color 0.15s ease;
+    }
+
+    .input:focus, .textarea:focus {
+      outline: none;
+      border-color: var(--primary);
+      background: var(--surface);
+    }
+
+    .textarea {
+      min-height: 70px;
+      resize: vertical;
+    }
+
+    .chip-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+
+    .opt-chip {
+      padding: 6px 11px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      background: var(--surface-muted);
+      color: var(--text-2);
+      border: 1.5px solid transparent;
+    }
+
+    .opt-chip.selected {
+      background: var(--primary-soft);
+      color: var(--primary);
+      border-color: var(--primary);
+    }
+
+    .sheet-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 16px;
+    }
+
+    .error-msg {
+      color: var(--danger);
+      font-size: 13px;
+      font-weight: 700;
+      margin-top: 6px;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: calc(84px + env(safe-area-inset-bottom));
+      transform: translateX(-50%);
+      z-index: 80;
+      background: #132923;
+      color: #ffffff;
+      padding: 10px 16px;
+      border-radius: 999px;
+      font-size: 13.5px;
+      font-weight: 700;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+      max-width: calc(100vw - 32px);
+      text-align: center;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+
+    html.dark .toast {
+      background: #eaf3ef;
+      color: #0e1f1a;
+    }
+
+    .toast.show { opacity: 1; }
+
+    /* Responsive Breakpoints */
+    @media (min-width: 768px) {
+      .mobile-datebar, .mobile-dock, .topbar-actions { display: none; }
+      .main { padding: 20px 24px 112px; }
+      .board-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+      .bento-top { grid-template-columns: 7fr 3fr; gap: 16px; }
+      .hero-card { flex-wrap: nowrap; justify-content: space-between; padding: 22px 26px; }
+      .hero-stats { width: auto; border-top: 0; padding-top: 0; gap: 22px; }
+      .hero-stat { min-width: 70px; }
+      .workbench { grid-template-columns: 310px minmax(0, 1fr); align-items: start; }
+      .rail-scroll { flex-direction: column; overflow-x: visible; max-height: calc(100vh - 280px); overflow-y: auto; }
+      .rail-item { max-width: none; min-width: 0; width: 100%; }
+      .seat-grid { grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px; }
+      .keycap { height: 58px; font-size: 19px; }
+
+      .desktop-dock {
+        display: flex;
+        position: fixed;
+        left: 20px;
+        right: 20px;
+        bottom: 18px;
+        z-index: 40;
+        max-width: 1320px;
+        margin: 0 auto;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        pointer-events: none;
+      }
+
+      .dock-group {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        pointer-events: auto;
+      }
+
+      .capsule {
+        background: var(--dock-bg);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        padding: 5px;
+        box-shadow: var(--shadow-dock);
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .mode-pill {
+        padding: 8px 16px;
+        border-radius: 999px;
+        font-size: 14px;
+        font-weight: 800;
+        color: var(--text-2);
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        transition: all 0.15s ease;
+      }
+
+      .mode-pill.active {
+        background: var(--primary);
+        color: var(--primary-fg);
+      }
+
+      .dock-tool {
+        padding: 7px 12px;
+        border-radius: 999px;
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--text-2);
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .dock-tool:hover { background: var(--surface-muted); color: var(--text); }
+
+      .dock-cta {
+        padding: 12px 22px;
+        border-radius: 999px;
+        font-size: 15px;
+        font-weight: 800;
+        background: var(--primary);
+        color: var(--primary-fg);
+        box-shadow: 0 8px 22px rgba(15, 95, 73, 0.30);
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .dock-cta:hover { background: var(--primary-hover); }
+
+      .backdrop { align-items: center; padding: 20px; }
+      .sheet {
+        max-width: 520px;
+        border-radius: 24px;
+        padding: 22px 24px 24px;
+      }
+      .sheet-handle { display: none; }
+      .toast { bottom: 92px; }
+    }
+
+    @media (min-width: 1080px) {
+      .board-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .seat-grid { grid-template-columns: repeat(10, minmax(0, 1fr)); }
+    }
+
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes slideUp { from { transform: translateY(18px); opacity: 0.85; } to { transform: translateY(0); opacity: 1; } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img class="brand-logo" src="favicon.svg" alt="作业帖">
+        <span class="brand-title">作业帖</span>
+        <span class="status-pill" id="status-pill">
+          <span class="status-dot" id="status-dot"></span>
+          <span id="status-text">连接中</span>
+        </span>
+      </div>
+      <div class="topbar-actions" id="topbar-actions"></div>
+    </div>
+    <div class="mobile-datebar" id="mobile-datebar"></div>
+  </header>
+
+  <main class="main" id="app"></main>
+
+  <nav class="mobile-dock" id="mobile-dock" aria-label="主导航"></nav>
+  <div class="desktop-dock" id="desktop-dock"></div>
+  <div id="modal-root"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+  (function () {
+    'use strict';
+
+    const BUILTIN_SUBJECTS = [
+      { id: 'chinese', name: '语文', short: '语', light: '#B3261E', dark: '#FF8A80', books: ['同步学与练', '同步学与练·评价作业', '导学案', '默写', '背诵', '作文'] },
+      { id: 'math', name: '数学', short: '数', light: '#0B57D0', dark: '#82B1FF', books: ['导学案', '校本作业', '优化学案', '练习册', '试卷', '订正'] },
+      { id: 'english', name: '英语', short: '英', light: '#8F5000', dark: '#FFD180', books: ['校本作业', '阳光课堂', '练习册（大本）', '导学案', '听写', '背诵'] },
+      { id: 'physics', name: '物理', short: '物', light: '#6A3BC4', dark: '#B388FF', books: ['优化学案', '练习', '校本作业', '练习册（小本）', '导学案', '试卷'] },
+      { id: 'chemistry', name: '化学', short: '化', light: '#00695C', dark: '#80CBC4', books: ['校本作业', '导学案', '四翼练习', '练习册（大本）', '周练', '试卷'] },
+      { id: 'biology', name: '生物', short: '生', light: '#2E6B32', dark: '#A5D6A7', books: ['导学案', '名校学案', '学历案', '周练', '错题整理'] },
+      { id: 'politics', name: '政治', short: '政', light: '#A61B4A', dark: '#F48FB1', books: ['名校学案', '名校学案·评价作业', '导学案', '背诵', '周练'] },
+      { id: 'history', name: '历史', short: '史', light: '#6D4C41', dark: '#BCAAA4', books: ['导学案', '校本作业', '练习册（大本）', '试卷', '背诵'] },
+      { id: 'geography', name: '地理', short: '地', light: '#00618A', dark: '#81D4FA', books: ['名校学案', '名校学案·评价作业', '导学案', '周练', '试卷'] },
+      { id: 'other', name: '其他', short: '其', light: '#58665F', dark: '#B0BCB6', books: ['其他', '订正', '临时练习'] }
+    ];
+
+    const DUE_OPTIONS = ['', '晚修交', '早读交', '明天交', '周五交', '下周一交'];
+    const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+    const ICONS = {
+      board: '<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+      checkin: '<svg class="icon" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
+      plus: '<svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+      lock: '<svg class="icon" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+      unlock: '<svg class="icon" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>',
+      left: '<svg class="icon" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>',
+      right: '<svg class="icon" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>',
+      cal: '<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
+      sun: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+      moon: '<svg class="icon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>',
+      copy: '<svg class="icon" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+      seats: '<svg class="icon" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+      edit: '<svg class="icon" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+      check: '<svg class="icon" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>',
+      close: '<svg class="icon" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>',
+      leave: '<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18M9.5 14.5l5 5M14.5 14.5l-5 5"/></svg>',
+      bell: '<svg class="icon" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>',
+      more: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="19" r="1.5" fill="currentColor"/></svg>'
+    };
+
+    function pad2(n) { return n < 10 ? '0' + n : String(n); }
+    function formatDateKey(d) {
+      return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+    }
+    function parseDateKey(key) {
+      const p = String(key).split('-').map(Number);
+      return new Date(p[0], p[1] - 1, p[2]);
+    }
+    function shiftDateKey(key, deltaDays) {
+      const d = parseDateKey(key);
+      d.setDate(d.getDate() + deltaDays);
+      return formatDateKey(d);
+    }
+    function todayKey() { return formatDateKey(new Date()); }
+    function defaultCheckinDateKey() {
+      const now = new Date();
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      d.setDate(d.getDate() - (d.getDay() === 1 ? 3 : 1));
+      return formatDateKey(d);
+    }
+    function describeDate(key) {
+      const d = parseDateKey(key);
+      const t = parseDateKey(todayKey());
+      const diff = Math.round((d - t) / 86400000);
+      let rel = '';
+      if (diff === 0) rel = '今天';
+      else if (diff === -1) rel = '昨天';
+      else if (diff === -2) rel = '前天';
+      else if (diff === 1) rel = '明天';
+      else if (diff === -3 && t.getDay() === 1) rel = '上周五';
+      else rel = (d.getMonth() + 1) + '月' + d.getDate() + '日';
+      const md = (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + WEEKDAYS[d.getDay()];
+      return { rel, md, diff };
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+    }
+
+    function isDark() { return document.documentElement.classList.contains('dark'); }
+
+    function hexToRgba(hex, alpha) {
+      const clean = hex.replace('#', '');
+      const n = parseInt(clean, 16);
+      return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + alpha + ')';
+    }
+
+    const state = {
+      board: null,
+      authCode: null, // Strictly in-memory only; never persisted.
+      publicRead: true,
+      lockedOnly: false,
+      mode: 'board', // 'board' | 'checkin'
+      boardDate: todayKey(),
+      checkinDate: defaultCheckinDateKey(),
+      subjectFilter: 'all',
+      checkinEditing: false,
+      checkinTarget: '__leave__', // '__leave__' or itemId
+      syncStatus: 'connecting', // 'connecting' | 'live' | 'unlocked' | 'locked' | 'offline'
+      saving: false,
+      modal: null, // { type: 'auth' | 'homework' | 'seats' | 'more', ... }
+      toastTimer: null,
+      pollController: null,
+      privateTimer: null
+    };
+
+    function activeDate() {
+      return state.mode === 'board' ? state.boardDate : state.checkinDate;
+    }
+
+    function setActiveDate(key) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return;
+      if (state.mode === 'board') state.boardDate = key;
+      else state.checkinDate = key;
+      render();
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(state.toastTimer);
+      state.toastTimer = setTimeout(() => el.classList.remove('show'), 2300);
+    }
+
+    function getSubjects() {
+      const map = new Map();
+      for (const b of BUILTIN_SUBJECTS) map.set(b.id, { ...b });
+      const customList = Array.isArray(state.board?.subjects) ? state.board.subjects : [];
+      for (const s of customList) {
+        const pal = BUILTIN_SUBJECTS[s.color % BUILTIN_SUBJECTS.length] || BUILTIN_SUBJECTS[0];
+        const base = map.get(s.id);
+        map.set(s.id, {
+          id: s.id,
+          name: s.name,
+          short: s.short || [...s.name][0] || '科',
+          light: pal.light,
+          dark: pal.dark,
+          books: base ? base.books : ['练习册', '导学案', '试卷']
+        });
+      }
+      const order = [];
+      const archived = new Set(Array.isArray(state.board?.archivedSubjects) ? state.board.archivedSubjects : []);
+      for (const b of BUILTIN_SUBJECTS) {
+        order.push({ ...map.get(b.id), archived: archived.has(b.id) });
+      }
+      for (const s of customList) {
+        if (!BUILTIN_SUBJECTS.some(b => b.id === s.id)) {
+          order.push({ ...map.get(s.id), archived: archived.has(s.id) });
+        }
+      }
+      return order;
+    }
+
+    function getDayMap(dateKey) {
+      return (state.board && state.board.days && state.board.days[dateKey]) || {};
+    }
+
+    function getDayGroups(dateKey) {
+      const day = getDayMap(dateKey);
+      const subjects = getSubjects();
+      const groups = [];
+      for (const sub of subjects) {
+        const list = Array.isArray(day[sub.id]) ? day[sub.id] : [];
+        if (list.length > 0) groups.push({ subject: sub, items: list });
+      }
+      return groups;
+    }
+
+    function getCheckinModel() {
+      const c = state.board && state.board.checkin;
+      const seatCount = c && Number.isInteger(c.seatCount) ? c.seatCount : 50;
+      const excludedSeats = Array.isArray(c?.excludedSeats) ? c.excludedSeats : [];
+      const excludedSet = new Set(excludedSeats);
+      const activeSeats = [];
+      for (let i = 1; i <= seatCount; i++) {
+        if (!excludedSet.has(i)) activeSeats.push(i);
+      }
+      const days = (c && c.days && typeof c.days === 'object') ? c.days : {};
+      return { seatCount, excludedSeats, excludedSet, activeSeats, days };
+    }
+
+    function getDayCheckin(dateKey) {
+      const model = getCheckinModel();
+      const rec = model.days[dateKey] || { leaveSeats: [], missing: {} };
+      const leaveSeats = (Array.isArray(rec.leaveSeats) ? rec.leaveSeats : [])
+        .filter(s => s >= 1 && s <= model.seatCount && !model.excludedSet.has(s))
+        .sort((a, b) => a - b);
+      const leaveSet = new Set(leaveSeats);
+      const missingFor = (itemId) => {
+        const raw = rec.missing && Array.isArray(rec.missing[itemId]) ? rec.missing[itemId] : [];
+        return raw
+          .filter(s => s >= 1 && s <= model.seatCount && !model.excludedSet.has(s) && !leaveSet.has(s))
+          .sort((a, b) => a - b);
+      };
+      return { model, leaveSeats, leaveSet, missingFor };
+    }
+
+    function sanitizeBoardForPut(board) {
+      const out = {
+        revision: board.revision,
+        subjects: Array.isArray(board.subjects) ? board.subjects : [],
+        archivedSubjects: Array.isArray(board.archivedSubjects) ? board.archivedSubjects : [],
+        days: board.days || {}
+      };
+      if (board.checkin !== undefined) {
+        const cleanDays = {};
+        for (const [dk, rec] of Object.entries(board.checkin.days || {})) {
+          const cleanMissing = {};
+          for (const [iid, seats] of Object.entries(rec.missing || {})) {
+            const uniq = [...new Set(seats)].filter(n => Number.isInteger(n) && n >= 1 && n <= board.checkin.seatCount).sort((a, b) => a - b);
+            if (uniq.length > 0) cleanMissing[iid] = uniq;
+          }
+          const uniqLeave = [...new Set(rec.leaveSeats || [])].filter(n => Number.isInteger(n) && n >= 1 && n <= board.checkin.seatCount).sort((a, b) => a - b);
+          if (uniqLeave.length > 0 || Object.keys(cleanMissing).length > 0) {
+            cleanDays[dk] = { leaveSeats: uniqLeave, missing: cleanMissing };
+          }
+        }
+        out.checkin = {
+          seatCount: board.checkin.seatCount,
+          excludedSeats: [...new Set(board.checkin.excludedSeats || [])]
+            .filter(n => Number.isInteger(n) && n >= 1 && n <= board.checkin.seatCount)
+            .sort((a, b) => a - b),
+          days: cleanDays
+        };
+      }
+      return out;
+    }
+
+    // Network layer (relative URLs for subpath deployments)
+    async function fetchSnapshot(useAuth) {
+      const url = useAuth ? 'v1/homework' : 'v1/public';
+      const headers = useAuth ? { Authorization: 'Bearer ' + state.authCode } : {};
+      const res = await fetch(url, { headers, cache: 'no-store' });
+      return res;
+    }
+
+    async function loadInitial() {
+      state.syncStatus = 'connecting';
+      updateStatusBadge();
+      try {
+        const res = await fetchSnapshot(false);
+        if (res.ok) {
+          state.board = await res.json();
+          state.publicRead = true;
+          state.lockedOnly = false;
+          state.syncStatus = state.authCode ? 'unlocked' : 'live';
+          render();
+          startLiveWatch();
+          return;
+        }
+        if (res.status === 403) {
+          state.publicRead = false;
+          state.lockedOnly = true;
+          state.syncStatus = 'locked';
+          render();
+          return;
+        }
+        state.syncStatus = 'offline';
+        render();
+      } catch (e) {
+        state.syncStatus = 'offline';
+        render();
+      }
+    }
+
+    function stopLiveWatch() {
+      if (state.pollController) {
+        state.pollController.abort();
+        state.pollController = null;
+      }
+      if (state.privateTimer) {
+        clearInterval(state.privateTimer);
+        state.privateTimer = null;
+      }
+    }
+
+    async function startLiveWatch() {
+      stopLiveWatch();
+      if (!state.publicRead) {
+        if (state.authCode) {
+          state.privateTimer = setInterval(async () => {
+            if (document.hidden || state.saving || state.modal) return;
+            try {
+              const res = await fetchSnapshot(true);
+              if (res.ok) {
+                const next = await res.json();
+                if (!state.board || next.revision !== state.board.revision) {
+                  state.board = next;
+                  render();
+                }
+              }
+            } catch (_) {}
+          }, 15000);
+        }
+        return;
+      }
+      const ctrl = new AbortController();
+      state.pollController = ctrl;
+      while (!ctrl.signal.aborted) {
+        try {
+          const rev = state.board ? state.board.revision : 0;
+          const res = await fetch('v1/changes?after=' + encodeURIComponent(String(rev)), {
+            signal: ctrl.signal,
+            cache: 'no-store'
+          });
+          if (!res.ok) {
+            await new Promise(r => setTimeout(r, 4000));
+            continue;
+          }
+          const info = await res.json();
+          if (state.board && info.revision !== state.board.revision && !state.saving) {
+            const snap = await fetchSnapshot(Boolean(state.authCode));
+            if (snap.ok) {
+              state.board = await snap.json();
+              state.syncStatus = state.authCode ? 'unlocked' : 'live';
+              render();
+            }
+          }
+        } catch (e) {
+          if (ctrl.signal.aborted) break;
+          await new Promise(r => setTimeout(r, 3000));
+        }
+      }
+    }
+
+    async function unlockWithCode(code) {
+      const clean = String(code || '').trim();
+      if (!clean) return { ok: false, message: '请输入授权码' };
+      try {
+        const res = await fetch('v1/homework', {
+          headers: { Authorization: 'Bearer ' + clean },
+          cache: 'no-store'
+        });
+        if (res.status === 401 || res.status === 403) {
+          return { ok: false, message: '授权码不正确，请检查后重试' };
+        }
+        if (res.status === 429) {
+          return { ok: false, message: '失败次数过多，请稍后再试' };
+        }
+        if (!res.ok) {
+          return { ok: false, message: '连接失败（' + res.status + '）' };
+        }
+        state.authCode = clean;
+        state.board = await res.json();
+        state.lockedOnly = false;
+        state.syncStatus = 'unlocked';
+        state.modal = null;
+        render();
+        startLiveWatch();
+        showToast('已解锁编辑模式');
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, message: '无法连接服务端，请检查网络' };
+      }
+    }
+
+    function lockEditMode() {
+      state.authCode = null;
+      state.checkinEditing = false;
+      state.modal = null;
+      if (state.publicRead) {
+        state.syncStatus = 'live';
+        render();
+        startLiveWatch();
+        showToast('已退出编辑，回到访客模式');
+      } else {
+        stopLiveWatch();
+        state.board = null;
+        state.lockedOnly = true;
+        state.syncStatus = 'locked';
+        render();
+        showToast('已退出编辑');
+      }
+    }
+
+    async function mutateBoard(mutator, toastMsg) {
+      if (!state.authCode || !state.board) {
+        state.modal = { type: 'auth' };
+        render();
+        return false;
+      }
+      state.saving = true;
+      updateStatusBadge();
+      try {
+        let base = structuredClone(state.board);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          mutator(base);
+          const payload = sanitizeBoardForPut(base);
+          const res = await fetch('v1/homework', {
+            method: 'PUT',
+            headers: {
+              Authorization: 'Bearer ' + state.authCode,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(payload)
+          });
+          if (res.ok) {
+            state.board = await res.json();
+            state.syncStatus = 'unlocked';
+            state.saving = false;
+            render();
+            if (toastMsg) showToast(toastMsg);
+            return true;
+          }
+          if (res.status === 409 && attempt === 0) {
+            const latest = await fetchSnapshot(true);
+            if (latest.ok) {
+              base = await latest.json();
+              continue;
+            }
+          }
+          if (res.status === 401 || res.status === 403) {
+            state.saving = false;
+            lockEditMode();
+            showToast('授权码已失效，请重新输入');
+            return false;
+          }
+          throw new Error('HTTP ' + res.status);
+        }
+      } catch (e) {
+        state.saving = false;
+        updateStatusBadge();
+        showToast('保存失败，请稍后重试');
+        return false;
+      }
+      state.saving = false;
+      updateStatusBadge();
+      return false;
+    }
+
+    function copyText(text, successMsg) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast(successMsg)).catch(() => fallbackCopy(text, successMsg));
+      } else {
+        fallbackCopy(text, successMsg);
+      }
+    }
+
+    function fallbackCopy(text, successMsg) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); showToast(successMsg); }
+      catch (_) { showToast('复制失败，请手动长按复制'); }
+      document.body.removeChild(ta);
+    }
+
+    function buildBoardSummaryText(dateKey) {
+      const info = describeDate(dateKey);
+      const groups = getDayGroups(dateKey);
+      if (!groups.length) return info.md + ' 暂无作业';
+      const lines = ['【' + info.md + ' 作业】'];
+      for (const g of groups) {
+        lines.push('');
+        lines.push(g.subject.name + '：');
+        g.items.forEach((it, idx) => {
+          let line = (idx + 1) + '. ' + it.book;
+          if (it.detail) line += ' ' + it.detail;
+          if (it.due) line += '（' + it.due + '）';
+          if (it.note) line += ' - ' + it.note;
+          lines.push(line);
+        });
+      }
+      return lines.join('\n');
+    }
+
+    function buildCheckinSummaryText(dateKey) {
+      const info = describeDate(dateKey);
+      const groups = getDayGroups(dateKey);
+      const chk = getDayCheckin(dateKey);
+      const lines = ['【' + info.md + ' 作业缺交登记】'];
+      if (chk.leaveSeats.length > 0) {
+        lines.push('请假：' + chk.leaveSeats.map(s => s + '号').join('、'));
+      } else {
+        lines.push('请假：无');
+      }
+      for (const g of groups) {
+        for (const it of g.items) {
+          const miss = chk.missingFor(it.id);
+          const title = g.subject.name + ' · ' + it.book + (it.detail ? ' ' + it.detail : '');
+          if (miss.length === 0) lines.push('[已齐] ' + title);
+          else lines.push('[缺交] ' + title + '：' + miss.map(s => s + '号').join('、'));
+        }
+      }
+      return lines.join('\n');
+    }
+
+    function updateStatusBadge() {
+      const dot = document.getElementById('status-dot');
+      const txt = document.getElementById('status-text');
+      if (!dot || !txt) return;
+      dot.className = 'status-dot';
+      if (state.saving) {
+        dot.classList.add('warn');
+        txt.textContent = '保存中';
+      } else if (state.syncStatus === 'unlocked') {
+        txt.textContent = '已解锁编辑';
+      } else if (state.syncStatus === 'live') {
+        txt.textContent = '实时只读';
+      } else if (state.syncStatus === 'locked') {
+        dot.classList.add('warn');
+        txt.textContent = '需授权码';
+      } else if (state.syncStatus === 'offline') {
+        dot.classList.add('err');
+        txt.textContent = '连接异常';
+      } else {
+        dot.classList.add('warn');
+        txt.textContent = '连接中';
+      }
+    }
+
+    function toggleTheme() {
+      const nextDark = !isDark();
+      document.documentElement.classList.toggle('dark', nextDark);
+      try { localStorage.setItem('zuoyetie-theme', nextDark ? 'dark' : 'light'); } catch (_) {}
+      render();
+    }
+
+    function makeItemId() {
+      return 'web-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+    }
+
+    // Rendering
+    function renderTopbar() {
+      updateStatusBadge();
+      const actions = document.getElementById('topbar-actions');
+      const dark = isDark();
+      const copyAction = state.mode === 'board' ? 'copy-board' : 'copy-checkin';
+      actions.innerHTML =
+        '<button class="icon-btn" data-action="' + copyAction + '" title="复制汇总" aria-label="复制汇总">' + ICONS.copy + '</button>' +
+        '<button class="icon-btn" data-action="toggle-theme" title="切换深浅色" aria-label="切换深浅色">' + (dark ? ICONS.sun : ICONS.moon) + '</button>';
+
+      const mDate = document.getElementById('mobile-datebar');
+      const cur = activeDate();
+      const info = describeDate(cur);
+      const targetQuick = state.mode === 'board' ? todayKey() : defaultCheckinDateKey();
+      const quickLabel = state.mode === 'board' ? '回今天' : (parseDateKey(todayKey()).getDay() === 1 ? '回上周五' : '回昨天');
+      mDate.innerHTML =
+        '<div class="date-stepper">' +
+          '<button class="date-nav-btn" data-action="date-prev" aria-label="前一天">' + ICONS.left + '</button>' +
+          '<div class="date-picker-trigger">' +
+            '<div class="date-picker-label">' +
+              '<span class="date-rel">' + esc(info.rel) + '</span>' +
+              '<span class="date-full">' + esc(info.md) + '</span>' +
+            '</div>' +
+            '<input class="date-input-native" type="date" value="' + esc(cur) + '" data-action="date-pick" aria-label="选择日期">' +
+          '</div>' +
+          '<button class="date-nav-btn" data-action="date-next" aria-label="后一天">' + ICONS.right + '</button>' +
+        '</div>' +
+        (cur !== targetQuick
+          ? '<button class="quick-date-chip" data-action="date-quick">' + esc(quickLabel) + '</button>'
+          : '');
+    }
+
+    function renderBoardMode() {
+      const dateKey = state.boardDate;
+      const groups = getDayGroups(dateKey);
+      const chk = getDayCheckin(dateKey);
+      const dark = isDark();
+
+      let html = '';
+      if (groups.length > 1) {
+        const totalItems = groups.reduce((s, g) => s + g.items.length, 0);
+        html += '<div class="filter-row">';
+        html += '<button class="filter-chip' + (state.subjectFilter === 'all' ? ' active' : '') + '" data-action="filter-subject" data-subject="all">全部 <span class="filter-count">' + totalItems + '</span></button>';
+        for (const g of groups) {
+          html += '<button class="filter-chip' + (state.subjectFilter === g.subject.id ? ' active' : '') + '" data-action="filter-subject" data-subject="' + esc(g.subject.id) + '">' + esc(g.subject.name) + ' <span class="filter-count">' + g.items.length + '</span></button>';
+        }
+        html += '</div>';
+      }
+
+      const visibleGroups = state.subjectFilter === 'all'
+        ? groups
+        : groups.filter(g => g.subject.id === state.subjectFilter);
+
+      if (!visibleGroups.length) {
+        const info = describeDate(dateKey);
+        html += '<div class="state-card">' +
+          '<div class="state-icon">' + ICONS.board + '</div>' +
+          '<h2 class="state-title">' + esc(info.md) + ' 暂无作业</h2>' +
+          '<p class="state-desc">可以切换日期查看历史作业' + (state.authCode ? '，或直接点击下方按钮布置作业。' : '，解锁编辑后即可在此添加作业。') + '</p>' +
+          (state.authCode
+            ? '<button class="btn btn-primary" data-action="open-add-hw">' + ICONS.plus + ' 添加作业</button>'
+            : '<button class="btn btn-tonal" data-action="open-auth">' + ICONS.unlock + ' 解锁编辑</button>') +
+        '</div>';
+        return html;
+      }
+
+      html += '<div class="board-grid">';
+      for (const g of visibleGroups) {
+        const accent = dark ? g.subject.dark : g.subject.light;
+        const badgeBg = hexToRgba(accent, dark ? 0.22 : 0.13);
+        html += '<section class="subject-card" data-subject-card="' + esc(g.subject.id) + '">' +
+          '<div class="subject-accent-bar" style="background:' + accent + '"></div>' +
+          '<div class="subject-head">' +
+            '<div class="subject-head-left">' +
+              '<div class="subject-badge" style="background:' + badgeBg + ';color:' + accent + '">' + esc(g.subject.short) + '</div>' +
+              '<div>' +
+                '<div class="subject-name" style="color:' + accent + '">' + esc(g.subject.name) + '</div>' +
+                '<div class="subject-sub">' + g.items.length + ' 项作业</div>' +
+              '</div>' +
+            '</div>' +
+            (state.authCode
+              ? '<button class="subject-add-mini" style="background:' + badgeBg + ';color:' + accent + '" data-action="open-add-hw" data-subject="' + esc(g.subject.id) + '">' + ICONS.plus + ' 添加</button>'
+              : '') +
+          '</div>' +
+          '<div class="hw-list">';
+
+        for (const it of g.items) {
+          const missing = chk.missingFor(it.id);
+          html += '<article class="hw-item' + (state.authCode ? ' editable' : '') + '">' +
+            '<div class="hw-top">' +
+              '<div class="hw-title">' + esc(it.book) + (it.detail ? '<span class="hw-detail">' + esc(it.detail) + '</span>' : '') + '</div>' +
+              '<div class="hw-tags">' +
+                (it.due ? '<span class="tag-due">' + esc(it.due) + '</span>' : '') +
+                (missing.length > 0 ? '<button class="tag-missing" data-action="jump-checkin" data-date="' + esc(dateKey) + '" data-item="' + esc(it.id) + '">缺交 ' + missing.length + ' 人</button>' : '') +
+              '</div>' +
+            '</div>' +
+            (it.lessonTitle ? '<div class="hw-lesson">' + esc(it.lessonTitle) + '</div>' : '') +
+            (it.note ? '<div class="hw-note">' + esc(it.note) + '</div>' : '') +
+            (state.authCode
+              ? '<div class="hw-item-actions">' +
+                  '<button class="mini-link-btn" data-action="open-edit-hw" data-subject="' + esc(g.subject.id) + '" data-id="' + esc(it.id) + '">编辑</button>' +
+                  '<button class="mini-link-btn danger" data-action="delete-hw" data-subject="' + esc(g.subject.id) + '" data-id="' + esc(it.id) + '">删除</button>' +
+                '</div>'
+              : '') +
+          '</article>';
+        }
+        html += '</div></section>';
+      }
+      html += '</div>';
+      return html;
+    }
+
+    function renderCheckinOverview() {
+      const dateKey = state.checkinDate;
+      const info = describeDate(dateKey);
+      const groups = getDayGroups(dateKey);
+      const flatItems = [];
+      for (const g of groups) {
+        for (const it of g.items) flatItems.push({ subject: g.subject, item: it });
+      }
+      const chk = getDayCheckin(dateKey);
+      const activeCount = chk.model.activeSeats.length;
+      const expectedCount = Math.max(0, activeCount - chk.leaveSeats.length);
+      let totalMissing = 0;
+      const byStudent = new Map();
+      for (const entry of flatItems) {
+        const miss = chk.missingFor(entry.item.id);
+        totalMissing += miss.length;
+        for (const s of miss) {
+          if (!byStudent.has(s)) byStudent.set(s, []);
+          const arr = byStudent.get(s);
+          if (!arr.includes(entry.subject.name)) arr.push(entry.subject.name);
+        }
+      }
+      const totalExpectedEntries = expectedCount * flatItems.length;
+      const rate = totalExpectedEntries === 0 ? 1 : Math.max(0, (totalExpectedEntries - totalMissing) / totalExpectedEntries);
+      const pct = Math.round(rate * 100);
+      const r = 27;
+      const circ = 2 * Math.PI * r;
+      const offset = circ * (1 - rate);
+      const dark = isDark();
+
+      let html = '<div class="bento-top">';
+      // Emerald Hero
+      html += '<section class="hero-card">' +
+        '<div class="hero-left">' +
+          '<div class="ring-wrap">' +
+            '<svg class="ring-svg" viewBox="0 0 68 68">' +
+              '<circle cx="34" cy="34" r="' + r + '" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="6"/>' +
+              '<circle cx="34" cy="34" r="' + r + '" fill="none" stroke="#8CE9B8" stroke-width="6" stroke-linecap="round" stroke-dasharray="' + circ.toFixed(1) + '" stroke-dashoffset="' + offset.toFixed(1) + '"/>' +
+            '</svg>' +
+            '<div class="ring-center"><span class="ring-pct">' + pct + '%</span><span class="ring-lbl">提交率</span></div>' +
+          '</div>' +
+          '<div>' +
+            '<div class="hero-meta-top">' +
+              '<span class="hero-badge">' + esc(info.rel) + '</span>' +
+              '<span class="hero-kicker">作业提交总览</span>' +
+            '</div>' +
+            '<div class="hero-date">' + esc(info.md) + '</div>' +
+            '<div class="hero-sub">共 ' + groups.length + ' 科 · ' + flatItems.length + ' 项作业 · 参与登记 ' + activeCount + ' 人</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="hero-stats">' +
+          '<div class="hero-stat"><div class="hero-stat-val">' + expectedCount + '</div><div class="hero-stat-lbl">应交人数</div></div>' +
+          '<div class="hero-stat"><div class="hero-stat-val" style="color:#ffd875">' + chk.leaveSeats.length + '</div><div class="hero-stat-lbl">请假人数</div></div>' +
+          '<div class="hero-stat"><div class="hero-stat-val" style="color:' + (totalMissing > 0 ? '#ff9696' : '#8ce9b8') + '">' + totalMissing + '</div><div class="hero-stat-lbl">缺交人次</div></div>' +
+        '</div>' +
+      '</section>';
+
+      // Leave Companion Bento
+      const hasLeave = chk.leaveSeats.length > 0;
+      html += '<section class="leave-bento' + (hasLeave ? '' : ' allclear') + (state.authCode ? ' clickable' : '') + '"' + (state.authCode ? ' data-action="open-register" data-target="__leave__"' : '') + '>' +
+        '<div class="leave-head">' +
+          '<div class="leave-icon">' + (hasLeave ? ICONS.leave : ICONS.check) + '</div>' +
+          '<div>' +
+            '<div class="leave-title">' + (hasLeave ? '当日请假' : '全员出勤') + '</div>' +
+            '<div class="leave-sub">' + (hasLeave ? '共 ' + chk.leaveSeats.length + ' 人请假，不计入缺交' : '实到 ' + expectedCount + ' / ' + activeCount + ' 人，无请假') + '</div>' +
+          '</div>' +
+        '</div>' +
+        (hasLeave
+          ? '<div class="seat-pill-wrap">' + chk.leaveSeats.map(s => '<span class="seat-pill leave">' + s + '号</span>').join('') + '</div>'
+          : '') +
+      '</section>';
+      html += '</div>';
+
+      if (!groups.length) {
+        html += '<div class="state-card">' +
+          '<div class="state-icon">' + ICONS.checkin + '</div>' +
+          '<h2 class="state-title">' + esc(info.md) + ' 暂无需要登记的作业</h2>' +
+          '<p class="state-desc">先在「作业看板」布置该日作业，或切换日期查看其他天的缺交记录。</p>' +
+          '<button class="btn btn-tonal" data-action="switch-mode" data-mode="board">前往作业看板</button>' +
+        '</div>';
+        return html;
+      }
+
+      // Subject Bento Grid
+      html += '<div class="board-grid">';
+      for (const g of groups) {
+        const accent = dark ? g.subject.dark : g.subject.light;
+        const badgeBg = hexToRgba(accent, dark ? 0.22 : 0.13);
+        const subMiss = g.items.reduce((sum, it) => sum + chk.missingFor(it.id).length, 0);
+        html += '<section class="subject-card">' +
+          '<div class="subject-accent-bar" style="background:' + accent + '"></div>' +
+          '<div class="subject-head">' +
+            '<div class="subject-head-left">' +
+              '<div class="subject-badge" style="background:' + badgeBg + ';color:' + accent + '">' + esc(g.subject.short) + '</div>' +
+              '<div>' +
+                '<div class="subject-name" style="color:' + accent + '">' + esc(g.subject.name) + '</div>' +
+                '<div class="subject-sub">' + g.items.length + ' 项作业</div>' +
+              '</div>' +
+            '</div>' +
+            '<span class="rail-status" style="background:' + (subMiss === 0 ? 'var(--ok-soft)' : 'var(--danger-soft)') + ';color:' + (subMiss === 0 ? 'var(--ok)' : 'var(--danger)') + '">' + (subMiss === 0 ? '已交齐' : '缺交 ' + subMiss + ' 人次') + '</span>' +
+          '</div>' +
+          '<div class="hw-list">';
+
+        for (const it of g.items) {
+          const miss = chk.missingFor(it.id);
+          const sub = Math.max(0, expectedCount - miss.length);
+          const itemPct = expectedCount === 0 ? 100 : Math.round((sub / expectedCount) * 100);
+          const barColor = miss.length === 0 ? 'var(--ok)' : accent;
+          html += '<article class="hw-item' + (state.authCode ? ' editable' : '') + '"' + (state.authCode ? ' data-action="open-register" data-target="' + esc(it.id) + '"' : '') + '>' +
+            '<div class="hw-top">' +
+              '<div class="hw-title">' + esc(it.book) + (it.detail ? '<span class="hw-detail">' + esc(it.detail) + '</span>' : '') + '</div>' +
+              (it.due ? '<span class="tag-due">' + esc(it.due) + '</span>' : '') +
+            '</div>' +
+            '<div class="progress-row">' +
+              '<div class="progress-track"><div class="progress-fill" style="width:' + itemPct + '%;background:' + barColor + '"></div></div>' +
+              '<span class="progress-text">' + (miss.length === 0 ? '全员已交 (' + expectedCount + '/' + expectedCount + ')' : '已交 ' + sub + '/' + expectedCount + ' · 缺 ' + miss.length + ' 人') + '</span>' +
+            '</div>' +
+            (miss.length === 0
+              ? '<div class="done-pill">' + ICONS.check + ' 本项作业已全部交齐</div>'
+              : '<div class="seat-pill-wrap">' + miss.map(s => '<span class="seat-pill missing">' + s + '号</span>').join('') + '</div>') +
+          '</article>';
+        }
+        html += '</div></section>';
+      }
+      html += '</div>';
+
+      // Per-student rollup
+      const sortedStudents = [...byStudent.entries()].sort((a, b) => a[0] - b[0]);
+      if (sortedStudents.length > 0) {
+        html += '<section class="rollup-card">' +
+          '<div class="rollup-head">' +
+            '<span style="color:var(--danger)">' + ICONS.bell + '</span>' +
+            '<span class="rollup-title">待补交同学速览（共 ' + sortedStudents.length + ' 人）</span>' +
+            '<span class="rollup-sub">按座号汇总，请以下同学尽快补交</span>' +
+          '</div>' +
+          '<div class="rollup-grid">' +
+            sortedStudents.map(([seat, subs]) =>
+              '<span class="rollup-chip"><span class="rollup-seat">' + seat + '号</span><span>' + esc(subs.join(' · ')) + '</span></span>'
+            ).join('') +
+          '</div>' +
+        '</section>';
+      } else {
+        html += '<section class="rollup-card" style="display:flex;align-items:center;gap:10px;border-color:var(--allclear-border);background:var(--allclear-bg)">' +
+          '<span style="color:var(--ok)">' + ICONS.check + '</span>' +
+          '<div><div class="rollup-title" style="color:var(--ok)">当日作业已全部交齐</div><div class="rollup-sub">所有应交同学均已完成提交，无待补交记录。</div></div>' +
+        '</section>';
+      }
+
+      return html;
+    }
+
+    function renderCheckinRegister() {
+      const dateKey = state.checkinDate;
+      const info = describeDate(dateKey);
+      const groups = getDayGroups(dateKey);
+      const flatItems = [];
+      for (const g of groups) {
+        for (const it of g.items) flatItems.push({ subject: g.subject, item: it });
+      }
+      if (state.checkinTarget !== '__leave__' && !flatItems.some(e => e.item.id === state.checkinTarget)) {
+        state.checkinTarget = flatItems.length ? flatItems[0].item.id : '__leave__';
+      }
+      const isLeave = state.checkinTarget === '__leave__';
+      const activeEntry = isLeave ? null : flatItems.find(e => e.item.id === state.checkinTarget);
+      const currentIdx = activeEntry ? flatItems.indexOf(activeEntry) : -1;
+
+      const chk = getDayCheckin(dateKey);
+      const activeSeats = chk.model.activeSeats;
+      const expectedCount = Math.max(0, activeSeats.length - chk.leaveSeats.length);
+      let totalMissing = 0;
+      for (const e of flatItems) totalMissing += chk.missingFor(e.item.id).length;
+      const totalExpectedEntries = expectedCount * flatItems.length;
+      const rate = totalExpectedEntries === 0 ? 1 : Math.max(0, (totalExpectedEntries - totalMissing) / totalExpectedEntries);
+      const pct = Math.round(rate * 100);
+      const r = 18;
+      const circ = 2 * Math.PI * r;
+      const offset = circ * (1 - rate);
+      const dark = isDark();
+
+      const activeMissing = activeEntry ? chk.missingFor(activeEntry.item.id) : [];
+      const activeMissingSet = new Set(activeMissing);
+      const selectedSeats = isLeave ? chk.leaveSeats : activeMissing;
+
+      let railHtml = '<aside class="rail-panel">' +
+        '<div class="rail-mini-hero">' +
+          '<div style="position:relative;width:44px;height:44px;flex-shrink:0">' +
+            '<svg style="width:44px;height:44px;transform:rotate(-90deg)" viewBox="0 0 44 44">' +
+              '<circle cx="22" cy="22" r="' + r + '" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="4.5"/>' +
+              '<circle cx="22" cy="22" r="' + r + '" fill="none" stroke="#8CE9B8" stroke-width="4.5" stroke-linecap="round" stroke-dasharray="' + circ.toFixed(1) + '" stroke-dashoffset="' + offset.toFixed(1) + '"/>' +
+            '</svg>' +
+            '<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:900">' + pct + '%</div>' +
+          '</div>' +
+          '<div>' +
+            '<div style="font-size:14.5px;font-weight:900">' + esc(info.md) + '</div>' +
+            '<div style="font-size:11.5px;opacity:0.8">应交 ' + expectedCount + ' · 请假 ' + chk.leaveSeats.length + ' · 缺交 ' + totalMissing + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="rail-scroll">';
+
+      // Leave selector card
+      railHtml += '<button class="rail-item' + (isLeave ? ' selected' : '') + '" style="' + (isLeave ? 'border-color:#d48806;border-left:4px solid #d48806' : '') + '" data-action="select-target" data-target="__leave__">' +
+        '<div class="rail-item-top">' +
+          '<span class="rail-badge" style="background:var(--amber-soft);color:var(--amber-deep)">请假</span>' +
+          '<span class="rail-status" style="background:var(--amber-soft);color:var(--amber-deep)">' + (chk.leaveSeats.length ? '请假 ' + chk.leaveSeats.length + ' 人' : '无请假') + '</span>' +
+        '</div>' +
+        '<div class="rail-title">请假人员登记</div>' +
+      '</button>';
+
+      for (const e of flatItems) {
+        const sel = !isLeave && e.item.id === state.checkinTarget;
+        const accent = dark ? e.subject.dark : e.subject.light;
+        const miss = chk.missingFor(e.item.id);
+        railHtml += '<button class="rail-item' + (sel ? ' selected' : '') + '" style="' + (sel ? 'border-color:' + accent + ';border-left:4px solid ' + accent : '') + '" data-action="select-target" data-target="' + esc(e.item.id) + '">' +
+          '<div class="rail-item-top">' +
+            '<span class="rail-badge" style="background:' + hexToRgba(accent, dark ? 0.22 : 0.13) + ';color:' + accent + '">' + esc(e.subject.name) + '</span>' +
+            '<span class="rail-status" style="background:' + (miss.length ? 'var(--danger-soft)' : 'var(--ok-soft)') + ';color:' + (miss.length ? 'var(--danger)' : 'var(--ok)') + '">' + (miss.length ? '缺交 ' + miss.length : '已齐') + '</span>' +
+          '</div>' +
+          '<div class="rail-title">' + esc(e.item.book + (e.item.detail ? ' ' + e.item.detail : '')) + '</div>' +
+        '</button>';
+      }
+      railHtml += '</div></aside>';
+
+      // Seat Grid Workbench
+      const heading = isLeave
+        ? '请假人员登记'
+        : activeEntry.subject.name + ' · ' + activeEntry.item.book + (activeEntry.item.detail ? ' ' + activeEntry.item.detail : '');
+      const subHeading = isLeave
+        ? '点选座号标记当日请假，请假同学自动不计入缺交'
+        : '点选下方座号快速登记或取消缺交 · 实交 ' + Math.max(0, expectedCount - activeMissing.length) + ' / ' + expectedCount;
+
+      let seatHtml = '<section class="seat-panel">' +
+        '<div class="seat-panel-head">' +
+          '<div>' +
+            '<div class="seat-panel-title">' + esc(heading) + '</div>' +
+            '<div class="seat-panel-sub">' + esc(subHeading) + '</div>' +
+          '</div>' +
+          '<div class="legend">' +
+            '<span><i class="legend-dot" style="background:var(--keycap-bg);border:1px solid var(--border-strong)"></i>已交</span>' +
+            (!isLeave ? '<span><i class="legend-dot" style="background:#d32f2f"></i>缺交 (' + activeMissing.length + ')</span>' : '') +
+            '<span><i class="legend-dot" style="background:#d48806"></i>请假 (' + chk.leaveSeats.length + ')</span>' +
+            (chk.model.excludedSeats.length ? '<span>跳过 ' + chk.model.excludedSeats.length + ' 座</span>' : '') +
+          '</div>' +
+        '</div>' +
+        '<div class="seat-grid">';
+
+      for (const s of activeSeats) {
+        const sLeave = chk.leaveSet.has(s);
+        const sMiss = !isLeave && !sLeave && activeMissingSet.has(s);
+        const cls = sLeave ? 'keycap leave' : (sMiss ? 'keycap missing' : 'keycap');
+        const tag = sLeave ? '<span class="keycap-tag">假</span>' : (sMiss ? '<span class="keycap-tag">缺</span>' : '');
+        seatHtml += '<button class="' + cls + '" data-action="toggle-seat" data-seat="' + s + '">' + tag + s + '</button>';
+      }
+      seatHtml += '</div>';
+
+      // Bottom reachable action bar
+      let nextBtn = '';
+      if (flatItems.length > 0) {
+        if (isLeave) {
+          nextBtn = '<button class="btn btn-tonal" data-action="select-target" data-target="' + esc(flatItems[0].item.id) + '">登记作业 →</button>';
+        } else if (currentIdx >= 0 && currentIdx < flatItems.length - 1) {
+          nextBtn = '<button class="btn btn-tonal" data-action="select-target" data-target="' + esc(flatItems[currentIdx + 1].item.id) + '">下一项 →</button>';
+        } else {
+          nextBtn = '<button class="btn btn-primary" data-action="close-register">' + ICONS.check + ' 完成查看总览</button>';
+        }
+      } else {
+        nextBtn = '<button class="btn btn-primary" data-action="close-register">' + ICONS.check + ' 返回总览</button>';
+      }
+
+      seatHtml += '<div class="seat-footer">' +
+        '<div class="seat-footer-chips">' +
+          (selectedSeats.length === 0
+            ? '<span style="color:' + (isLeave ? 'var(--text-2)' : 'var(--ok)') + '">' + (isLeave ? '当前无人请假' : '本项作业全员已交') + '</span>'
+            : '<span style="color:' + (isLeave ? 'var(--amber-deep)' : 'var(--danger)') + '">' + (isLeave ? '请假 ' : '缺交 ') + selectedSeats.length + ' 人：</span>' +
+              selectedSeats.map(s => '<span class="seat-pill ' + (isLeave ? 'leave' : 'missing') + '" style="font-size:12.5px;padding:2px 8px">' + s + '号</span>').join('')) +
+        '</div>' +
+        '<div class="seat-footer-actions">' +
+          (selectedSeats.length > 0
+            ? '<button class="btn btn-ghost" data-action="clear-target">' + (isLeave ? '清空请假' : '标为已齐') + '</button>'
+            : '') +
+          nextBtn +
+        '</div>' +
+      '</div></section>';
+
+      return '<div class="workbench">' + railHtml + seatHtml + '</div>';
+    }
+
+    function renderDocks() {
+      const mDock = document.getElementById('mobile-dock');
+      const dDock = document.getElementById('desktop-dock');
+      const cur = activeDate();
+      const info = describeDate(cur);
+
+      let ctaAction = 'open-auth';
+      let ctaHtml = ICONS.unlock + ' 解锁编辑';
+      if (state.authCode) {
+        if (state.mode === 'board') {
+          ctaAction = 'open-add-hw';
+          ctaHtml = ICONS.plus + ' 添加作业';
+        } else if (state.checkinEditing) {
+          ctaAction = 'close-register';
+          ctaHtml = ICONS.check + ' 完成登记';
+        } else {
+          ctaAction = 'open-register';
+          ctaHtml = ICONS.edit + ' 开始登记';
+        }
+      }
+
+      mDock.innerHTML =
+        '<button class="tab-btn' + (state.mode === 'board' ? ' active' : '') + '" data-action="switch-mode" data-mode="board">' + ICONS.board + '<span>作业看板</span></button>' +
+        '<button class="tab-btn' + (state.mode === 'checkin' ? ' active' : '') + '" data-action="switch-mode" data-mode="checkin">' + ICONS.checkin + '<span>缺交登记</span></button>' +
+        '<button class="mobile-primary-cta" data-action="' + ctaAction + '">' + ctaHtml + '</button>' +
+        '<button class="tab-btn" data-action="open-more">' + ICONS.more + '<span>更多</span></button>';
+
+      const dark = isDark();
+      dDock.innerHTML =
+        '<div class="dock-group">' +
+          '<div class="capsule">' +
+            '<button class="date-nav-btn" data-action="date-prev" aria-label="前一天">' + ICONS.left + '</button>' +
+            '<div class="date-picker-trigger" style="min-width:128px">' +
+              '<div class="date-picker-label">' +
+                '<span class="date-rel">' + esc(info.rel) + '</span>' +
+                '<span class="date-full">' + esc(info.md) + '</span>' +
+              '</div>' +
+              '<input class="date-input-native" type="date" value="' + esc(cur) + '" data-action="date-pick" aria-label="选择日期">' +
+            '</div>' +
+            '<button class="date-nav-btn" data-action="date-next" aria-label="后一天">' + ICONS.right + '</button>' +
+          '</div>' +
+          '<div class="capsule">' +
+            '<button class="mode-pill' + (state.mode === 'board' ? ' active' : '') + '" data-action="switch-mode" data-mode="board">' + ICONS.board + ' 看板</button>' +
+            '<button class="mode-pill' + (state.mode === 'checkin' ? ' active' : '') + '" data-action="switch-mode" data-mode="checkin">' + ICONS.checkin + ' 登记</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="dock-group">' +
+          '<div class="capsule">' +
+            '<button class="dock-tool" data-action="toggle-theme">' + (dark ? ICONS.sun : ICONS.moon) + (dark ? ' 浅色' : ' 深色') + '</button>' +
+            '<button class="dock-tool" data-action="' + (state.mode === 'board' ? 'copy-board' : 'copy-checkin') + '">' + ICONS.copy + ' 复制汇总</button>' +
+            (state.authCode ? '<button class="dock-tool" data-action="open-seats">' + ICONS.seats + ' 座位设置</button>' : '') +
+            (state.authCode ? '<button class="dock-tool" data-action="lock-edit">' + ICONS.lock + ' 退出编辑</button>' : '') +
+          '</div>' +
+          '<button class="dock-cta" data-action="' + ctaAction + '">' + ctaHtml + '</button>' +
+        '</div>';
+    }
+
+    function renderModal() {
+      const root = document.getElementById('modal-root');
+      if (!state.modal) { root.innerHTML = ''; return; }
+      const m = state.modal;
+
+      if (m.type === 'auth') {
+        root.innerHTML =
+          '<div class="backdrop" data-action="close-backdrop">' +
+            '<form class="sheet" id="auth-form">' +
+              '<div class="sheet-handle"></div>' +
+              '<div class="sheet-head">' +
+                '<h3 class="sheet-title">输入班级授权码</h3>' +
+                '<button type="button" class="icon-btn" data-action="close-modal" aria-label="关闭">' + ICONS.close + '</button>' +
+              '</div>' +
+              '<p class="state-desc" style="text-align:left;margin-bottom:14px">凭证仅保存在当前页面内存中，刷新或退出编辑即自动清除。</p>' +
+              '<div class="field">' +
+                '<label class="field-label" for="auth-code-input">授权码</label>' +
+                '<input class="input" id="auth-code-input" type="password" autocomplete="off" placeholder="输入 6 位数字码或班级密钥" value="' + esc(m.value || '') + '" required autofocus>' +
+                (m.error ? '<div class="error-msg">' + esc(m.error) + '</div>' : '') +
+              '</div>' +
+              '<div class="sheet-actions">' +
+                '<button type="button" class="btn btn-ghost" data-action="close-modal">取消</button>' +
+                '<button type="submit" class="btn btn-primary">' + ICONS.unlock + ' 解锁</button>' +
+              '</div>' +
+            '</form>' +
+          '</div>';
+        setTimeout(() => document.getElementById('auth-code-input')?.focus(), 30);
+        return;
+      }
+
+      if (m.type === 'homework') {
+        const subjects = getSubjects().filter(s => !s.archived || s.id === m.subjectId);
+        const curSub = subjects.find(s => s.id === m.subjectId) || subjects[0];
+        root.innerHTML =
+          '<div class="backdrop" data-action="close-backdrop">' +
+            '<form class="sheet" id="hw-form">' +
+              '<div class="sheet-handle"></div>' +
+              '<div class="sheet-head">' +
+                '<h3 class="sheet-title">' + (m.editId ? '编辑作业' : '添加作业') + '（' + esc(describeDate(state.boardDate).md) + '）</h3>' +
+                '<button type="button" class="icon-btn" data-action="close-modal" aria-label="关闭">' + ICONS.close + '</button>' +
+              '</div>' +
+              '<div class="field">' +
+                '<span class="field-label">学科</span>' +
+                '<div class="chip-wrap">' +
+                  subjects.map(s => '<button type="button" class="opt-chip' + (s.id === curSub.id ? ' selected' : '') + '" data-action="hw-pick-subject" data-subject="' + esc(s.id) + '">' + esc(s.name) + '</button>').join('') +
+                '</div>' +
+              '</div>' +
+              '<div class="field">' +
+                '<label class="field-label" for="hw-book">练习册 / 作业类型</label>' +
+                '<div class="chip-wrap" style="margin-bottom:8px">' +
+                  curSub.books.map(b => '<button type="button" class="opt-chip' + (m.book === b ? ' selected' : '') + '" data-action="hw-pick-book" data-book="' + esc(b) + '">' + esc(b) + '</button>').join('') +
+                '</div>' +
+                '<input class="input" id="hw-book" placeholder="输入练习册名称或任务类型（如：练习册、默写）" value="' + esc(m.book || '') + '" required>' +
+              '</div>' +
+              '<div class="field">' +
+                '<label class="field-label" for="hw-detail">页码 / 具体要求</label>' +
+                '<input class="input" id="hw-detail" placeholder="例如：P16-17、全册复习、《登高》" value="' + esc(m.detail || '') + '">' +
+              '</div>' +
+              '<div class="field">' +
+                '<span class="field-label">提交时间</span>' +
+                '<div class="chip-wrap">' +
+                  DUE_OPTIONS.map(d => '<button type="button" class="opt-chip' + ((m.due || '') === d ? ' selected' : '') + '" data-action="hw-pick-due" data-due="' + esc(d) + '">' + esc(d || '不指定') + '</button>').join('') +
+                '</div>' +
+              '</div>' +
+              '<div class="field">' +
+                '<label class="field-label" for="hw-note">备注（选填）</label>' +
+                '<textarea class="textarea" id="hw-note" placeholder="选填补充说明">' + esc(m.note || '') + '</textarea>' +
+              '</div>' +
+              '<div class="sheet-actions">' +
+                '<button type="button" class="btn btn-ghost" data-action="close-modal">取消</button>' +
+                '<button type="submit" class="btn btn-primary">' + ICONS.check + ' 保存作业</button>' +
+              '</div>' +
+            '</form>' +
+          '</div>';
+        return;
+      }
+
+      if (m.type === 'seats') {
+        const chk = getCheckinModel();
+        const seatCount = m.seatCount ?? chk.seatCount;
+        const excludedText = m.excludedText ?? chk.excludedSeats.join(', ');
+        root.innerHTML =
+          '<div class="backdrop" data-action="close-backdrop">' +
+            '<form class="sheet" id="seats-form">' +
+              '<div class="sheet-handle"></div>' +
+              '<div class="sheet-head">' +
+                '<h3 class="sheet-title">班级座位号设置</h3>' +
+                '<button type="button" class="icon-btn" data-action="close-modal" aria-label="关闭">' + ICONS.close + '</button>' +
+              '</div>' +
+              '<div class="field">' +
+                '<label class="field-label" for="seat-count">全班总座号数（1 ~ 200）</label>' +
+                '<input class="input" id="seat-count" type="number" min="1" max="200" value="' + esc(seatCount) + '" required>' +
+              '</div>' +
+              '<div class="field">' +
+                '<label class="field-label" for="seat-excluded">排除的座号（空座或长期不参与登记，用逗号或空格分隔）</label>' +
+                '<input class="input" id="seat-excluded" placeholder="例如：12, 30" value="' + esc(excludedText) + '">' +
+              '</div>' +
+              '<div class="sheet-actions">' +
+                '<button type="button" class="btn btn-ghost" data-action="close-modal">取消</button>' +
+                '<button type="submit" class="btn btn-primary">' + ICONS.check + ' 保存设置</button>' +
+              '</div>' +
+            '</form>' +
+          '</div>';
+        return;
+      }
+
+      if (m.type === 'more') {
+        const dark = isDark();
+        root.innerHTML =
+          '<div class="backdrop" data-action="close-backdrop">' +
+            '<div class="sheet">' +
+              '<div class="sheet-handle"></div>' +
+              '<div class="sheet-head">' +
+                '<h3 class="sheet-title">更多操作</h3>' +
+                '<button type="button" class="icon-btn" data-action="close-modal" aria-label="关闭">' + ICONS.close + '</button>' +
+              '</div>' +
+              '<div style="display:flex;flex-direction:column;gap:10px">' +
+                '<button class="btn btn-ghost" style="justify-content:flex-start" data-action="' + (state.mode === 'board' ? 'copy-board' : 'copy-checkin') + '">' + ICONS.copy + ' 复制当日' + (state.mode === 'board' ? '作业文本' : '缺交汇总') + '</button>' +
+                '<button class="btn btn-ghost" style="justify-content:flex-start" data-action="toggle-theme">' + (dark ? ICONS.sun : ICONS.moon) + (dark ? ' 切换到浅色模式' : ' 切换到深色模式') + '</button>' +
+                (state.authCode
+                  ? '<button class="btn btn-ghost" style="justify-content:flex-start" data-action="open-seats">' + ICONS.seats + ' 班级座位号设置</button>' +
+                    '<button class="btn btn-danger" style="justify-content:flex-start" data-action="lock-edit">' + ICONS.lock + ' 退出编辑模式</button>'
+                  : '<button class="btn btn-tonal" style="justify-content:flex-start" data-action="open-auth">' + ICONS.unlock + ' 输入授权码解锁编辑</button>') +
+              '</div>' +
+            '</div>' +
+          '</div>';
+      }
+    }
+
+    function render() {
+      renderTopbar();
+      renderDocks();
+      const app = document.getElementById('app');
+
+      if (state.lockedOnly && !state.board) {
+        app.innerHTML =
+          '<div class="state-card">' +
+            '<div class="state-icon">' + ICONS.lock + '</div>' +
+            '<h2 class="state-title">请输入班级授权码</h2>' +
+            '<p class="state-desc">当前班级服务端未开启公开只读，验证授权码后即可查看作业与登记缺交。</p>' +
+            '<button class="btn btn-primary" data-action="open-auth">' + ICONS.unlock + ' 输入授权码</button>' +
+          '</div>';
+      } else if (!state.board) {
+        app.innerHTML =
+          '<div class="state-card">' +
+            '<div class="state-icon">' + ICONS.board + '</div>' +
+            '<h2 class="state-title">' + (state.syncStatus === 'offline' ? '无法连接作业帖服务端' : '正在同步班级数据…') + '</h2>' +
+            '<p class="state-desc">' + (state.syncStatus === 'offline' ? '请检查网络连接或服务端状态后重试。' : '轻量化网页已就绪，正在拉取最新作业快照。') + '</p>' +
+            (state.syncStatus === 'offline' ? '<button class="btn btn-primary" data-action="retry-load">重新连接</button>' : '') +
+          '</div>';
+      } else if (state.mode === 'board') {
+        app.innerHTML = renderBoardMode();
+      } else {
+        app.innerHTML = (state.checkinEditing && state.authCode) ? renderCheckinRegister() : renderCheckinOverview();
+      }
+
+      renderModal();
+    }
+
+    // Event delegation
+    document.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('[data-action]');
+      if (!btn) return;
+      const act = btn.dataset.action;
+
+      if (act === 'toggle-theme') {
+        if (state.modal && state.modal.type === 'more') state.modal = null;
+        toggleTheme();
+      } else if (act === 'retry-load') {
+        loadInitial();
+      } else if (act === 'date-prev') {
+        setActiveDate(shiftDateKey(activeDate(), -1));
+      } else if (act === 'date-next') {
+        setActiveDate(shiftDateKey(activeDate(), 1));
+      } else if (act === 'date-quick') {
+        setActiveDate(state.mode === 'board' ? todayKey() : defaultCheckinDateKey());
+      } else if (act === 'switch-mode') {
+        const nextMode = btn.dataset.mode;
+        if (nextMode !== state.mode) {
+          state.mode = nextMode;
+          state.checkinEditing = false;
+          state.subjectFilter = 'all';
+          render();
+        }
+      } else if (act === 'filter-subject') {
+        state.subjectFilter = btn.dataset.subject || 'all';
+        render();
+      } else if (act === 'copy-board') {
+        if (state.modal && state.modal.type === 'more') state.modal = null;
+        renderModal();
+        copyText(buildBoardSummaryText(state.boardDate), '已复制当日作业');
+      } else if (act === 'copy-checkin') {
+        if (state.modal && state.modal.type === 'more') state.modal = null;
+        renderModal();
+        copyText(buildCheckinSummaryText(state.checkinDate), '已复制缺交汇总');
+      } else if (act === 'open-auth') {
+        state.modal = { type: 'auth', value: '', error: '' };
+        renderModal();
+      } else if (act === 'lock-edit') {
+        lockEditMode();
+      } else if (act === 'open-more') {
+        state.modal = { type: 'more' };
+        renderModal();
+      } else if (act === 'open-seats') {
+        state.modal = { type: 'seats' };
+        renderModal();
+      } else if (act === 'close-backdrop') {
+        if (ev.target === btn) {
+          state.modal = null;
+          renderModal();
+        }
+      } else if (act === 'close-modal') {
+        state.modal = null;
+        renderModal();
+      } else if (act === 'jump-checkin') {
+        state.mode = 'checkin';
+        state.checkinDate = btn.dataset.date || state.boardDate;
+        state.checkinTarget = btn.dataset.item || '__leave__';
+        state.checkinEditing = false;
+        render();
+      } else if (act === 'open-register') {
+        if (!state.authCode) { state.modal = { type: 'auth' }; renderModal(); return; }
+        state.checkinEditing = true;
+        if (btn.dataset.target) state.checkinTarget = btn.dataset.target;
+        render();
+      } else if (act === 'close-register') {
+        state.checkinEditing = false;
+        render();
+      } else if (act === 'select-target') {
+        state.checkinTarget = btn.dataset.target || '__leave__';
+        render();
+      } else if (act === 'open-add-hw') {
+        if (!state.authCode) { state.modal = { type: 'auth' }; renderModal(); return; }
+        const subId = btn.dataset.subject || (state.subjectFilter !== 'all' ? state.subjectFilter : 'chinese');
+        state.modal = { type: 'homework', subjectId: subId, book: '', detail: '', due: '', note: '', editId: null };
+        renderModal();
+      } else if (act === 'open-edit-hw') {
+        if (!state.authCode) return;
+        const subId = btn.dataset.subject;
+        const id = btn.dataset.id;
+        const list = (getDayMap(state.boardDate)[subId] || []);
+        const found = list.find(it => it.id === id);
+        if (!found) return;
+        state.modal = {
+          type: 'homework',
+          subjectId: subId,
+          origSubjectId: subId,
+          editId: id,
+          book: found.book || '',
+          detail: found.detail || '',
+          due: found.due || '',
+          note: found.note || ''
+        };
+        renderModal();
+      } else if (act === 'delete-hw') {
+        const subId = btn.dataset.subject;
+        const id = btn.dataset.id;
+        const dateKey = state.boardDate;
+        await mutateBoard(b => {
+          const day = b.days[dateKey];
+          if (!day || !Array.isArray(day[subId])) return;
+          day[subId] = day[subId].filter(it => it.id !== id);
+          if (day[subId].length === 0) delete day[subId];
+          if (Object.keys(day).length === 0) delete b.days[dateKey];
+        }, '已删除作业');
+      } else if (act === 'hw-pick-subject') {
+        if (!state.modal) return;
+        state.modal.subjectId = btn.dataset.subject;
+        state.modal.book = document.getElementById('hw-book')?.value || state.modal.book;
+        state.modal.detail = document.getElementById('hw-detail')?.value || state.modal.detail;
+        state.modal.note = document.getElementById('hw-note')?.value || state.modal.note;
+        renderModal();
+      } else if (act === 'hw-pick-book') {
+        if (!state.modal) return;
+        state.modal.book = btn.dataset.book;
+        state.modal.detail = document.getElementById('hw-detail')?.value || state.modal.detail;
+        state.modal.note = document.getElementById('hw-note')?.value || state.modal.note;
+        renderModal();
+      } else if (act === 'hw-pick-due') {
+        if (!state.modal) return;
+        state.modal.due = btn.dataset.due;
+        state.modal.book = document.getElementById('hw-book')?.value || state.modal.book;
+        state.modal.detail = document.getElementById('hw-detail')?.value || state.modal.detail;
+        state.modal.note = document.getElementById('hw-note')?.value || state.modal.note;
+        renderModal();
+      } else if (act === 'toggle-seat') {
+        const seat = Number(btn.dataset.seat);
+        const dateKey = state.checkinDate;
+        const isLeave = state.checkinTarget === '__leave__';
+        const chk = getDayCheckin(dateKey);
+        if (!isLeave && chk.leaveSet.has(seat)) {
+          showToast(seat + '号已标记请假，可在「请假人员登记」调整');
+          return;
+        }
+        const target = state.checkinTarget;
+        await mutateBoard(b => {
+          if (!b.checkin) b.checkin = { seatCount: 50, excludedSeats: [], days: {} };
+          if (!b.checkin.days[dateKey]) b.checkin.days[dateKey] = { leaveSeats: [], missing: {} };
+          const rec = b.checkin.days[dateKey];
+          if (isLeave) {
+            const set = new Set(rec.leaveSeats || []);
+            if (set.has(seat)) set.delete(seat);
+            else {
+              set.add(seat);
+              for (const k of Object.keys(rec.missing || {})) {
+                rec.missing[k] = (rec.missing[k] || []).filter(s => s !== seat);
+              }
+            }
+            rec.leaveSeats = [...set].sort((a, b2) => a - b2);
+          } else {
+            const set = new Set(rec.missing[target] || []);
+            if (set.has(seat)) set.delete(seat);
+            else set.add(seat);
+            rec.missing[target] = [...set].sort((a, b2) => a - b2);
+          }
+        });
+      } else if (act === 'clear-target') {
+        const dateKey = state.checkinDate;
+        const isLeave = state.checkinTarget === '__leave__';
+        const target = state.checkinTarget;
+        await mutateBoard(b => {
+          if (!b.checkin || !b.checkin.days[dateKey]) return;
+          if (isLeave) b.checkin.days[dateKey].leaveSeats = [];
+          else delete b.checkin.days[dateKey].missing[target];
+        }, isLeave ? '已清空请假名单' : '已标为全员交齐');
+      }
+    });
+
+    document.addEventListener('change', (ev) => {
+      const target = ev.target;
+      if (target && target.dataset && target.dataset.action === 'date-pick' && target.value) {
+        setActiveDate(target.value);
+      }
+    });
+
+    document.addEventListener('submit', async (ev) => {
+      const form = ev.target;
+      if (!form) return;
+      if (form.id === 'auth-form') {
+        ev.preventDefault();
+        const code = document.getElementById('auth-code-input')?.value || '';
+        const res = await unlockWithCode(code);
+        if (!res.ok && state.modal) {
+          state.modal.value = code;
+          state.modal.error = res.message;
+          renderModal();
+        }
+      } else if (form.id === 'hw-form') {
+        ev.preventDefault();
+        const m = state.modal;
+        if (!m) return;
+        const book = (document.getElementById('hw-book')?.value || '').trim();
+        const detail = (document.getElementById('hw-detail')?.value || '').trim();
+        const note = (document.getElementById('hw-note')?.value || '').trim();
+        if (!book) { showToast('请填写练习册或作业类型'); return; }
+        const dateKey = state.boardDate;
+        const subjectId = m.subjectId;
+        const origSubjectId = m.origSubjectId || subjectId;
+        const editId = m.editId;
+        const due = m.due || '';
+        const ok = await mutateBoard(b => {
+          if (!b.days[dateKey]) b.days[dateKey] = {};
+          if (editId) {
+            const origList = b.days[dateKey][origSubjectId] || [];
+            const old = origList.find(it => it.id === editId);
+            b.days[dateKey][origSubjectId] = origList.filter(it => it.id !== editId);
+            if (b.days[dateKey][origSubjectId].length === 0) delete b.days[dateKey][origSubjectId];
+            const nextItem = {
+              id: editId,
+              book,
+              detail,
+              due,
+              note,
+              lessonTitle: old?.lessonTitle || '',
+              ts: old?.ts || Date.now(),
+              ...(old?.manual ? { manual: true } : {}),
+              ...(old?.source ? { source: old.source } : {})
+            };
+            if (!b.days[dateKey][subjectId]) b.days[dateKey][subjectId] = [];
+            b.days[dateKey][subjectId].push(nextItem);
+          } else {
+            if (!b.days[dateKey][subjectId]) b.days[dateKey][subjectId] = [];
+            b.days[dateKey][subjectId].push({
+              id: makeItemId(),
+              book,
+              detail,
+              due,
+              note,
+              lessonTitle: '',
+              ts: Date.now()
+            });
+          }
+        }, editId ? '已更新作业' : '已添加作业');
+        if (ok) { state.modal = null; renderModal(); }
+      } else if (form.id === 'seats-form') {
+        ev.preventDefault();
+        const count = Math.max(1, Math.min(200, parseInt(document.getElementById('seat-count')?.value || '50', 10) || 50));
+        const rawEx = (document.getElementById('seat-excluded')?.value || '').trim();
+        const excluded = [...new Set(
+          rawEx.split(/[^0-9]+/).filter(Boolean).map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= count)
+        )].sort((a, b) => a - b);
+        const ok = await mutateBoard(b => {
+          if (!b.checkin) b.checkin = { seatCount: count, excludedSeats: excluded, days: {} };
+          else {
+            b.checkin.seatCount = count;
+            b.checkin.excludedSeats = excluded;
+          }
+        }, '已保存班级座位设置');
+        if (ok) { state.modal = null; renderModal(); }
+      }
+    });
+
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && state.modal) {
+        state.modal = null;
+        renderModal();
+      }
+    });
+
+    window.addEventListener('beforeunload', stopLiveWatch);
+
+    // Instant first paint + async fetch
+    render();
+    loadInitial();
+  })();
+  </script>
+</body>
+</html>
