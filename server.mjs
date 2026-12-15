@@ -14,10 +14,28 @@ const dayKey = s => /^\d{4}-\d\d-\d\d$/.test(s) &&
   Number.isFinite(Date.parse(s)) && new Date(s).toISOString().startsWith(s);
 const builtins = 'chinese math english physics chemistry biology politics history geography other'.split(' ');
 
+const seatList = v => Array.isArray(v) && v.length <= 200 &&
+  v.every(n => Number.isInteger(n) && n >= 1 && n <= 200) &&
+  new Set(v).size === v.length;
+
 function check(board) {
-  if (!fields(board, ['revision','subjects','archivedSubjects','days']) ||
+  if (!fields(board, ['revision','subjects','archivedSubjects','days','checkin']) ||
       !Array.isArray(board.subjects) || !Array.isArray(board.archivedSubjects) ||
       !object(board.days) || !Number.isSafeInteger(board.revision)) fail(400);
+  if (board.checkin !== undefined) {
+    const c = board.checkin;
+    if (!fields(c, ['seatCount','excludedSeats','days']) ||
+        !Number.isInteger(c.seatCount) || c.seatCount < 1 || c.seatCount > 200 ||
+        !seatList(c.excludedSeats) || !object(c.days)) fail(400);
+    for (const [date, rec] of Object.entries(c.days)) {
+      if (!dayKey(date) || !fields(rec, ['leaveSeats','missing']) ||
+          !seatList(rec.leaveSeats) || !object(rec.missing)) fail(400);
+      for (const [itemId, seats] of Object.entries(rec.missing)) {
+        if (typeof itemId !== 'string' || !itemId.trim() || itemId.length > 128 ||
+            !seatList(seats)) fail(400);
+      }
+    }
+  }
   const ids = new Set(builtins);
   for (const p of board.subjects) {
     if (!fields(p,['id','name','short','icon','color']) || typeof p.id !== 'string' ||

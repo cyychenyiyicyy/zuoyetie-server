@@ -106,3 +106,37 @@ test('read only public board, changes, six digit code, write and AI permissions'
   assert.equal((await call('/v1/activate',{method:'POST',body:JSON.stringify({code:'wrong'})})).status,429);
   assert.equal((await call('/v1/public')).status,200);
 });
+
+test('checkin sync validates seats, persists across restart, and rejects malformed records', async t=>{
+  const code = randomBytes(24).toString('hex');
+  const env = {AUTH_CODE:code, DATA_DIR:mkdtempSync(join(tmpdir(),'zyt-chk-')), PUBLIC_READ:'1'};
+  const start = async () => {
+    const server = createApp(env).listen(0,'127.0.0.1');
+    await once(server,'listening');
+    t.after(()=>server.close());
+    return 'http://127.0.0.1:'+server.address().port;
+  };
+  let url = await start();
+  const call = (method, route, data) =>
+    fetch(url+'/v1/'+route,{method,headers:{Authorization:'Bearer '+code}, body:data===undefined?undefined:JSON.stringify(data)});
+  const initial = await (await call('GET','homework')).json();
+  const checkin = {
+    seatCount: 48,
+    excludedSeats: [12, 30],
+    days: {
+      '2026-12-14': {
+        leaveSeats: [7, 23],
+        missing: { m1: [5, 18] },
+      },
+    },
+  };
+  assert.equal((await call('PUT','homework',{...initial, checkin})).status, 200);
+  const saved = await (await call('GET','homework')).json();
+  assert.deepEqual(saved.checkin, checkin);
+  assert.deepEqual((await (await fetch(url+'/v1/public')).json()).checkin, checkin);
+  assert.equal((await call('PUT','homework',{...saved, checkin:{seatCount:0, excludedSeats:[], days:{}}})).status, 400);
+  assert.equal((await call('PUT','homework',{...saved, checkin:{seatCount:48, excludedSeats:[5,5], days:{}}})).status, 400);
+  assert.equal((await call('PUT','homework',{...saved, checkin:{seatCount:48, excludedSeats:[], days:{bad:{leaveSeats:[],missing:{}}}}})).status, 400);
+  url = await start();
+  assert.deepEqual((await (await call('GET','homework')).json()).checkin, checkin);
+});
