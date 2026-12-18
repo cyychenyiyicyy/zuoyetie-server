@@ -1,3 +1,6 @@
 *
 !server.mjs
-!web.ref
+!src/
+!src/**
+!public/
+!public/**
