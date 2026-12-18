@@ -1,0 +1,787 @@
+const BUILTIN_SUBJECTS = [
+  { id: 'chinese', name: '语文', short: '语', light: '#B3261E', dark: '#FF8A80', books: ['同步学与练', '导学案', '默写', '背诵', '作文'] },
+  { id: 'math', name: '数学', short: '数', light: '#0B57D0', dark: '#82B1FF', books: ['导学案', '校本作业', '优化学案', '练习册', '试卷'] },
+  { id: 'english', name: '英语', short: '英', light: '#8F5000', dark: '#FFD180', books: ['校本作业', '阳光课堂', '练习册（大本）', '导学案', '背诵'] },
+  { id: 'physics', name: '物理', short: '物', light: '#6A3BC4', dark: '#B388FF', books: ['优化学案', '校本作业', '练习册', '导学案', '试卷'] },
+  { id: 'chemistry', name: '化学', short: '化', light: '#00695C', dark: '#80CBC4', books: ['校本作业', '导学案', '四翼练习', '练习册', '周练'] },
+  { id: 'biology', name: '生物', short: '生', light: '#2E6B32', dark: '#A5D6A7', books: ['导学案', '名校学案', '学历案', '周练'] },
+  { id: 'politics', name: '政治', short: '政', light: '#A61B4A', dark: '#F48FB1', books: ['名校学案', '导学案', '背诵', '试卷'] },
+  { id: 'history', name: '历史', short: '史', light: '#8D4E13', dark: '#FFCC80', books: ['名校学案', '同步学与练', '导学案', '背诵'] },
+  { id: 'geography', name: '地理', short: '地', light: '#006874', dark: '#80DEEA', books: ['名校学案', '地图册', '导学案', '周练'] },
+  { id: 'other', name: '其他', short: '其', light: '#455A64', dark: '#B0BEC5', books: ['班务通知', '临时练习', '自主复习'] },
+];
+
+const DUE_PRESETS = ['明天交', '晚自习下课交', '今天放学前交', '明天默写', '明天早读交', '下周一交', '明天不交'];
+const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+const state = {
+  org: { name: '作业帖', subtitle: '' },
+  classes: [],
+  activeClass: null,
+  board: { revision: 0, subjects: [], archivedSubjects: [], days: {}, checkin: null },
+  announcements: [],
+  policy: {},
+  activeDate: dateKeyOf(new Date()),
+  mode: 'board', // 'board' | 'checkin'
+  theme: localStorage.getItem('zyt_web_theme') || '',
+  scale: Number(localStorage.getItem('zyt_web_scale') || 1) || 1,
+  zoomOpen: false,
+  editToken: '',
+  editable: false,
+  connected: false,
+  needsAuth: false,
+  sse: null,
+};
+
+function dateKeyOf(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function shiftDateKey(key, delta) {
+  const [y, m, d] = key.split('-').map(Number);
+  return dateKeyOf(new Date(y, m - 1, d + delta));
+}
+
+function formatDateLabel(key) {
+  const [y, m, d] = key.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return `${m}月${d}日 ${WEEKDAYS[dt.getDay()]}`;
+}
+
+function relativeDateHeadline(key) {
+  const today = dateKeyOf(new Date());
+  if (key === today) return '今天';
+  if (key === shiftDateKey(today, -1)) return '昨天 · 回今天';
+  if (key === shiftDateKey(today, 1)) return '明天 · 回今天';
+  return `${key.slice(5)} · 回今天`;
+}
+
+function dueUrgency(due) {
+  const s = String(due || '');
+  if (!s) return '';
+  if (s.includes('今天') || s.includes('放学')) return 'today';
+  if (s.includes('晚自习') || s.includes('今晚')) return 'night';
+  if (s.includes('明天') || s.includes('明早') || s.includes('早读')) return 'tomorrow';
+  if (s.includes('下周') || s.includes('周末') || s.includes('后天')) return 'later';
+  return 'custom';
+}
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function toast(msg, isError = false) {
+  const root = document.getElementById('snackbar-root');
+  const el = document.createElement('div');
+  el.className = `snackbar ${isError ? 'error' : ''}`;
+  el.textContent = msg;
+  root.replaceChildren(el);
+  setTimeout(() => { if (el.isConnected) el.remove(); }, 3200);
+}
+
+function applyThemeAndScale() {
+  const theme = state.theme || state.policy.theme || state.org.defaultTheme || 'light';
+  document.documentElement.dataset.theme = theme;
+  document.documentElement.style.setProperty('--board-scale', String(state.scale));
+}
+
+function allSubjects() {
+  const map = new Map();
+  for (const s of BUILTIN_SUBJECTS) map.set(s.id, s);
+  for (const p of state.board.subjects || []) {
+    const existing = map.get(p.id);
+    const palette = ['#0B57D0', '#B3261E', '#00695C', '#6A3BC4', '#8F5000', '#2E6B32'];
+    const color = existing?.light || palette[Math.abs(p.color || 0) % palette.length];
+    map.set(p.id, {
+      id: p.id,
+      name: p.name,
+      short: p.short || p.name.slice(0, 1),
+      light: color,
+      dark: existing?.dark || '#9CF8C8',
+      books: existing?.books || ['练习册', '导学案', '试卷'],
+    });
+  }
+  const archived = new Set(state.board.archivedSubjects || []);
+  return [...map.values()].filter((s) => !archived.has(s.id));
+}
+
+/**
+ * Exact LPT 3-column balancer matching Flutter `BoardLptBalancer`.
+ */
+function balanceColumns(entries) {
+  if (entries.length === 0) return [];
+  const colCount = entries.length === 1 ? 1 : entries.length === 2 ? 2 : 3;
+  const cols = Array.from({ length: colCount }, () => ({ weight: 0, cards: [] }));
+  const weighted = entries.map((e, idx) => ({
+    ...e,
+    order: idx,
+    weight: 1.4 + e.items.reduce((sum, it) => sum + 1 + (it.note ? 0.45 : 0) + (it.detail.length > 22 ? 0.35 : 0), 0),
+  }));
+  const sorted = [...weighted].sort((a, b) => b.weight - a.weight);
+  for (const card of sorted) {
+    let best = cols[0];
+    for (const c of cols) if (c.weight < best.weight) best = c;
+    best.cards.push(card);
+    best.weight += card.weight;
+  }
+  for (const c of cols) c.cards.sort((a, b) => a.order - b.order);
+  return cols;
+}
+
+function headersWithAuth(extra = {}) {
+  return state.editToken ? { ...extra, Authorization: `Bearer ${state.editToken}` } : extra;
+}
+
+async function fetchClassBoard(classSlugOrId) {
+  state.needsAuth = false;
+  try {
+    const res = await fetch(`/api/v1/public/classes/${encodeURIComponent(classSlugOrId)}/board`, {
+      headers: headersWithAuth(),
+      cache: 'no-store',
+    });
+    if (res.status === 403) {
+      state.needsAuth = true;
+      state.connected = false;
+      render();
+      return;
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    state.org = data.org || state.org;
+    state.activeClass = data.class;
+    state.board = data.board || { revision: 0, subjects: [], archivedSubjects: [], days: {} };
+    state.announcements = data.announcements || [];
+    state.policy = data.policy || {};
+    state.editable = Boolean(data.editable);
+    state.connected = true;
+    document.title = `${state.org.name} · ${state.activeClass.name} · 作业帖`;
+    applyThemeAndScale();
+    render();
+    connectSse(state.activeClass.id);
+  } catch (err) {
+    state.connected = false;
+    render();
+  }
+}
+
+function connectSse(classId) {
+  if (state.sse) {
+    state.sse.close();
+    state.sse = null;
+  }
+  if (!classId || state.needsAuth) return;
+  const es = new EventSource(`/api/v1/public/classes/${encodeURIComponent(classId)}/events`);
+  es.addEventListener('homework', () => fetchClassBoard(classId));
+  es.addEventListener('announcements', () => fetchClassBoard(classId));
+  es.addEventListener('policy', () => fetchClassBoard(classId));
+  es.onopen = () => { state.connected = true; updateLiveDot(); };
+  es.onerror = () => { state.connected = false; updateLiveDot(); };
+  state.sse = es;
+}
+
+function updateLiveDot() {
+  const dot = document.getElementById('live-dot');
+  const txt = document.getElementById('live-txt');
+  if (dot) dot.className = `live-dot ${state.connected ? '' : 'err'}`;
+  if (txt) txt.textContent = state.editable ? '已授权编辑' : state.connected ? '实时查看' : '正在重连';
+}
+
+async function saveBoardChanges(nextBoard) {
+  if (!state.activeClass || !state.editable) return;
+  const res = await fetch(`/api/v1/public/classes/${encodeURIComponent(state.activeClass.id)}/board`, {
+    method: 'PUT',
+    headers: headersWithAuth({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(nextBoard),
+  });
+  if (res.status === 409) {
+    toast('其他设备刚更新了作业，正在自动刷新…', true);
+    await fetchClassBoard(state.activeClass.id);
+    return false;
+  }
+  if (!res.ok) {
+    toast('保存失败，请检查编辑授权', true);
+    return false;
+  }
+  state.board = await res.json();
+  render();
+  return true;
+}
+
+function openModal(title, html, { wide = false, onMount } = {}) {
+  const root = document.getElementById('modal-root');
+  root.innerHTML = `
+    <div class="modal-scrim" id="board-scrim">
+      <div class="modal-card ${wide ? 'wide' : ''}">
+        <div class="modal-head">
+          <h3>${esc(title)}</h3>
+          <button class="pill-btn" id="board-modal-close">关闭</button>
+        </div>
+        ${html}
+      </div>
+    </div>
+  `;
+  const close = () => { root.innerHTML = ''; };
+  document.getElementById('board-modal-close').onclick = close;
+  document.getElementById('board-scrim').onclick = (e) => { if (e.target.id === 'board-scrim') close(); };
+  if (onMount) onMount(close);
+}
+
+function openUnlockModal() {
+  if (!state.activeClass) return;
+  openModal('解锁班级编辑权限', `
+    <form id="unlock-form">
+      <div class="field">
+        <label>输入「${esc(state.activeClass.name)}」班级 6 位加入码或授权码</label>
+        <input type="password" name="code" required autofocus placeholder="6 位班级加入码或授权码" />
+      </div>
+      <div style="font-size:12.5px;color:var(--on-surface-variant);margin-bottom:14px">凭证仅保存在当前浏览器标签页内存中，刷新页面自动恢复只读。</div>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button type="submit" class="pill-btn primary">确认授权</button>
+      </div>
+    </form>
+  `, {
+    onMount: (close) => {
+      document.getElementById('unlock-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const code = new FormData(e.target).get('code');
+        const res = await fetch(`/api/v1/public/classes/${encodeURIComponent(state.activeClass.id)}/unlock`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code }),
+        });
+        if (!res.ok) return toast('授权码无效，请核对后重试', true);
+        const data = await res.json();
+        state.editToken = data.token;
+        state.editable = true;
+        close();
+        toast('已解锁班级编辑权限');
+        await fetchClassBoard(state.activeClass.id);
+      };
+    },
+  });
+}
+
+function openAddHomeworkModal(preselectSubjectId = '') {
+  if (!state.editable) return openUnlockModal();
+  const subjects = allSubjects();
+  let selectedSub = preselectSubjectId || subjects[0]?.id || 'math';
+
+  const renderForm = (close) => {
+    const subObj = subjects.find((s) => s.id === selectedSub) || subjects[0];
+    const body = document.getElementById('add-hw-wrap');
+    body.innerHTML = `
+      <div class="field">
+        <label>选择科目</label>
+        <div class="chip-grid">
+          ${subjects.map((s) => `<button type="button" class="choice-chip ${s.id === selectedSub ? 'active' : ''}" data-pick-sub="${esc(s.id)}">${esc(s.name)}</button>`).join('')}
+        </div>
+      </div>
+      <div class="field">
+        <label>常用作业本快选</label>
+        <div class="chip-grid">
+          ${subObj.books.map((b) => `<button type="button" class="choice-chip" data-pick-book="${esc(b)}">${esc(b)}</button>`).join('')}
+        </div>
+      </div>
+      <form id="hw-add-form">
+        <div class="field"><label>作业本 / 标题 *</label><input type="text" name="book" id="hw-book-in" required placeholder="例如：导学案 / 练习册 / 背诵" /></div>
+        <div class="field"><label>页码 / 具体要求</label><input type="text" name="detail" placeholder="例如：P42-44 第 1-8 题" /></div>
+        <div class="field">
+          <label>截止时间</label>
+          <input type="text" name="due" id="hw-due-in" placeholder="例如：明天交" />
+          <div class="chip-grid" style="margin-top:6px">
+            ${DUE_PRESETS.map((d) => `<button type="button" class="choice-chip" data-pick-due="${esc(d)}">${esc(d)}</button>`).join('')}
+          </div>
+        </div>
+        <div class="field"><label>补充备注（可选）</label><input type="text" name="note" placeholder="例如：第 5 题选做，红笔订正" /></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+          <button type="submit" class="pill-btn primary">添加到 ${esc(formatDateLabel(state.activeDate))}</button>
+        </div>
+      </form>
+    `;
+    body.querySelectorAll('[data-pick-sub]').forEach((b) => {
+      b.onclick = () => { selectedSub = b.dataset.pickSub; renderForm(close); };
+    });
+    body.querySelectorAll('[data-pick-book]').forEach((b) => {
+      b.onclick = () => { document.getElementById('hw-book-in').value = b.dataset.pickBook; };
+    });
+    body.querySelectorAll('[data-pick-due]').forEach((b) => {
+      b.onclick = () => { document.getElementById('hw-due-in').value = b.dataset.pickDue; };
+    });
+    document.getElementById('hw-add-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const item = {
+        id: 'web_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7),
+        book: String(fd.get('book') || '').trim(),
+        detail: String(fd.get('detail') || '').trim(),
+        due: String(fd.get('due') || '').trim(),
+        note: String(fd.get('note') || '').trim(),
+        ts: Date.now(),
+        manual: true,
+      };
+      if (!item.book) return;
+      const res = await fetch(`/api/v1/public/classes/${encodeURIComponent(state.activeClass.id)}/items`, {
+        method: 'POST',
+        headers: headersWithAuth({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ date: state.activeDate, subject: selectedSub, item }),
+      });
+      if (!res.ok) return toast('添加作业失败', true);
+      state.board = await res.json();
+      close();
+      toast(`已添加 ${subObj.name} 作业`);
+      render();
+    };
+  };
+
+  openModal('添加今日作业', '<div id="add-hw-wrap"></div>', { onMount: (close) => renderForm(close) });
+}
+
+function openWeeklyOverview() {
+  const [y, m, d] = state.activeDate.split('-').map(Number);
+  const base = new Date(y, m - 1, d);
+  const mondayOffset = (base.getDay() + 6) % 7;
+  const days = [];
+  for (let i = 0; i < 7; i++) {
+    const dk = shiftDateKey(state.activeDate, i - mondayOffset);
+    const dayMap = state.board.days?.[dk] || {};
+    let total = 0;
+    for (const arr of Object.values(dayMap)) total += arr.length;
+    days.push({ dk, total, dayMap });
+  }
+  const subMap = new Map(allSubjects().map((s) => [s.id, s]));
+  openModal('本周作业总览', `
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">
+      ${days.map((day) => `
+        <div class="checkin-card" style="cursor:pointer;border-color:${day.dk === state.activeDate ? 'var(--primary)' : ''}" data-jump-day="${day.dk}">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <strong>${esc(formatDateLabel(day.dk))}</strong>
+            <span class="title-badge">${day.total} 项</span>
+          </div>
+          ${day.total === 0
+            ? '<div style="font-size:12.5px;color:var(--on-surface-variant)">暂无作业</div>'
+            : Object.entries(day.dayMap).map(([sid, list]) => `<div style="font-size:12.5px;margin-bottom:4px"><strong>${esc(subMap.get(sid)?.name || sid)}：</strong>${esc(list.map((i) => i.book + (i.detail ? ' ' + i.detail : '')).join('；'))}</div>`).join('')
+          }
+        </div>
+      `).join('')}
+    </div>
+  `, {
+    wide: true,
+    onMount: (close) => {
+      document.querySelectorAll('[data-jump-day]').forEach((el) => {
+        el.onclick = () => { state.activeDate = el.dataset.jumpDay; close(); render(); };
+      });
+    },
+  });
+}
+
+function openCalendarModal() {
+  openModal('选择日期查看历史作业', `
+    <div class="field">
+      <label>跳转到指定日期</label>
+      <input type="date" id="cal-date-input" value="${esc(state.activeDate)}" />
+    </div>
+    <div style="margin-top:12px">
+      <div style="font-size:12.5px;font-weight:700;color:var(--on-surface-variant);margin-bottom:8px">最近有作业记录的日期</div>
+      <div class="chip-grid">
+        ${Object.keys(state.board.days || {}).sort().reverse().slice(0, 14).map((dk) => `<button class="choice-chip ${dk === state.activeDate ? 'active' : ''}" data-cal-pick="${dk}">${esc(dk)}</button>`).join('') || '<span style="color:var(--on-surface-variant)">暂无历史记录</span>'}
+      </div>
+    </div>
+  `, {
+    onMount: (close) => {
+      document.getElementById('cal-date-input').onchange = (e) => {
+        if (e.target.value) { state.activeDate = e.target.value; close(); render(); }
+      };
+      document.querySelectorAll('[data-cal-pick]').forEach((b) => {
+        b.onclick = () => { state.activeDate = b.dataset.calPick; close(); render(); };
+      });
+    },
+  });
+}
+
+function buildSummaryText() {
+  const dayMap = state.board.days?.[state.activeDate] || {};
+  const lines = [`${state.org.name} · ${state.activeClass?.name || ''}（${formatDateLabel(state.activeDate)}）`];
+  for (const s of allSubjects()) {
+    const items = dayMap[s.id];
+    if (!items || !items.length) continue;
+    lines.push('', `【${s.name}】`);
+    items.forEach((it, idx) => {
+      const due = it.due ? `（${it.due}）` : '';
+      const note = it.note ? ` — ${it.note}` : '';
+      lines.push(`${idx + 1}. ${[it.book, it.lessonTitle, it.detail].filter(Boolean).join(' ')}${due}${note}`);
+    });
+  }
+  return lines.join('\n');
+}
+
+function renderBoardContent() {
+  if (state.needsAuth) {
+    return `
+      <div class="empty-hero">
+        <div class="empty-hero-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
+        <h2>${esc(state.activeClass?.name || '班级看板')}已开启访问保护</h2>
+        <p>此班级未开放公开浏览，请输入班级加入码或授权码查看与管理作业。</p>
+        <button class="pill-btn primary" id="btn-hero-unlock">输入授权码解锁</button>
+      </div>
+    `;
+  }
+
+  const dayMap = state.board.days?.[state.activeDate] || {};
+  const subjects = allSubjects();
+  const activeEntries = subjects
+    .filter((s) => Array.isArray(dayMap[s.id]) && dayMap[s.id].length > 0)
+    .map((s) => ({ subject: s, items: dayMap[s.id] }));
+
+  if (state.mode === 'checkin') {
+    const rec = state.board.checkin?.days?.[state.activeDate] || { leaveSeats: [], missingByItem: {}, registeredItems: [] };
+    const leaves = rec.leaveSeats || [];
+    return `
+      <div class="checkin-stage">
+        <div class="checkin-card">
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <strong>今日请假座号（${leaves.length} 人）</strong>
+            <span style="font-size:12.5px;color:var(--on-surface-variant)">与教室一体机实时同步</span>
+          </div>
+          <div class="seat-chips">
+            ${leaves.length ? leaves.map((s) => `<span class="seat-chip leave">${s} 号</span>`).join('') : '<span style="font-size:13px;color:var(--on-surface-variant)">今日全员出勤</span>'}
+          </div>
+        </div>
+        ${activeEntries.length === 0
+          ? '<div class="empty-hero"><h2>当日暂无作业登记项</h2><p>切换到「看板」模式查看或布置作业</p></div>'
+          : activeEntries.map(({ subject, items }) => `
+            <div class="checkin-card">
+              <div style="font-weight:800;font-size:16px;margin-bottom:10px">${esc(subject.name)}</div>
+              ${items.map((it) => {
+                const miss = rec.missingByItem?.[it.id] || [];
+                return `
+                  <div style="padding:10px 0;border-top:1px solid color-mix(in srgb,var(--outline-variant) 40%,transparent)">
+                    <div style="display:flex;justify-content:space-between;align-items:center">
+                      <span><strong>${esc(it.book)}</strong> ${esc(it.detail || '')}</span>
+                      <span class="title-badge">${miss.length ? `未交 ${miss.length} 人` : '已交齐'}</span>
+                    </div>
+                    ${miss.length ? `<div class="seat-chips">${miss.map((n) => `<span class="seat-chip missing">${n} 号</span>`).join('')}</div>` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `).join('')
+        }
+      </div>
+    `;
+  }
+
+  if (activeEntries.length === 0) {
+    return `
+      <div class="empty-hero">
+        <div class="empty-hero-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></div>
+        <h2>${esc(formatDateLabel(state.activeDate))} 还没有作业</h2>
+        <p>${state.editable ? '点击下方「添加作业」或「沿用昨天」快速布置作业' : '教室端更新作业后，本页会自动实时刷新呈现'}</p>
+        <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
+          <button class="pill-btn primary" id="btn-empty-add">${state.editable ? '+ 添加作业' : '授权编辑作业'}</button>
+          <button class="pill-btn tonal" id="btn-empty-overview">查看本周总览</button>
+        </div>
+      </div>
+    `;
+  }
+
+  const cols = balanceColumns(activeEntries);
+  const sparseCls = cols.length === 1 ? 'sparse-1' : cols.length === 2 ? 'sparse-2' : '';
+  const isDark = (state.theme || state.policy.theme || 'light') === 'dark';
+
+  return `
+    <div class="board-columns ${sparseCls}">
+      ${cols.map((col) => `
+        <div class="board-col">
+          ${col.cards.map(({ subject, items, weight }) => {
+            const accent = isDark ? subject.dark : subject.light;
+            const iconBg = isDark ? 'rgba(255,255,255,0.10)' : `${accent}24`;
+            const iconFg = isDark ? '#F2F5F3' : accent;
+            return `
+              <article class="subject-card ${state.editable ? 'editable' : ''}" style="flex:${Math.max(1, Math.round(weight * 10))}" data-card-sub="${esc(subject.id)}">
+                <div class="subject-head">
+                  <div class="subject-icon" style="background:${iconBg};color:${iconFg}">${esc(subject.short)}</div>
+                  <div class="subject-name" style="color:${accent}">${esc(subject.name)}</div>
+                  <div class="subject-count">${items.length} 项</div>
+                </div>
+                <div class="hw-list">
+                  ${items.map((it) => {
+                    const urg = dueUrgency(it.due);
+                    return `
+                      <div class="hw-item">
+                        <div class="hw-main">
+                          <span class="hw-book">${esc(it.book)}</span>
+                          ${it.lessonTitle ? `<span class="hw-lesson">${esc(it.lessonTitle)}</span>` : ''}
+                          ${it.detail ? `<span class="hw-detail">${esc(it.detail)}</span>` : ''}
+                          ${it.due ? `<span class="hw-due ${urg}">${esc(it.due)}</span>` : ''}
+                        </div>
+                        ${it.note ? `<div class="hw-note">${esc(it.note)}</div>` : ''}
+                        ${state.editable ? `<button class="hw-del-btn" title="删除此条" data-del-item="${esc(subject.id)}::${esc(it.id)}">×</button>` : ''}
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              </article>
+            `;
+          }).join('')}
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function render() {
+  const root = document.getElementById('board-root');
+  const activeTheme = state.theme || state.policy.theme || state.org.defaultTheme || 'light';
+  const themeLabel = activeTheme === 'dark' ? '黑板' : activeTheme === 'christmas' ? '圣诞' : '白板';
+  const isToday = state.activeDate === dateKeyOf(new Date());
+  const topAnn = state.announcements[0];
+  const marqueeDur = topAnn?.speed === 'fast' ? '12s' : topAnn?.speed === 'slow' ? '26s' : '18s';
+
+  root.innerHTML = `
+    <div class="app-frame">
+      <header class="title-bar">
+        <div class="title-left">
+          <div class="title-logo"><svg viewBox="0 0 24 24" fill="none"><path d="M5 7h14M5 12h10M5 17h7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="18" cy="17" r="3" fill="currentColor"/></svg></div>
+          <span class="title-org">${esc(state.org.name || '作业帖')}</span>
+          ${state.classes.length > 1
+            ? `<select class="class-select" id="class-switcher">
+                ${state.classes.map((c) => `<option value="${esc(c.slug)}" ${state.activeClass?.id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+              </select>`
+            : state.activeClass ? `<span class="title-badge">${esc(state.activeClass.name)}</span>` : ''
+          }
+          ${state.policy.customTitleBadge ? `<span class="title-badge">${esc(state.policy.customTitleBadge)}</span>` : ''}
+        </div>
+        <div class="title-right">
+          <span class="status-chip"><span class="live-dot ${state.connected ? '' : 'err'}" id="live-dot"></span><span id="live-txt">${state.editable ? '已授权编辑' : state.connected ? '实时查看' : '连接中'}</span></span>
+          <button class="pill-btn ${state.editable ? 'tonal' : ''}" id="btn-auth">${state.editable ? '退出编辑' : '授权编辑'}</button>
+          <a class="pill-btn" href="/admin/" title="集控管理后台">管理后台</a>
+        </div>
+      </header>
+
+      ${topAnn ? `
+        <div class="marquee-bar ${esc(topAnn.tone || 'info')}" id="marquee-bar" style="--marquee-dur:${marqueeDur}">
+          <span class="marquee-tag">集控公告</span>
+          <div class="marquee-viewport"><span class="marquee-runner">${esc(state.announcements.map((a) => a.text).join('   ·   '))}</span></div>
+        </div>
+      ` : ''}
+
+      <main class="board-stage">${renderBoardContent()}</main>
+
+      ${state.zoomOpen ? `
+        <div class="zoom-popover">
+          <strong style="font-size:13px">字号缩放</strong>
+          <input type="range" id="zoom-slider" min="0.8" max="1.8" step="0.05" value="${state.scale}" />
+          <span style="min-width:44px;font-weight:800">${Math.round(state.scale * 100)}%</span>
+          <button class="pill-btn" id="zoom-reset">100%</button>
+        </div>
+      ` : ''}
+
+      <nav class="bottom-dock" aria-label="看板工具栏">
+        <div class="dock-pill">
+          <button class="dock-icon-btn" id="btn-prev" title="前一天">‹</button>
+          <button class="dock-date-btn" id="btn-today">
+            <span class="dock-date-top ${isToday ? '' : 'accent'}">${esc(relativeDateHeadline(state.activeDate))}</span>
+            <span class="dock-date-sub">${esc(formatDateLabel(state.activeDate))}</span>
+          </button>
+          <button class="dock-icon-btn" id="btn-next" title="后一天">›</button>
+          <button class="dock-icon-btn" id="btn-cal" title="日历"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="3"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></button>
+        </div>
+
+        <div class="dock-pill">
+          <button class="mode-chip ${state.mode === 'board' ? 'active' : ''}" id="mode-board">看板</button>
+          <button class="mode-chip ${state.mode === 'checkin' ? 'active' : ''}" id="mode-checkin">登记</button>
+        </div>
+
+        <div class="dock-spacer"></div>
+
+        <div class="dock-pill tools">
+          ${state.editable ? '<button class="dock-tool" id="btn-copy-yest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>沿用昨天</span></button><div class="dock-sep"></div>' : ''}
+          <button class="dock-tool ${state.zoomOpen ? 'active' : ''}" id="btn-zoom"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></svg><span>${Math.round(state.scale * 100)}%</span></button>
+          <button class="dock-tool" id="btn-theme"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2"/></svg><span>${themeLabel}</span></button>
+          <button class="dock-tool" id="btn-overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/></svg><span>本周总览</span></button>
+          <button class="dock-tool" id="btn-copy-txt"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg><span>复制清单</span></button>
+          <button class="dock-tool dock-meta-hide" id="btn-full"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg><span>全屏</span></button>
+        </div>
+
+        <button class="dock-fab" id="btn-add">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>添加作业</span>
+        </button>
+      </nav>
+    </div>
+  `;
+
+  bindEvents();
+}
+
+function bindEvents() {
+  const sw = document.getElementById('class-switcher');
+  if (sw) sw.onchange = () => {
+    state.editToken = '';
+    state.editable = false;
+    history.replaceState(null, '', `/c/${encodeURIComponent(sw.value)}`);
+    fetchClassBoard(sw.value);
+  };
+
+  const authBtn = document.getElementById('btn-auth');
+  if (authBtn) authBtn.onclick = () => {
+    if (state.editable) {
+      state.editToken = '';
+      state.editable = false;
+      toast('已恢复只读模式');
+      if (state.activeClass) fetchClassBoard(state.activeClass.id);
+    } else {
+      openUnlockModal();
+    }
+  };
+
+  const heroUnlock = document.getElementById('btn-hero-unlock');
+  if (heroUnlock) heroUnlock.onclick = openUnlockModal;
+
+  const emptyAdd = document.getElementById('btn-empty-add');
+  if (emptyAdd) emptyAdd.onclick = () => openAddHomeworkModal();
+
+  const emptyOv = document.getElementById('btn-empty-overview');
+  if (emptyOv) emptyOv.onclick = openWeeklyOverview;
+
+  const marq = document.getElementById('marquee-bar');
+  if (marq) marq.onclick = () => {
+    openModal('集控公告详情', state.announcements.map((a) => `
+      <div class="checkin-card" style="margin-bottom:10px">
+        <div style="font-weight:800;margin-bottom:4px">${esc(a.text)}</div>
+        ${a.detail ? `<div style="font-size:13.5px;color:var(--on-surface-variant);white-space:pre-wrap">${esc(a.detail)}</div>` : ''}
+      </div>
+    `).join(''));
+  };
+
+  document.getElementById('btn-prev').onclick = () => { state.activeDate = shiftDateKey(state.activeDate, -1); render(); };
+  document.getElementById('btn-next').onclick = () => { state.activeDate = shiftDateKey(state.activeDate, 1); render(); };
+  document.getElementById('btn-today').onclick = () => {
+    const today = dateKeyOf(new Date());
+    if (state.activeDate === today) openCalendarModal();
+    else { state.activeDate = today; render(); }
+  };
+  document.getElementById('btn-cal').onclick = openCalendarModal;
+  document.getElementById('mode-board').onclick = () => { state.mode = 'board'; render(); };
+  document.getElementById('mode-checkin').onclick = () => { state.mode = 'checkin'; render(); };
+
+  document.getElementById('btn-zoom').onclick = () => { state.zoomOpen = !state.zoomOpen; render(); };
+  const zs = document.getElementById('zoom-slider');
+  if (zs) zs.oninput = () => {
+    state.scale = Number(zs.value);
+    localStorage.setItem('zyt_web_scale', String(state.scale));
+    applyThemeAndScale();
+    render();
+  };
+  const zr = document.getElementById('zoom-reset');
+  if (zr) zr.onclick = () => {
+    state.scale = 1;
+    localStorage.setItem('zyt_web_scale', '1');
+    applyThemeAndScale();
+    render();
+  };
+
+  document.getElementById('btn-theme').onclick = () => {
+    const cur = state.theme || state.policy.theme || 'light';
+    state.theme = cur === 'light' ? 'dark' : cur === 'dark' ? 'christmas' : 'light';
+    localStorage.setItem('zyt_web_theme', state.theme);
+    applyThemeAndScale();
+    render();
+  };
+  document.getElementById('btn-overview').onclick = openWeeklyOverview;
+  document.getElementById('btn-copy-txt').onclick = async () => {
+    try { await navigator.clipboard.writeText(buildSummaryText()); toast('已复制当日作业清单'); }
+    catch { toast('复制失败', true); }
+  };
+  document.getElementById('btn-full').onclick = () => {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+    else document.exitFullscreen?.().catch(() => {});
+  };
+  document.getElementById('btn-add').onclick = () => openAddHomeworkModal();
+
+  const copyYest = document.getElementById('btn-copy-yest');
+  if (copyYest) copyYest.onclick = async () => {
+    const prevKey = shiftDateKey(state.activeDate, -1);
+    const prevMap = state.board.days?.[prevKey];
+    if (!prevMap) return toast('昨天没有可沿用的作业');
+    const next = structuredClone(state.board);
+    next.days[state.activeDate] ??= {};
+    let added = 0;
+    for (const [sid, list] of Object.entries(prevMap)) {
+      next.days[state.activeDate][sid] ??= [];
+      for (const it of list) {
+        if (!next.days[state.activeDate][sid].some((x) => x.book === it.book && x.detail === it.detail)) {
+          next.days[state.activeDate][sid].push({ ...it, id: 'web_' + Date.now().toString(36) + '_' + added, ts: Date.now() });
+          added++;
+        }
+      }
+    }
+    if (!added) return toast('昨天作业已全部存在');
+    if (await saveBoardChanges(next)) toast(`已沿用昨天 ${added} 条作业`);
+  };
+
+  document.querySelectorAll('[data-del-item]').forEach((btn) => {
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      const [sid, itemId] = btn.dataset.delItem.split('::');
+      const next = structuredClone(state.board);
+      const list = next.days?.[state.activeDate]?.[sid];
+      if (!list) return;
+      next.days[state.activeDate][sid] = list.filter((i) => i.id !== itemId);
+      if (next.days[state.activeDate][sid].length === 0) delete next.days[state.activeDate][sid];
+      if (Object.keys(next.days[state.activeDate]).length === 0) delete next.days[state.activeDate];
+      if (await saveBoardChanges(next)) toast('已删除作业');
+    };
+  });
+
+  document.querySelectorAll('[data-card-sub]').forEach((card) => {
+    card.onclick = () => {
+      if (state.editable) openAddHomeworkModal(card.dataset.cardSub);
+    };
+  });
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+  if (e.key === 'ArrowLeft') { state.activeDate = shiftDateKey(state.activeDate, -1); render(); }
+  else if (e.key === 'ArrowRight') { state.activeDate = shiftDateKey(state.activeDate, 1); render(); }
+  else if (e.key === 't' || e.key === 'T') { state.activeDate = dateKeyOf(new Date()); render(); }
+  else if (e.key === 'd' || e.key === 'D') { document.getElementById('btn-theme')?.click(); }
+});
+
+async function init() {
+  applyThemeAndScale();
+  try {
+    const res = await fetch('/api/v1/public/classes', { cache: 'no-store' });
+    const data = await res.json();
+    state.org = data.org || state.org;
+    state.classes = data.classes || [];
+    const pathMatch = location.pathname.match(/^\/c\/([^/]+)/);
+    const requested = pathMatch ? decodeURIComponent(pathMatch[1]) : '';
+    const picked =
+      state.classes.find((c) => c.slug === requested || c.id === requested) ||
+      state.classes.find((c) => c.publicRead) ||
+      state.classes[0];
+    if (!picked) {
+      document.getElementById('board-root').innerHTML = `
+        <div class="empty-hero" style="margin-top:16vh">
+          <h2>${esc(state.org.name || '作业帖集控中心')}</h2>
+          <p>服务端尚未创建班级，请先前往集控管理后台完成部署初始化并创建班级。</p>
+          <a class="pill-btn primary" href="/admin/">前往集控管理后台</a>
+        </div>`;
+      return;
+    }
+    await fetchClassBoard(picked.slug);
+  } catch {
+    document.getElementById('board-root').innerHTML = '<div class="board-loading">无法连接到作业帖集控服务器，请稍后刷新重试</div>';
+  }
+}
+
+init();

@@ -1,47 +1,41 @@
-# 作业帖服务端
+# 作业帖集控服务器 · Zuoyetie Central Server v2.0
 
-[作业帖桌面端](https://github.com/cyychenyiyicyy/zuoyetie) 的独立配套项目，供 [Android](https://github.com/cyychenyiyicyy/zuoyetie-android) 与教室电脑共用。MIT，Node.js 24，无 npm 依赖。每个实例对应一个班级，持码人可读写整个班级的作业。请只给可信成员发码。
+[作业帖桌面端](https://github.com/cyychenyiyicyy/zuoyetie) 的新一代**高性能校园级集控服务器、标准 Material Design 3 管理后台与 1:1 标准 MD3 网页版作业帖**。
 
-## 网页看板
+零第三方 npm 依赖，基于 **Node.js 24 原生 SQLite WAL（`node:sqlite`）+ SSE 实时事件流 + HTTP Range 零拷贝安装包分发**，单容器即可稳定承载全校几十上百个班级与教室大屏。
 
-打开部署地址（子路径部署请保留结尾的 /）。网页由主项目同一套 Flutter 看板构建，构建提交见 web.ref。若要公开作业，设置 `PUBLIC_READ=1`。所有访问者都能查看全班的历史作业、科目和备注，请勿在作业中填写敏感个人信息。未开启时只有输入授权码才能加载作业。浏览器仅在当前页面内保留凭证，刷新或退出编辑即回到访客模式。修改通过修订号通知已连接的页面。
+## 核心能力
 
-支持六位数字码，也支持 16 至 256 位随机 ASCII 密钥。六位码更容易猜测，建议仅在可信班级范围分发。每十分钟最多允许同一来源 6 次失败，总计 80 次失败。直接暴露的容器请保留默认配置。仅在本机可信反向代理覆写 X-Real-IP 且应用只监听回环地址时可开 TRUST_LOCAL_PROXY=1。
+| 模块 | 说明 |
+| --- | --- |
+| **部署引导与品牌标识** | 首次访问 `/admin` 引导填写**学校名称或服务名称**、管理员账号与批量创建班级（亦支持 `.env` 自动初始化）；客户端连接后自动展示学校/服务名称与班级名 |
+| **4 种便捷接入绑定方式** | ① **6 位短配对码审批**（教室大屏免输密码，后台选班一键批准） ② **一键接入串 `ZYT1:...`** ③ **地址自动发现班级 + 加入码/申请审批** ④ **`enrollment.json` 批量零接触预置部署**；每台设备拥有独立可吊销凭证 |
+| **三层集控策略引擎** | 支持「全局 → 班级覆盖 → 单设备」三层策略合并与 SSE 秒级下发：主题/字号/启动窗口锁定、卡片工坊/AI Lab/口述 AI/清空作业/抹掉数据/小窗/本地插件开关、只读模式、退出集控锁、统一座号与同步周期 |
+| **顶部公告与即时远程弹窗** | 后台发布全校/分班顶部跑马灯公告条；即时向全校/班级/单机推送 MD3 弹窗（支持阅读倒计时锁与实时已读回执进度） |
+| **远程插件托管与自动安装** | 托管由 `@zuoyetie/plugin-sdk` 开发的插件包，按全校/班级设为强制安装、推荐或禁用，并统一下发插件设置项 |
+| **强制更新与本地安装包镜像** | 支持「不强制 / 强制最新 / **强制指定版本**」；支持一键将 GitHub Releases 安装包或自定义安装包缓存到集控服务器磁盘，教室端默认优先通过本服务器 Range 高速直下并自动校验 SHA-256 |
+| **集中 AI 代理池** | 后台可视化配置智谱免费 GLM Flash、多 LLM/ASR Provider 顺序自动降级与班级日配额，API Key 永不下发至客户端 |
+| **1:1 标准 MD3 网页版看板** | 访问 `/` 或 `/c/<班级slug>` 即刻呈现与桌面端完全一致的三列 LPT 满高看板、白板/黑板/暖冬圣诞三主题、三段式底栏、登记视图、本周总览、顶部滚动公告与 SSE 实时同步 |
 
-## 部署
-
-1. 安装 Docker 和 Compose，克隆此仓库，进入目录。
-2. 执行以下命令。授权码由部署者生成，请妥善保存 .env。
+## 快速部署
 
 ```sh
-umask 077
-echo "AUTH_CODE=$(openssl rand -hex 32)" > .env
+git clone https://github.com/cyychenyiyicyy/zuoyetie-server.git
+cd zuoyetie-server
+cp .env.example .env
 docker compose up -d --build --wait
-curl -fsS http://127.0.0.1:8080/health
 ```
 
-3. 使用 HTTPS 反向代理指向 127.0.0.1:8080。以 Caddy 为例，将下方域名改成已解析到本机的域名，确保 80/443 可达。请限制访问频率，避免记录请求体和 Authorization 头。
+启动后打开浏览器：
+- **集控管理后台（首次进入自动弹出初始化向导）**：`http://你的地址:8080/admin/`
+- **标准 MD3 网页版作业帖**：`http://你的地址:8080/`
 
+也可直接用 Node.js 24 裸机运行：
+
+```sh
+node --env-file=.env server.mjs
 ```
-homework.example.org {
-  reverse_proxy 127.0.0.1:8080
-}
-```
 
-4. 在桌面端「设置 → 作业同步」及手机输入同一 HTTPS 根地址和 .env 里的 AUTH_CODE。首次同步会合并本地作业，请先导出备份。一个实例只运行一个进程，使用独立的 homework 卷。定期备份卷内 homework.json。轮换授权码后再次执行 docker compose up -d 并更新所有客户端。切勿把数据卷、.env 提交到仓库。
+## 向下兼容
 
-也可用 Node 24 运行 `node --env-file=.env server.mjs`，默认绑定回环地址，数据目录为 ./data。GitHub Actions 测试接口并实际启动 Compose，提供镜像归档和 SHA256SUMS。使用预构建镜像时，解开 Actions 制品压缩包，执行 `sha256sum -c SHA256SUMS` 和 `docker image load -i zuoyetie-server.tar.gz`，在 compose.yaml 中将 `build: .` 改成 `image: zuoyetie-server:1.1.0`，按上述说明配置 .env 后执行 `docker compose up -d --wait`。
-
-裸机运行时将 Release 附带的 zuoyetie-web.tar.gz 解压到独立静态目录，配置 WEB_ROOT 指向该目录，切勿指向数据目录。Docker 镜像已包含网页。
-
-## 可选 AI
-
-设置 `GLM_KEY` 后，文本整理优先使用 glm-4.7-flash，不可用时仅尝试 glm-4.5-flash，不会降级到付费模型。语音转写仍使用单独的 ASR 配置。
-
-参照 .env.example 添加 LLM 和 ASR 的完整 OpenAI 兼容地址（分别以 /v1/chat/completions 和 /v1/audio/transcriptions 结尾）、密钥和模型。在桌面「设置 → AI 接入」选择「使用服务端」，可点「填入作业同步的地址和授权码」，确认后保存。仅调用识别功能时转发音频或文本，按上游计费，请在上游设置额度。未配置时代理返回 503，作业同步仍可用。
-
-DeepSeek 语音端点可设置 `ASR_FORMAT=deepseek`，仅发送音频文件。OpenCode Go 的会话标识可由 `LLM_SESSION` 设置，只会发送给 opencode.ai。
-
-## 协议
-
-使用 Authorization 请求头，值为 Bearer 加空格和授权码。GET /v1/homework 返回 revision、subjects、archivedSubjects 和 days。PUT 同一路径需带读取时的 revision，若返回 409 请重新读取并合并。POST /v1/items 接收 date、subject、item，重复同一条目不会新增副本。成功写入返回最新快照。快照上限 8 MiB。POST /v1/activate 换取的令牌仅用于 AI。
+若在 `.env` 中配置 `AUTH_CODE`，服务将自动映射默认班级并完整兼容旧版 `/v1/homework`、`/v1/items`、`/v1/public`、`/v1/changes`、`/v1/activate` 与 Android 客户端。

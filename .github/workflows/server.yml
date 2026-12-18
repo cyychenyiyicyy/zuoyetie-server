@@ -11,31 +11,28 @@ jobs:
         with:
           node-version: 24
       - run: node --test test.mjs
-      - name: Verify deployment and export image
+      - name: Verify Docker Compose deployment and export image
         run: |
           set -euo pipefail
-          echo "AUTH_CODE=$(openssl rand -hex 32)" > .env
-          echo "PUBLIC_READ=1" >> .env
-          docker compose up --build --wait --wait-timeout 100
-          curl -fsS http://127.0.0.1:8080/health
-          docker compose cp sync:/app/web "$RUNNER_TEMP/web"
-          tar -C "$RUNNER_TEMP/web" -czf zuoyetie-web.tar.gz .
-          npm install --no-save --ignore-scripts playwright-core@1.55.0
-          node --env-file=.env web-test.mjs
-          image="$(docker inspect --format '{{.Config.Image}}' "$(docker compose ps -q sync)")"
-          docker tag "$image" zuoyetie-server:1.1.0
-          docker image save --output "$RUNNER_TEMP/server.tar" zuoyetie-server:1.1.0
+          cat > .env <<EOF
+          ORG_NAME=CI测试中学集控中心
+          ADMIN_USERNAME=admin
+          ADMIN_PASSWORD=ci-password-123
+          AUTH_CODE=$(openssl rand -hex 32)
+          PUBLIC_READ=1
+          EOF
+          docker compose up --build --wait --wait-timeout 90
+          curl -fsS http://127.0.0.1:8080/health | grep -q '"mode":"central-control"'
+          curl -fsS http://127.0.0.1:8080/admin/ | grep -q '作业帖'
+          curl -fsS http://127.0.0.1:8080/ | grep -q '作业帖'
+          image="$(docker inspect --format '{{.Config.Image}}' "$(docker compose ps -q central)")"
+          docker tag "$image" zuoyetie-server:2.0.0
+          docker image save --output "$RUNNER_TEMP/server.tar" zuoyetie-server:2.0.0
           gzip -c "$RUNNER_TEMP/server.tar" > zuoyetie-server.tar.gz
           docker image load --input zuoyetie-server.tar.gz
-          docker run --rm --network none zuoyetie-server:1.1.0 node --check /app/server.mjs
-          sha256sum zuoyetie-server.tar.gz zuoyetie-web.tar.gz > SHA256SUMS
+          docker run --rm --network none zuoyetie-server:2.0.0 node --check /app/server.mjs
+          sha256sum zuoyetie-server.tar.gz > SHA256SUMS
           sha256sum -c SHA256SUMS
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: browser-screens
-          path: '*.png'
-          if-no-files-found: ignore
       - uses: actions/upload-artifact@v6
         with:
           name: zuoyetie-server
@@ -43,5 +40,4 @@ jobs:
           compression-level: 0
           path: |
             zuoyetie-server.tar.gz
-            zuoyetie-web.tar.gz
             SHA256SUMS
