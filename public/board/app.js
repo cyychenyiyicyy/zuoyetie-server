@@ -22,15 +22,20 @@ const state = {
   announcements: [],
   policy: {},
   activeDate: dateKeyOf(new Date()),
+  lastTodayKey: dateKeyOf(new Date()),
+  clockOffsetMs: 0,
   mode: 'board', // 'board' | 'checkin'
   theme: localStorage.getItem('zyt_web_theme') || '',
   scale: Number(localStorage.getItem('zyt_web_scale') || 1) || 1,
   zoomOpen: false,
-  editToken: '',
+  sessionToken: '', // In-memory only
+  role: 'public', // 'public' | 'read' | 'edit'
   editable: false,
   connected: false,
   needsAuth: false,
   sse: null,
+  sseKey: '',
+  etag: '',
 };
 
 function dateKeyOf(d) {
@@ -38,6 +43,10 @@ function dateKeyOf(d) {
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+}
+
+function todayKey() {
+  return dateKeyOf(new Date(Date.now() + state.clockOffsetMs));
 }
 
 function shiftDateKey(key, delta) {
@@ -52,7 +61,7 @@ function formatDateLabel(key) {
 }
 
 function relativeDateHeadline(key) {
-  const today = dateKeyOf(new Date());
+  const today = todayKey();
   if (key === today) return '今天';
   if (key === shiftDateKey(today, -1)) return '昨天 · 回今天';
   if (key === shiftDateKey(today, 1)) return '明天 · 回今天';
@@ -74,7 +83,8 @@ function esc(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function toast(msg, isError = false) {
@@ -102,7 +112,7 @@ function allSubjects() {
     map.set(p.id, {
       id: p.id,
       name: p.name,
-      short: p.short || p.name.slice(0, 1),
+      short: p.short || String(p.name || '科').slice(0, 1),
       light: color,
       dark: existing?.dark || '#9CF8C8',
       books: existing?.books || ['练习册', '导学案', '试卷'],
@@ -112,9 +122,6 @@ function allSubjects() {
   return [...map.values()].filter((s) => !archived.has(s.id));
 }
 
-/**
- * Exact LPT 3-column balancer matching Flutter `BoardLptBalancer`.
- */
 function balanceColumns(entries) {
   if (entries.length === 0) return [];
   const colCount = entries.length === 1 ? 1 : entries.length === 2 ? 2 : 3;
@@ -122,7 +129,7 @@ function balanceColumns(entries) {
   const weighted = entries.map((e, idx) => ({
     ...e,
     order: idx,
-    weight: 1.4 + e.items.reduce((sum, it) => sum + 1 + (it.note ? 0.45 : 0) + (it.detail.length > 22 ? 0.35 : 0), 0),
+    weight: 1.4 + e.items.reduce((sum, it) => sum + 1 + (it.note ? 0.45 : 0) + ((it.detail || '').length > 22 ? 0.35 : 0), 0),
   }));
   const sorted = [...weighted].sort((a, b) => b.weight - a.weight);
   for (const card of sorted) {
@@ -136,65 +143,98 @@ function balanceColumns(entries) {
 }
 
 function headersWithAuth(extra = {}) {
-  return state.editToken ? { ...extra, Authorization: `Bearer ${state.editToken}` } : extra;
+  return state.sessionToken ? { ...extra, Authorization: `Bearer ${state.sessionToken}` } : extra;
 }
 
-async function fetchClassBoard(classSlugOrId) {
-  state.needsAuth = false;
+function closeSse() {
+  if (state.sse) {
+    state.sse.close();
+    state.sse = null;
+    state.sseKey = '';
+  }
+}
+
+// M8 & H13: Stable SSE stream per (classId, sessionToken) without reconnect storm on updates
+function ensureSse(classId) {
+  if (!classId || state.needsAuth) {
+    closeSse();
+    return;
+  }
+  const key = `${classId}::${state.sessionToken}`;
+  if (state.sse && state.sseKey === key) return;
+  closeSse();
+  const qs = state.sessionToken ? `?token=${encodeURIComponent(state.sessionToken)}` : '';
+  const es = new EventSource(`/api/v1/public/classes/${encodeURIComponent(classId)}/events${qs}`);
+  const onUpdate = () => fetchClassBoard(classId, { fromSse: true });
+  es.addEventListener('homework', onUpdate);
+  es.addEventListener('announcements', onUpdate);
+  es.addEventListener('policy', onUpdate);
+  es.onopen = () => { state.connected = true; updateLiveDot(); };
+  es.onerror = () => { state.connected = false; updateLiveDot(); };
+  state.sse = es;
+  state.sseKey = key;
+}
+
+async function fetchClassBoard(classSlugOrId, { fromSse = false } = {}) {
+  if (!fromSse) state.needsAuth = false;
   try {
+    const hdrs = headersWithAuth(fromSse && state.etag ? { 'If-None-Match': state.etag } : {});
     const res = await fetch(`/api/v1/public/classes/${encodeURIComponent(classSlugOrId)}/board`, {
-      headers: headersWithAuth(),
+      headers: hdrs,
       cache: 'no-store',
     });
+    if (res.status === 304) return;
     if (res.status === 403) {
+      // H13: Remember requested class so unlock modal works immediately!
+      const known = state.classes.find((c) => c.slug === classSlugOrId || c.id === classSlugOrId);
+      state.activeClass = known || state.activeClass || { id: classSlugOrId, slug: classSlugOrId, name: classSlugOrId, publicRead: false };
       state.needsAuth = true;
       state.connected = false;
+      closeSse();
       render();
       return;
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    state.etag = res.headers.get('etag') || '';
     const data = await res.json();
+    if (typeof data.serverTime === 'number') state.clockOffsetMs = data.serverTime - Date.now();
     state.org = data.org || state.org;
     state.activeClass = data.class;
     state.board = data.board || { revision: 0, subjects: [], archivedSubjects: [], days: {} };
     state.announcements = data.announcements || [];
     state.policy = data.policy || {};
+    state.role = data.role || (data.editable ? 'edit' : 'public');
     state.editable = Boolean(data.editable);
+    state.needsAuth = false;
     state.connected = true;
     document.title = `${state.org.name} · ${state.activeClass.name} · 作业帖`;
     applyThemeAndScale();
     render();
-    connectSse(state.activeClass.id);
-  } catch (err) {
+    ensureSse(state.activeClass.id);
+  } catch {
     state.connected = false;
-    render();
+    updateLiveDot();
+    if (!fromSse) render();
   }
-}
-
-function connectSse(classId) {
-  if (state.sse) {
-    state.sse.close();
-    state.sse = null;
-  }
-  if (!classId || state.needsAuth) return;
-  const es = new EventSource(`/api/v1/public/classes/${encodeURIComponent(classId)}/events`);
-  es.addEventListener('homework', () => fetchClassBoard(classId));
-  es.addEventListener('announcements', () => fetchClassBoard(classId));
-  es.addEventListener('policy', () => fetchClassBoard(classId));
-  es.onopen = () => { state.connected = true; updateLiveDot(); };
-  es.onerror = () => { state.connected = false; updateLiveDot(); };
-  state.sse = es;
 }
 
 function updateLiveDot() {
   const dot = document.getElementById('live-dot');
   const txt = document.getElementById('live-txt');
   if (dot) dot.className = `live-dot ${state.connected ? '' : 'err'}`;
-  if (txt) txt.textContent = state.editable ? '已授权编辑' : state.connected ? '实时查看' : '正在重连';
+  if (txt) {
+    txt.textContent = state.editable
+      ? '已授权编辑'
+      : state.role === 'read'
+        ? '本班只读'
+        : state.connected
+          ? '实时查看'
+          : '正在重连';
+  }
 }
 
 async function saveBoardChanges(nextBoard) {
-  if (!state.activeClass || !state.editable) return;
+  if (!state.activeClass || !state.editable) return false;
   const res = await fetch(`/api/v1/public/classes/${encodeURIComponent(state.activeClass.id)}/board`, {
     method: 'PUT',
     headers: headersWithAuth({ 'Content-Type': 'application/json' }),
@@ -202,6 +242,7 @@ async function saveBoardChanges(nextBoard) {
   });
   if (res.status === 409) {
     toast('其他设备刚更新了作业，正在自动刷新…', true);
+    state.etag = '';
     await fetchClassBoard(state.activeClass.id);
     return false;
   }
@@ -210,6 +251,7 @@ async function saveBoardChanges(nextBoard) {
     return false;
   }
   state.board = await res.json();
+  state.etag = '';
   render();
   return true;
 }
@@ -234,44 +276,65 @@ function openModal(title, html, { wide = false, onMount } = {}) {
 }
 
 function openUnlockModal() {
-  if (!state.activeClass) return;
-  openModal('解锁班级编辑权限', `
+  const clsName = state.activeClass?.name || '目标班级';
+  openModal('输入班级只读码或编辑码', `
     <form id="unlock-form">
       <div class="field">
-        <label>输入「${esc(state.activeClass.name)}」班级 6 位加入码或授权码</label>
-        <input type="password" name="code" required autofocus placeholder="6 位班级加入码或授权码" />
+        <label>${state.activeClass ? `输入「${esc(clsName)}」只读码或编辑码` : '输入班级只读码或编辑码（系统将自动识别对应班级）'}</label>
+        <input type="password" name="code" required autofocus placeholder="6-32 位只读码或编辑码" />
       </div>
-      <div style="font-size:12.5px;color:var(--on-surface-variant);margin-bottom:14px">凭证仅保存在当前浏览器标签页内存中，刷新页面自动恢复只读。</div>
+      <div style="font-size:12.5px;color:var(--on-surface-variant);margin-bottom:14px">
+        只读码可查看本班完整历史与缺交登记；编辑码可编辑作业与登记缺交。凭证仅保留在当前页面内存中。
+      </div>
       <div style="display:flex;justify-content:flex-end;gap:8px">
-        <button type="submit" class="pill-btn primary">确认授权</button>
+        <button type="submit" class="pill-btn primary">确认解锁</button>
       </div>
     </form>
   `, {
     onMount: (close) => {
       document.getElementById('unlock-form').onsubmit = async (e) => {
         e.preventDefault();
-        const code = new FormData(e.target).get('code');
-        const res = await fetch(`/api/v1/public/classes/${encodeURIComponent(state.activeClass.id)}/unlock`, {
+        const code = String(new FormData(e.target).get('code') || '').trim();
+        const endpoint = state.activeClass
+          ? `/api/v1/public/classes/${encodeURIComponent(state.activeClass.id)}/unlock`
+          : '/api/v1/public/unlock-by-code';
+        const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ code }),
         });
-        if (!res.ok) return toast('授权码无效，请核对后重试', true);
+        if (!res.ok) return toast('班级授权码无效，请核对只读码或编辑码', true);
         const data = await res.json();
-        state.editToken = data.token;
-        state.editable = true;
+        state.sessionToken = data.token;
+        state.role = data.role || (data.editable ? 'edit' : 'read');
+        state.editable = Boolean(data.editable);
+        state.etag = '';
+        if (!state.activeClass || data.classId) {
+          state.activeClass = {
+            id: data.classId,
+            slug: data.classSlug || data.classId,
+            name: data.className || '班级',
+            publicRead: false,
+          };
+        }
+        if (!state.classes.some((c) => c.id === state.activeClass.id)) {
+          state.classes = [state.activeClass, ...state.classes];
+        }
         close();
-        toast('已解锁班级编辑权限');
+        toast(state.editable ? '已解锁班级编辑权限' : '已解锁本班完整只读视图');
         await fetchClassBoard(state.activeClass.id);
       };
     },
   });
 }
 
-function openAddHomeworkModal(preselectSubjectId = '') {
+// U8: Unified Add / Edit single homework modal
+function openHomeworkModal({ subjectId = '', editItem = null } = {}) {
   if (!state.editable) return openUnlockModal();
   const subjects = allSubjects();
-  let selectedSub = preselectSubjectId || subjects[0]?.id || 'math';
+  let selectedSub = subjectId || subjects[0]?.id || 'math';
+  const origSub = selectedSub;
+  const isEdit = Boolean(editItem);
 
   const renderForm = (close) => {
     const subObj = subjects.find((s) => s.id === selectedSub) || subjects[0];
@@ -290,23 +353,35 @@ function openAddHomeworkModal(preselectSubjectId = '') {
         </div>
       </div>
       <form id="hw-add-form">
-        <div class="field"><label>作业本 / 标题 *</label><input type="text" name="book" id="hw-book-in" required placeholder="例如：导学案 / 练习册 / 背诵" /></div>
-        <div class="field"><label>页码 / 具体要求</label><input type="text" name="detail" placeholder="例如：P42-44 第 1-8 题" /></div>
+        <div class="field"><label>作业本 / 标题 *</label><input type="text" name="book" id="hw-book-in" required value="${esc(editItem?.book || '')}" placeholder="例如：导学案 / 练习册 / 背诵" /></div>
+        <div class="field"><label>页码 / 具体要求</label><input type="text" name="detail" id="hw-detail-in" value="${esc(editItem?.detail || '')}" placeholder="例如：P42-44 第 1-8 题" /></div>
         <div class="field">
           <label>截止时间</label>
-          <input type="text" name="due" id="hw-due-in" placeholder="例如：明天交" />
+          <input type="text" name="due" id="hw-due-in" value="${esc(editItem?.due || '')}" placeholder="例如：明天交" />
           <div class="chip-grid" style="margin-top:6px">
             ${DUE_PRESETS.map((d) => `<button type="button" class="choice-chip" data-pick-due="${esc(d)}">${esc(d)}</button>`).join('')}
           </div>
         </div>
-        <div class="field"><label>补充备注（可选）</label><input type="text" name="note" placeholder="例如：第 5 题选做，红笔订正" /></div>
+        <div class="field"><label>补充备注（可选）</label><input type="text" name="note" id="hw-note-in" value="${esc(editItem?.note || '')}" placeholder="例如：第 5 题选做，红笔订正" /></div>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
-          <button type="submit" class="pill-btn primary">添加到 ${esc(formatDateLabel(state.activeDate))}</button>
+          <button type="submit" class="pill-btn primary">${isEdit ? '保存修改' : `添加到 ${esc(formatDateLabel(state.activeDate))}`}</button>
         </div>
       </form>
     `;
     body.querySelectorAll('[data-pick-sub]').forEach((b) => {
-      b.onclick = () => { selectedSub = b.dataset.pickSub; renderForm(close); };
+      b.onclick = () => {
+        if (editItem) {
+          editItem = {
+            ...editItem,
+            book: document.getElementById('hw-book-in')?.value || '',
+            detail: document.getElementById('hw-detail-in')?.value || '',
+            due: document.getElementById('hw-due-in')?.value || '',
+            note: document.getElementById('hw-note-in')?.value || '',
+          };
+        }
+        selectedSub = b.dataset.pickSub;
+        renderForm(close);
+      };
     });
     body.querySelectorAll('[data-pick-book]').forEach((b) => {
       b.onclick = () => { document.getElementById('hw-book-in').value = b.dataset.pickBook; };
@@ -317,16 +392,45 @@ function openAddHomeworkModal(preselectSubjectId = '') {
     document.getElementById('hw-add-form').onsubmit = async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      const book = String(fd.get('book') || '').trim();
+      const detail = String(fd.get('detail') || '').trim();
+      const due = String(fd.get('due') || '').trim();
+      const note = String(fd.get('note') || '').trim();
+      if (!book) return;
+
+      if (isEdit) {
+        const next = structuredClone(state.board);
+        next.days[state.activeDate] ??= {};
+        const oldList = next.days[state.activeDate][origSub] || [];
+        const old = oldList.find((x) => x.id === editItem.id);
+        next.days[state.activeDate][origSub] = oldList.filter((x) => x.id !== editItem.id);
+        if (next.days[state.activeDate][origSub].length === 0) delete next.days[state.activeDate][origSub];
+        next.days[state.activeDate][selectedSub] ??= [];
+        next.days[state.activeDate][selectedSub].push({
+          ...old,
+          id: editItem.id,
+          book,
+          detail,
+          due,
+          note,
+          ts: old?.ts || Date.now(),
+        });
+        if (await saveBoardChanges(next)) {
+          close();
+          toast('已保存作业修改');
+        }
+        return;
+      }
+
       const item = {
         id: 'web_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7),
-        book: String(fd.get('book') || '').trim(),
-        detail: String(fd.get('detail') || '').trim(),
-        due: String(fd.get('due') || '').trim(),
-        note: String(fd.get('note') || '').trim(),
+        book,
+        detail,
+        due,
+        note,
         ts: Date.now(),
         manual: true,
       };
-      if (!item.book) return;
       const res = await fetch(`/api/v1/public/classes/${encodeURIComponent(state.activeClass.id)}/items`, {
         method: 'POST',
         headers: headersWithAuth({ 'Content-Type': 'application/json' }),
@@ -334,13 +438,89 @@ function openAddHomeworkModal(preselectSubjectId = '') {
       });
       if (!res.ok) return toast('添加作业失败', true);
       state.board = await res.json();
+      state.etag = '';
       close();
       toast(`已添加 ${subObj.name} 作业`);
       render();
     };
   };
 
-  openModal('添加今日作业', '<div id="add-hw-wrap"></div>', { onMount: (close) => renderForm(close) });
+  openModal(isEdit ? '编辑作业' : '添加今日作业', '<div id="add-hw-wrap"></div>', { onMount: (close) => renderForm(close) });
+}
+
+// U8: Interactive Check-in seat registration modal for Desktop Web Board
+function openCheckinSeatModal(targetKey, titleLabel) {
+  if (!state.editable) return openUnlockModal();
+  const isLeave = targetKey === '__leave__';
+  const c = state.board.checkin || { seatCount: 50, excludedSeats: [], days: {} };
+  const seatCount = Number.isInteger(c.seatCount) ? c.seatCount : 50;
+  const excluded = new Set(Array.isArray(c.excludedSeats) ? c.excludedSeats : []);
+  const rec = c.days?.[state.activeDate] || { leaveSeats: [], missing: {}, registered: [] };
+  const leaveSet = new Set(Array.isArray(rec.leaveSeats) ? rec.leaveSeats : []);
+  const selected = new Set(isLeave ? [...leaveSet] : (Array.isArray(rec.missing?.[targetKey]) ? rec.missing[targetKey] : []));
+
+  const renderGrid = () => {
+    const wrap = document.getElementById('chk-seat-grid');
+    if (!wrap) return;
+    let html = '';
+    for (let s = 1; s <= seatCount; s++) {
+      if (excluded.has(s)) continue;
+      const isLv = !isLeave && leaveSet.has(s);
+      const on = selected.has(s);
+      html += `<button type="button" class="choice-chip ${on ? 'active' : ''}" data-seat-btn="${s}" ${isLv ? 'disabled title="已请假"' : ''} style="min-width:44px;justify-content:center;${isLv ? 'opacity:0.45' : ''}">${s}${isLv ? '假' : ''}</button>`;
+    }
+    wrap.innerHTML = html;
+    wrap.querySelectorAll('[data-seat-btn]').forEach((b) => {
+      b.onclick = () => {
+        const n = Number(b.dataset.seatBtn);
+        if (selected.has(n)) selected.delete(n);
+        else selected.add(n);
+        renderGrid();
+      };
+    });
+  };
+
+  openModal(`登记：${titleLabel}`, `
+    <div style="font-size:13px;color:var(--on-surface-variant);margin-bottom:10px">
+      ${isLeave ? '点选当日请假座号（请假自动不计入缺交）：' : '点选缺交座号；若全员交齐请直接点击「保存登记」：'}
+    </div>
+    <div id="chk-seat-grid" class="chip-grid" style="max-height:52vh;overflow:auto;padding:4px 0"></div>
+    <div style="display:flex;justify-content:space-between;gap:8px;margin-top:16px">
+      <button type="button" class="pill-btn" id="chk-clear-btn">${isLeave ? '清空请假' : '全部已齐'}</button>
+      <button type="button" class="pill-btn primary" id="chk-save-btn">保存登记</button>
+    </div>
+  `, {
+    wide: true,
+    onMount: (close) => {
+      renderGrid();
+      document.getElementById('chk-clear-btn').onclick = () => { selected.clear(); renderGrid(); };
+      document.getElementById('chk-save-btn').onclick = async () => {
+        const next = structuredClone(state.board);
+        next.checkin ??= { seatCount, excludedSeats: [...excluded], days: {} };
+        next.checkin.days ??= {};
+        next.checkin.days[state.activeDate] ??= { leaveSeats: [], missing: {}, registered: [] };
+        const dayRec = next.checkin.days[state.activeDate];
+        dayRec.missing ??= {};
+        dayRec.registered = Array.isArray(dayRec.registered) ? dayRec.registered : [];
+        const sorted = [...selected].sort((a, b) => a - b);
+        if (isLeave) {
+          dayRec.leaveSeats = sorted;
+          for (const k of Object.keys(dayRec.missing)) {
+            dayRec.missing[k] = (dayRec.missing[k] || []).filter((s) => !selected.has(s));
+            if (dayRec.missing[k].length === 0) delete dayRec.missing[k];
+          }
+        } else {
+          if (!dayRec.registered.includes(targetKey)) dayRec.registered.push(targetKey);
+          if (sorted.length > 0) dayRec.missing[targetKey] = sorted;
+          else delete dayRec.missing[targetKey];
+        }
+        if (await saveBoardChanges(next)) {
+          close();
+          toast('已保存缺交登记');
+        }
+      };
+    },
+  });
 }
 
 function openWeeklyOverview() {
@@ -359,7 +539,7 @@ function openWeeklyOverview() {
   openModal('本周作业总览', `
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">
       ${days.map((day) => `
-        <div class="checkin-card" style="cursor:pointer;border-color:${day.dk === state.activeDate ? 'var(--primary)' : ''}" data-jump-day="${day.dk}">
+        <div class="checkin-card" style="cursor:pointer;border-color:${day.dk === state.activeDate ? 'var(--primary)' : ''}" data-jump-day="${esc(day.dk)}">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
             <strong>${esc(formatDateLabel(day.dk))}</strong>
             <span class="title-badge">${day.total} 项</span>
@@ -390,7 +570,7 @@ function openCalendarModal() {
     <div style="margin-top:12px">
       <div style="font-size:12.5px;font-weight:700;color:var(--on-surface-variant);margin-bottom:8px">最近有作业记录的日期</div>
       <div class="chip-grid">
-        ${Object.keys(state.board.days || {}).sort().reverse().slice(0, 14).map((dk) => `<button class="choice-chip ${dk === state.activeDate ? 'active' : ''}" data-cal-pick="${dk}">${esc(dk)}</button>`).join('') || '<span style="color:var(--on-surface-variant)">暂无历史记录</span>'}
+        ${Object.keys(state.board.days || {}).sort().reverse().slice(0, 14).map((dk) => `<button class="choice-chip ${dk === state.activeDate ? 'active' : ''}" data-cal-pick="${esc(dk)}">${esc(dk)}</button>`).join('') || '<span style="color:var(--on-surface-variant)">暂无历史记录</span>'}
       </div>
     </div>
   `, {
@@ -426,9 +606,9 @@ function renderBoardContent() {
     return `
       <div class="empty-hero">
         <div class="empty-hero-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
-        <h2>${esc(state.activeClass?.name || '班级看板')}已开启访问保护</h2>
-        <p>此班级未开放公开浏览，请输入班级加入码或授权码查看与管理作业。</p>
-        <button class="pill-btn primary" id="btn-hero-unlock">输入授权码解锁</button>
+        <h2>${esc(state.activeClass?.name || '班级作业看板')}受隐私保护</h2>
+        <p>该班级未开放匿名浏览，请输入本班只读码或编辑码解锁查看。</p>
+        <button class="pill-btn primary" id="btn-hero-unlock">输入班级码解锁</button>
       </div>
     `;
   }
@@ -440,17 +620,34 @@ function renderBoardContent() {
     .map((s) => ({ subject: s, items: dayMap[s.id] }));
 
   if (state.mode === 'checkin') {
-    const rec = state.board.checkin?.days?.[state.activeDate] || { leaveSeats: [], missingByItem: {}, registeredItems: [] };
-    const leaves = rec.leaveSeats || [];
+    if (state.role === 'public') {
+      return `
+        <div class="empty-hero">
+          <div class="empty-hero-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
+          <h2>缺交登记仅限本班访问</h2>
+          <p>为保护学生隐私，公开只读链接不展示缺交座号与请假名单。请输入本班只读码或编辑码查看。</p>
+          <button class="pill-btn primary" id="btn-hero-unlock">输入只读码 / 编辑码</button>
+        </div>
+      `;
+    }
+
+    // H11: Read `missing` + `registered` properly so unregistered items show "未登记"!
+    const rec = state.board.checkin?.days?.[state.activeDate] || { leaveSeats: [], missing: {}, registered: [] };
+    const leaves = Array.isArray(rec.leaveSeats) ? rec.leaveSeats : [];
+    const missingMap = rec.missing && typeof rec.missing === 'object' ? rec.missing : {};
+    const regSet = new Set(Array.isArray(rec.registered) ? rec.registered.map(String) : []);
     return `
       <div class="checkin-stage">
         <div class="checkin-card">
-          <div style="display:flex;align-items:center;justify-content:space-between">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
             <strong>今日请假座号（${leaves.length} 人）</strong>
-            <span style="font-size:12.5px;color:var(--on-surface-variant)">与教室一体机实时同步</span>
+            <div style="display:flex;align-items:center;gap:8px">
+              <span style="font-size:12.5px;color:var(--on-surface-variant)">与教室一体机实时同步</span>
+              ${state.editable ? '<button class="pill-btn" data-edit-chk="__leave__" data-chk-title="当日请假座号">登记请假</button>' : ''}
+            </div>
           </div>
           <div class="seat-chips">
-            ${leaves.length ? leaves.map((s) => `<span class="seat-chip leave">${s} 号</span>`).join('') : '<span style="font-size:13px;color:var(--on-surface-variant)">今日全员出勤</span>'}
+            ${leaves.length ? leaves.map((s) => `<span class="seat-chip leave">${esc(s)} 号</span>`).join('') : '<span style="font-size:13px;color:var(--on-surface-variant)">今日全员出勤</span>'}
           </div>
         </div>
         ${activeEntries.length === 0
@@ -459,14 +656,19 @@ function renderBoardContent() {
             <div class="checkin-card">
               <div style="font-weight:800;font-size:16px;margin-bottom:10px">${esc(subject.name)}</div>
               ${items.map((it) => {
-                const miss = rec.missingByItem?.[it.id] || [];
+                const miss = Array.isArray(missingMap[it.id]) ? missingMap[it.id] : [];
+                const registered = regSet.has(it.id) || miss.length > 0;
+                const badgeText = !registered ? '未登记' : miss.length ? `未交 ${miss.length} 人` : '已交齐';
                 return `
                   <div style="padding:10px 0;border-top:1px solid color-mix(in srgb,var(--outline-variant) 40%,transparent)">
-                    <div style="display:flex;justify-content:space-between;align-items:center">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
                       <span><strong>${esc(it.book)}</strong> ${esc(it.detail || '')}</span>
-                      <span class="title-badge">${miss.length ? `未交 ${miss.length} 人` : '已交齐'}</span>
+                      <div style="display:flex;align-items:center;gap:8px">
+                        <span class="title-badge">${esc(badgeText)}</span>
+                        ${state.editable ? `<button class="pill-btn" data-edit-chk="${esc(it.id)}" data-chk-title="${esc(subject.name + ' · ' + it.book)}">登记</button>` : ''}
+                      </div>
                     </div>
-                    ${miss.length ? `<div class="seat-chips">${miss.map((n) => `<span class="seat-chip missing">${n} 号</span>`).join('')}</div>` : ''}
+                    ${miss.length ? `<div class="seat-chips">${miss.map((n) => `<span class="seat-chip missing">${esc(n)} 号</span>`).join('')}</div>` : ''}
                   </div>
                 `;
               }).join('')}
@@ -484,7 +686,7 @@ function renderBoardContent() {
         <h2>${esc(formatDateLabel(state.activeDate))} 还没有作业</h2>
         <p>${state.editable ? '点击下方「添加作业」或「沿用昨天」快速布置作业' : '教室端更新作业后，本页会自动实时刷新呈现'}</p>
         <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
-          <button class="pill-btn primary" id="btn-empty-add">${state.editable ? '+ 添加作业' : '授权编辑作业'}</button>
+          <button class="pill-btn primary" id="btn-empty-add">${state.editable ? '+ 添加作业' : '输入班级码解锁'}</button>
           <button class="pill-btn tonal" id="btn-empty-overview">查看本周总览</button>
         </div>
       </div>
@@ -522,7 +724,12 @@ function renderBoardContent() {
                           ${it.due ? `<span class="hw-due ${urg}">${esc(it.due)}</span>` : ''}
                         </div>
                         ${it.note ? `<div class="hw-note">${esc(it.note)}</div>` : ''}
-                        ${state.editable ? `<button class="hw-del-btn" title="删除此条" data-del-item="${esc(subject.id)}::${esc(it.id)}">×</button>` : ''}
+                        ${state.editable
+                          ? `<div style="display:inline-flex;gap:4px;margin-left:auto">
+                              <button class="hw-del-btn" title="编辑此条" data-edit-item="${esc(subject.id)}::${esc(it.id)}">✎</button>
+                              <button class="hw-del-btn" title="删除此条" data-del-item="${esc(subject.id)}::${esc(it.id)}">×</button>
+                            </div>`
+                          : ''}
                       </div>
                     `;
                   }).join('')}
@@ -540,9 +747,10 @@ function render() {
   const root = document.getElementById('board-root');
   const activeTheme = state.theme || state.policy.theme || state.org.defaultTheme || 'light';
   const themeLabel = activeTheme === 'dark' ? '黑板' : activeTheme === 'christmas' ? '圣诞' : '白板';
-  const isToday = state.activeDate === dateKeyOf(new Date());
+  const isToday = state.activeDate === todayKey();
   const topAnn = state.announcements[0];
   const marqueeDur = topAnn?.speed === 'fast' ? '12s' : topAnn?.speed === 'slow' ? '26s' : '18s';
+  const mobileHref = state.activeClass ? `/m/?class=${encodeURIComponent(state.activeClass.slug)}` : '/m/';
 
   root.innerHTML = `
     <div class="app-frame">
@@ -559,9 +767,9 @@ function render() {
           ${state.policy.customTitleBadge ? `<span class="title-badge">${esc(state.policy.customTitleBadge)}</span>` : ''}
         </div>
         <div class="title-right">
-          <span class="status-chip"><span class="live-dot ${state.connected ? '' : 'err'}" id="live-dot"></span><span id="live-txt">${state.editable ? '已授权编辑' : state.connected ? '实时查看' : '连接中'}</span></span>
-          <button class="pill-btn ${state.editable ? 'tonal' : ''}" id="btn-auth">${state.editable ? '退出编辑' : '授权编辑'}</button>
-          <a class="pill-btn" href="/admin/" title="集控管理后台">管理后台</a>
+          <span class="status-chip"><span class="live-dot ${state.connected ? '' : 'err'}" id="live-dot"></span><span id="live-txt">${state.editable ? '已授权编辑' : state.role === 'read' ? '本班只读' : state.connected ? '实时查看' : '连接中'}</span></span>
+          <a class="pill-btn" href="${esc(mobileHref)}" title="切换到手机极速版">手机版</a>
+          <button class="pill-btn ${state.sessionToken ? 'tonal' : ''}" id="btn-auth">${state.sessionToken ? '退出授权' : '班级码解锁'}</button>
         </div>
       </header>
 
@@ -578,7 +786,7 @@ function render() {
         <div class="zoom-popover">
           <strong style="font-size:13px">字号缩放</strong>
           <input type="range" id="zoom-slider" min="0.8" max="1.8" step="0.05" value="${state.scale}" />
-          <span style="min-width:44px;font-weight:800">${Math.round(state.scale * 100)}%</span>
+          <span id="zoom-pct" style="min-width:44px;font-weight:800">${Math.round(state.scale * 100)}%</span>
           <button class="pill-btn" id="zoom-reset">100%</button>
         </div>
       ` : ''}
@@ -603,7 +811,7 @@ function render() {
 
         <div class="dock-pill tools">
           ${state.editable ? '<button class="dock-tool" id="btn-copy-yest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>沿用昨天</span></button><div class="dock-sep"></div>' : ''}
-          <button class="dock-tool ${state.zoomOpen ? 'active' : ''}" id="btn-zoom"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></svg><span>${Math.round(state.scale * 100)}%</span></button>
+          <button class="dock-tool ${state.zoomOpen ? 'active' : ''}" id="btn-zoom"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></svg><span id="dock-zoom-pct">${Math.round(state.scale * 100)}%</span></button>
           <button class="dock-tool" id="btn-theme"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2"/></svg><span>${themeLabel}</span></button>
           <button class="dock-tool" id="btn-overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/></svg><span>本周总览</span></button>
           <button class="dock-tool" id="btn-copy-txt"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg><span>复制清单</span></button>
@@ -615,6 +823,9 @@ function render() {
           <span>添加作业</span>
         </button>
       </nav>
+      <div style="text-align:center;font-size:11px;color:var(--on-surface-variant);opacity:.72;padding:2px 0 6px">
+        作业帖集控服务 v2.0 · GNU AGPL-3.0 · <a href="https://github.com/cyychenyiyicyy/zuoyetie-server" target="_blank" rel="noopener" style="color:inherit">获取源代码</a>
+      </div>
     </div>
   `;
 
@@ -624,18 +835,23 @@ function render() {
 function bindEvents() {
   const sw = document.getElementById('class-switcher');
   if (sw) sw.onchange = () => {
-    state.editToken = '';
+    state.sessionToken = '';
+    state.role = 'public';
     state.editable = false;
+    state.etag = '';
     history.replaceState(null, '', `/c/${encodeURIComponent(sw.value)}`);
     fetchClassBoard(sw.value);
   };
 
   const authBtn = document.getElementById('btn-auth');
   if (authBtn) authBtn.onclick = () => {
-    if (state.editable) {
-      state.editToken = '';
+    if (state.sessionToken) {
+      state.sessionToken = '';
+      state.role = 'public';
       state.editable = false;
-      toast('已恢复只读模式');
+      state.etag = '';
+      closeSse();
+      toast('已退出班级授权');
       if (state.activeClass) fetchClassBoard(state.activeClass.id);
     } else {
       openUnlockModal();
@@ -646,7 +862,7 @@ function bindEvents() {
   if (heroUnlock) heroUnlock.onclick = openUnlockModal;
 
   const emptyAdd = document.getElementById('btn-empty-add');
-  if (emptyAdd) emptyAdd.onclick = () => openAddHomeworkModal();
+  if (emptyAdd) emptyAdd.onclick = () => openHomeworkModal();
 
   const emptyOv = document.getElementById('btn-empty-overview');
   if (emptyOv) emptyOv.onclick = openWeeklyOverview;
@@ -664,7 +880,7 @@ function bindEvents() {
   document.getElementById('btn-prev').onclick = () => { state.activeDate = shiftDateKey(state.activeDate, -1); render(); };
   document.getElementById('btn-next').onclick = () => { state.activeDate = shiftDateKey(state.activeDate, 1); render(); };
   document.getElementById('btn-today').onclick = () => {
-    const today = dateKeyOf(new Date());
+    const today = todayKey();
     if (state.activeDate === today) openCalendarModal();
     else { state.activeDate = today; render(); }
   };
@@ -673,19 +889,28 @@ function bindEvents() {
   document.getElementById('mode-checkin').onclick = () => { state.mode = 'checkin'; render(); };
 
   document.getElementById('btn-zoom').onclick = () => { state.zoomOpen = !state.zoomOpen; render(); };
+  // U1: Smooth zoom slider without tearing down DOM on oninput!
   const zs = document.getElementById('zoom-slider');
   if (zs) zs.oninput = () => {
     state.scale = Number(zs.value);
     localStorage.setItem('zyt_web_scale', String(state.scale));
     applyThemeAndScale();
-    render();
+    const pct = `${Math.round(state.scale * 100)}%`;
+    const p1 = document.getElementById('zoom-pct');
+    const p2 = document.getElementById('dock-zoom-pct');
+    if (p1) p1.textContent = pct;
+    if (p2) p2.textContent = pct;
   };
   const zr = document.getElementById('zoom-reset');
   if (zr) zr.onclick = () => {
     state.scale = 1;
     localStorage.setItem('zyt_web_scale', '1');
     applyThemeAndScale();
-    render();
+    if (zs) zs.value = '1';
+    const p1 = document.getElementById('zoom-pct');
+    const p2 = document.getElementById('dock-zoom-pct');
+    if (p1) p1.textContent = '100%';
+    if (p2) p2.textContent = '100%';
   };
 
   document.getElementById('btn-theme').onclick = () => {
@@ -704,7 +929,7 @@ function bindEvents() {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
     else document.exitFullscreen?.().catch(() => {});
   };
-  document.getElementById('btn-add').onclick = () => openAddHomeworkModal();
+  document.getElementById('btn-add').onclick = () => openHomeworkModal();
 
   const copyYest = document.getElementById('btn-copy-yest');
   if (copyYest) copyYest.onclick = async () => {
@@ -727,6 +952,15 @@ function bindEvents() {
     if (await saveBoardChanges(next)) toast(`已沿用昨天 ${added} 条作业`);
   };
 
+  document.querySelectorAll('[data-edit-item]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const [sid, itemId] = btn.dataset.editItem.split('::');
+      const found = (state.board.days?.[state.activeDate]?.[sid] || []).find((i) => i.id === itemId);
+      if (found) openHomeworkModal({ subjectId: sid, editItem: found });
+    };
+  });
+
   document.querySelectorAll('[data-del-item]').forEach((btn) => {
     btn.onclick = async (e) => {
       e.stopPropagation();
@@ -741,9 +975,16 @@ function bindEvents() {
     };
   });
 
+  document.querySelectorAll('[data-edit-chk]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      openCheckinSeatModal(btn.dataset.editChk, btn.dataset.chkTitle || '缺交登记');
+    };
+  });
+
   document.querySelectorAll('[data-card-sub]').forEach((card) => {
     card.onclick = () => {
-      if (state.editable) openAddHomeworkModal(card.dataset.cardSub);
+      if (state.editable) openHomeworkModal({ subjectId: card.dataset.cardSub });
     };
   });
 }
@@ -752,15 +993,28 @@ window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
   if (e.key === 'ArrowLeft') { state.activeDate = shiftDateKey(state.activeDate, -1); render(); }
   else if (e.key === 'ArrowRight') { state.activeDate = shiftDateKey(state.activeDate, 1); render(); }
-  else if (e.key === 't' || e.key === 'T') { state.activeDate = dateKeyOf(new Date()); render(); }
+  else if (e.key === 't' || e.key === 'T') { state.activeDate = todayKey(); render(); }
   else if (e.key === 'd' || e.key === 'D') { document.getElementById('btn-theme')?.click(); }
 });
+
+// M9: Midnight auto-rollover
+setInterval(() => {
+  const nowDay = todayKey();
+  if (nowDay !== state.lastTodayKey) {
+    if (state.activeDate === state.lastTodayKey) state.activeDate = nowDay;
+    state.lastTodayKey = nowDay;
+    render();
+  }
+}, 30000);
+
+window.addEventListener('beforeunload', closeSse);
 
 async function init() {
   applyThemeAndScale();
   try {
     const res = await fetch('/api/v1/public/classes', { cache: 'no-store' });
     const data = await res.json();
+    if (typeof data.serverTime === 'number') state.clockOffsetMs = data.serverTime - Date.now();
     state.org = data.org || state.org;
     state.classes = data.classes || [];
     const pathMatch = location.pathname.match(/^\/c\/([^/]+)/);
@@ -769,16 +1023,17 @@ async function init() {
       state.classes.find((c) => c.slug === requested || c.id === requested) ||
       state.classes.find((c) => c.publicRead) ||
       state.classes[0];
-    if (!picked) {
-      document.getElementById('board-root').innerHTML = `
-        <div class="empty-hero" style="margin-top:16vh">
-          <h2>${esc(state.org.name || '作业帖集控中心')}</h2>
-          <p>服务端尚未创建班级，请先前往集控管理后台完成部署初始化并创建班级。</p>
-          <a class="pill-btn primary" href="/admin/">前往集控管理后台</a>
-        </div>`;
+    if (picked) {
+      await fetchClassBoard(picked.slug);
       return;
     }
-    await fetchClassBoard(picked.slug);
+    if (requested) {
+      await fetchClassBoard(requested);
+      return;
+    }
+    // H8: Private classes by default — offer clean class code unlock without exposing /admin link!
+    state.needsAuth = true;
+    render();
   } catch {
     document.getElementById('board-root').innerHTML = '<div class="board-loading">无法连接到作业帖集控服务器，请稍后刷新重试</div>';
   }

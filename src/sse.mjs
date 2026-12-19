@@ -1,13 +1,18 @@
+/**
+ * M7: Dedicated SSE event hub with isolated device pool vs public pool + per-IP caps.
+ * Public traffic can NEVER exhaust classroom device connections.
+ */
 export function createEventHub() {
-  // deviceId -> Set<{ res, classId }>
-  const deviceClients = new Map();
-  // classId -> Set<res>
-  const classWebClients = new Map();
-  // classId -> Set<() => void> (for legacy /v1/changes long-poll)
-  const legacyWaiters = new Map();
+  const deviceClients = new Map(); // deviceId -> Set<{ res, classId }>
+  const classWebClients = new Map(); // classId -> Set<{ res, ip }>
+  const publicIpCounts = new Map(); // ip -> count
+  const legacyWaiters = new Map(); // classId -> Set<() => void>
 
-  let totalStreams = 0;
-  const MAX_STREAMS = 2000;
+  let deviceStreamCount = 0;
+  let publicStreamCount = 0;
+  const MAX_DEVICE_STREAMS = 1500;
+  const MAX_PUBLIC_STREAMS = 500;
+  const MAX_PUBLIC_PER_IP = 8;
 
   function writeSse(res, event, data) {
     if (res.destroyed || res.writableEnded) return false;
@@ -20,9 +25,9 @@ export function createEventHub() {
   }
 
   function attachDeviceStream(req, res, { deviceId, classId }) {
-    if (totalStreams >= MAX_STREAMS) {
+    if (deviceStreamCount >= MAX_DEVICE_STREAMS) {
       res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'Too many active event streams' }));
+      res.end(JSON.stringify({ error: 'Device event stream pool full' }));
       return;
     }
     res.writeHead(200, {
@@ -32,7 +37,7 @@ export function createEventHub() {
       'x-accel-buffering': 'no',
     });
     res.flushHeaders?.();
-    writeSse(res, 'connected', { deviceId, classId, ts: Date.now() });
+    writeSse(res, 'connected', { deviceId, classId, serverTime: Date.now() });
 
     const entry = { res, classId: classId || '' };
     let bucket = deviceClients.get(deviceId);
@@ -41,16 +46,16 @@ export function createEventHub() {
       deviceClients.set(deviceId, bucket);
     }
     bucket.add(entry);
-    totalStreams++;
+    deviceStreamCount++;
 
     const ping = setInterval(() => {
-      if (!writeSse(res, 'ping', { ts: Date.now() })) cleanup();
+      if (!writeSse(res, 'ping', { serverTime: Date.now() })) cleanup();
     }, 25000);
     ping.unref?.();
 
     const cleanup = () => {
       clearInterval(ping);
-      if (bucket.delete(entry)) totalStreams = Math.max(0, totalStreams - 1);
+      if (bucket.delete(entry)) deviceStreamCount = Math.max(0, deviceStreamCount - 1);
       if (bucket.size === 0) deviceClients.delete(deviceId);
     };
     req.once('close', cleanup);
@@ -58,10 +63,11 @@ export function createEventHub() {
     res.once('error', cleanup);
   }
 
-  function attachPublicClassStream(req, res, classId) {
-    if (totalStreams >= MAX_STREAMS) {
-      res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'Too many active event streams' }));
+  function attachPublicClassStream(req, res, classId, ip = 'unknown') {
+    const ipCount = publicIpCounts.get(ip) || 0;
+    if (publicStreamCount >= MAX_PUBLIC_STREAMS || ipCount >= MAX_PUBLIC_PER_IP) {
+      res.writeHead(429, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: '实时连接数过多，请稍后重试' }));
       return;
     }
     res.writeHead(200, {
@@ -71,24 +77,31 @@ export function createEventHub() {
       'x-accel-buffering': 'no',
     });
     res.flushHeaders?.();
-    writeSse(res, 'connected', { classId, ts: Date.now() });
+    writeSse(res, 'connected', { classId, serverTime: Date.now() });
 
+    const entry = { res, ip };
     let bucket = classWebClients.get(classId);
     if (!bucket) {
       bucket = new Set();
       classWebClients.set(classId, bucket);
     }
-    bucket.add(res);
-    totalStreams++;
+    bucket.add(entry);
+    publicStreamCount++;
+    publicIpCounts.set(ip, ipCount + 1);
 
     const ping = setInterval(() => {
-      if (!writeSse(res, 'ping', { ts: Date.now() })) cleanup();
+      if (!writeSse(res, 'ping', { serverTime: Date.now() })) cleanup();
     }, 25000);
     ping.unref?.();
 
     const cleanup = () => {
       clearInterval(ping);
-      if (bucket.delete(res)) totalStreams = Math.max(0, totalStreams - 1);
+      if (bucket.delete(entry)) {
+        publicStreamCount = Math.max(0, publicStreamCount - 1);
+        const cur = (publicIpCounts.get(ip) || 1) - 1;
+        if (cur <= 0) publicIpCounts.delete(ip);
+        else publicIpCounts.set(ip, cur);
+      }
       if (bucket.size === 0) classWebClients.delete(classId);
     };
     req.once('close', cleanup);
@@ -125,7 +138,7 @@ export function createEventHub() {
   function broadcastPublic({ scope = 'global', targetId = '', event, data }) {
     for (const [cid, bucket] of classWebClients.entries()) {
       if (scope === 'global' || cid === targetId) {
-        for (const res of bucket) writeSse(res, event, data);
+        for (const entry of bucket) writeSse(entry.res, event, data);
       }
     }
   }
@@ -135,8 +148,8 @@ export function createEventHub() {
     if (waiters) {
       for (const wake of [...waiters]) wake();
     }
-    broadcastDevices({ scope: 'class', targetId: classId, event: 'homework', data: { classId, revision } });
-    broadcastPublic({ scope: 'class', targetId: classId, event: 'homework', data: { classId, revision } });
+    broadcastDevices({ scope: 'class', targetId: classId, event: 'homework', data: { classId, revision, serverTime: Date.now() } });
+    broadcastPublic({ scope: 'class', targetId: classId, event: 'homework', data: { classId, revision, serverTime: Date.now() } });
   }
 
   function notifyPolicyChanged(scope, targetId, policyVersion) {
@@ -176,22 +189,20 @@ export function createEventHub() {
 
   function closeAll() {
     for (const bucket of deviceClients.values()) {
-      for (const entry of bucket) {
-        try { entry.res.end(); } catch {}
-      }
+      for (const entry of bucket) { try { entry.res.end(); } catch {} }
     }
     for (const bucket of classWebClients.values()) {
-      for (const res of bucket) {
-        try { res.end(); } catch {}
-      }
+      for (const entry of bucket) { try { entry.res.end(); } catch {} }
     }
     for (const set of legacyWaiters.values()) {
       for (const wake of [...set]) wake();
     }
     deviceClients.clear();
     classWebClients.clear();
+    publicIpCounts.clear();
     legacyWaiters.clear();
-    totalStreams = 0;
+    deviceStreamCount = 0;
+    publicStreamCount = 0;
   }
 
   return {

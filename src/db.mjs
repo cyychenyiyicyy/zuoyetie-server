@@ -1,11 +1,60 @@
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { randomBytes, createHash, scryptSync } from 'node:crypto';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  pbkdf2Sync,
+  randomBytes,
+  scryptSync,
+  sign as cryptoSign,
+  verify as cryptoVerify,
+} from 'node:crypto';
 import { join } from 'node:path';
+import { gunzipSync, gzipSync } from 'node:zlib';
+
+export const SERVER_VERSION = '2.0.0';
+const SCHEMA_VERSION = 3;
+const MAX_LOG_BYTES = 2 * 1024 * 1024;
+const SHANGHAI_OFFSET_MS = 8 * 3600 * 1000;
+
+export function shanghaiTodayKey(nowMs = Date.now()) {
+  const shifted = new Date(nowMs + SHANGHAI_OFFSET_MS);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function shanghaiDayStartMs(nowMs = Date.now()) {
+  const shifted = new Date(nowMs + SHANGHAI_OFFSET_MS);
+  const utcMidnight = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate());
+  return utcMidnight - SHANGHAI_OFFSET_MS;
+}
 
 export function hashPassword(password, salt = randomBytes(16).toString('hex')) {
   const derived = scryptSync(String(password), salt, 32).toString('hex');
   return `scrypt$${salt}$${derived}`;
+}
+
+/**
+ * Cross-platform PBKDF2-HMAC-SHA256 hash for offline-verifiable device PINs
+ * (Settings Lock PIN & Offline Emergency Unenroll PIN — verifiable in Dart `cryptography`).
+ */
+export function hashClientPin(pin, salt = randomBytes(16).toString('hex'), iterations = 100000) {
+  const derived = pbkdf2Sync(String(pin), salt, iterations, 32, 'sha256').toString('hex');
+  return `pbkdf2$${iterations}$${salt}$${derived}`;
 }
 
 export function sha256Hex(input) {
@@ -26,21 +75,151 @@ export function slugifyClass(name, fallback) {
   return ascii || fallback;
 }
 
-export function generateJoinCode() {
-  const num = randomBytes(4).readUInt32BE(0) % 900000 + 100000;
-  return String(num);
+export function generateJoinCode(len = 8) {
+  const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const bytes = randomBytes(len);
+  let out = '';
+  for (let i = 0; i < len; i++) out += alphabet[bytes[i] % alphabet.length];
+  return out;
+}
+
+export function generateNumericCode(digits = 6) {
+  const min = Math.pow(10, digits - 1);
+  const span = Math.pow(10, digits) - min;
+  return String((randomBytes(4).readUInt32BE(0) % span) + min);
+}
+
+function createLogger(logsDir) {
+  mkdirSync(logsDir, { recursive: true });
+  const logFile = join(logsDir, 'server.log');
+  const ring = [];
+  const MAX_RING = 200;
+
+  function rotateIfNeeded() {
+    try {
+      if (existsSync(logFile) && statSync(logFile).size >= MAX_LOG_BYTES) {
+        const old2 = join(logsDir, 'server.2.log');
+        const old1 = join(logsDir, 'server.1.log');
+        if (existsSync(old2)) unlinkSync(old2);
+        if (existsSync(old1)) renameSync(old1, old2);
+        renameSync(logFile, old1);
+      }
+    } catch {
+      // Never crash on log rotation failure
+    }
+  }
+
+  function write(level, message, meta = null) {
+    const entry = {
+      ts: new Date().toISOString(),
+      level,
+      message: String(message || ''),
+      ...(meta && typeof meta === 'object' ? { meta } : {}),
+    };
+    ring.push(entry);
+    if (ring.length > MAX_RING) ring.shift();
+    try {
+      rotateIfNeeded();
+      appendFileSync(logFile, JSON.stringify(entry) + '\n', 'utf8');
+    } catch {
+      // Fallback to stderr only if disk is full
+    }
+    if (level === 'error') {
+      console.error(`[${entry.ts}] [ERROR] ${entry.message}`, meta || '');
+    }
+  }
+
+  return {
+    info: (msg, meta) => write('info', msg, meta),
+    warn: (msg, meta) => write('warn', msg, meta),
+    error: (msg, meta) => write('error', msg, meta),
+    recent: (limit = 100) => ring.slice(-Math.max(1, Math.min(200, limit))).reverse(),
+    logFile,
+  };
+}
+
+function loadOrCreateEd25519(dataDir) {
+  const privFile = join(dataDir, 'central-signing.pem');
+  let privateKeyObj;
+  if (existsSync(privFile)) {
+    const pem = readFileSync(privFile, 'utf8');
+    privateKeyObj = createPrivateKey(pem);
+  } else {
+    const pair = generateKeyPairSync('ed25519');
+    privateKeyObj = pair.privateKey;
+    writeFileSync(privFile, privateKeyObj.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
+  }
+  const publicKeyObj = createPublicKey(privateKeyObj);
+  // Extract raw 32-byte Ed25519 public key (last 32 bytes of SPKI DER) for Flutter cryptography package
+  const spkiDer = publicKeyObj.export({ type: 'spki', format: 'der' });
+  const rawPubKey = spkiDer.subarray(spkiDer.length - 32);
+  const publicKeyBase64 = rawPubKey.toString('base64');
+
+  return {
+    publicKeyBase64,
+    sign(payloadStr) {
+      const sig = cryptoSign(null, Buffer.from(String(payloadStr), 'utf8'), privateKeyObj);
+      return sig.toString('base64');
+    },
+    verify(payloadStr, sigBase64) {
+      try {
+        return cryptoVerify(null, Buffer.from(String(payloadStr), 'utf8'), publicKeyObj, Buffer.from(sigBase64, 'base64'));
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+function hasColumn(db, table, col) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  return cols.some((c) => c.name === col);
+}
+
+function ensureColumn(db, table, col, defSql) {
+  if (!hasColumn(db, table, col)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${defSql}`);
+  }
+}
+
+function dirSizeBytes(dir) {
+  if (!existsSync(dir)) return 0;
+  let total = 0;
+  try {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, ent.name);
+      if (ent.isDirectory()) total += dirSizeBytes(p);
+      else if (ent.isFile()) {
+        try { total += statSync(p).size; } catch {}
+      }
+    }
+  } catch {}
+  return total;
 }
 
 export function openDatabase(dataDir, env = {}) {
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(join(dataDir, 'updates-cache'), { recursive: true });
   mkdirSync(join(dataDir, 'plugins-store'), { recursive: true });
+  const logsDir = join(dataDir, 'logs');
+  const logger = createLogger(logsDir);
 
+  // M17: Keep legacy ai-signing.key if present so existing v1 AI tokens remain valid across upgrades
+  const legacyKeyFile = join(dataDir, 'ai-signing.key');
   const keyFile = join(dataDir, 'server-secret.key');
-  if (!existsSync(keyFile)) {
-    writeFileSync(keyFile, randomBytes(32), { mode: 0o600, flag: 'wx' });
+  let secretKey;
+  if (existsSync(keyFile)) {
+    secretKey = readFileSync(keyFile);
+  } else if (existsSync(legacyKeyFile)) {
+    secretKey = readFileSync(legacyKeyFile);
+    writeFileSync(keyFile, secretKey, { mode: 0o600 });
+  } else {
+    secretKey = randomBytes(32);
+    writeFileSync(keyFile, secretKey, { mode: 0o600, flag: 'wx' });
   }
-  const secretKey = readFileSync(keyFile);
+  const legacyAiSecretKey = existsSync(legacyKeyFile) ? readFileSync(legacyKeyFile) : secretKey;
+
+  const signing = loadOrCreateEd25519(dataDir);
 
   const dbPath = join(dataDir, 'control.db');
   const db = new DatabaseSync(dbPath);
@@ -84,7 +263,11 @@ export function openDatabase(dataDir, env = {}) {
       name TEXT NOT NULL,
       grade TEXT NOT NULL DEFAULT '',
       join_code TEXT NOT NULL,
-      public_read INTEGER NOT NULL DEFAULT 1,
+      read_code TEXT NOT NULL DEFAULT '',
+      edit_code TEXT NOT NULL DEFAULT '',
+      enroll_code TEXT NOT NULL DEFAULT '',
+      token_version INTEGER NOT NULL DEFAULT 1,
+      public_read INTEGER NOT NULL DEFAULT 0,
       sort_order INTEGER NOT NULL DEFAULT 0,
       archived INTEGER NOT NULL DEFAULT 0,
       revision INTEGER NOT NULL DEFAULT 0,
@@ -93,6 +276,31 @@ export function openDatabase(dataDir, env = {}) {
       updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_classes_slug ON classes(slug);
+
+    CREATE TABLE IF NOT EXISTS archived_boards (
+      id TEXT PRIMARY KEY,
+      class_id TEXT NOT NULL,
+      label TEXT NOT NULL,
+      from_date TEXT NOT NULL,
+      to_date TEXT NOT NULL,
+      days_count INTEGER NOT NULL DEFAULT 0,
+      board_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_archived_boards_class ON archived_boards(class_id);
+
+    CREATE TABLE IF NOT EXISTS web_sessions (
+      token_hash TEXT PRIMARY KEY,
+      class_id TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'read',
+      class_token_version INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      revoked INTEGER NOT NULL DEFAULT 0,
+      FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_web_sessions_class ON web_sessions(class_id);
 
     CREATE TABLE IF NOT EXISTS devices (
       id TEXT PRIMARY KEY,
@@ -104,6 +312,8 @@ export function openDatabase(dataDir, env = {}) {
       app_version TEXT NOT NULL DEFAULT '',
       hostname TEXT NOT NULL DEFAULT '',
       machine_id TEXT NOT NULL DEFAULT '',
+      mac_address TEXT NOT NULL DEFAULT '',
+      clone_alert TEXT NOT NULL DEFAULT '',
       ip TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'active',
       meta_json TEXT NOT NULL DEFAULT '{}',
@@ -113,6 +323,19 @@ export function openDatabase(dataDir, env = {}) {
     );
     CREATE INDEX IF NOT EXISTS idx_devices_class ON devices(class_id);
     CREATE INDEX IF NOT EXISTS idx_devices_token ON devices(token_hash);
+    CREATE INDEX IF NOT EXISTS idx_devices_machine ON devices(machine_id);
+    CREATE INDEX IF NOT EXISTS idx_devices_mac ON devices(mac_address);
+
+    CREATE TABLE IF NOT EXISTS provisioning_rules (
+      id TEXT PRIMARY KEY,
+      class_id TEXT NOT NULL,
+      match_type TEXT NOT NULL DEFAULT 'mac',
+      pattern TEXT NOT NULL DEFAULT '',
+      device_name_template TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE
+    );
 
     CREATE TABLE IF NOT EXISTS pairings (
       id TEXT PRIMARY KEY,
@@ -123,11 +346,13 @@ export function openDatabase(dataDir, env = {}) {
       os_version TEXT NOT NULL DEFAULT '',
       app_version TEXT NOT NULL DEFAULT '',
       machine_id TEXT NOT NULL DEFAULT '',
+      mac_address TEXT NOT NULL DEFAULT '',
       ip TEXT NOT NULL DEFAULT '',
       preferred_class_id TEXT,
       assigned_class_id TEXT,
       issued_device_id TEXT,
       issued_token TEXT,
+      claimed_at INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL
     );
@@ -155,6 +380,18 @@ export function openDatabase(dataDir, env = {}) {
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (scope, target_id)
     );
+
+    CREATE TABLE IF NOT EXISTS policy_history (
+      id TEXT PRIMARY KEY,
+      scope TEXT NOT NULL,
+      target_id TEXT NOT NULL DEFAULT '',
+      policy_json TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      actor TEXT NOT NULL DEFAULT 'admin',
+      note TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_policy_history_scope ON policy_history(scope, target_id, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS announcements (
       id TEXT PRIMARY KEY,
@@ -208,6 +445,8 @@ export function openDatabase(dataDir, env = {}) {
       manifest_json TEXT NOT NULL,
       bundle_sha256 TEXT NOT NULL,
       bundle_size INTEGER NOT NULL DEFAULT 0,
+      has_node_runtime INTEGER NOT NULL DEFAULT 0,
+      allow_node INTEGER NOT NULL DEFAULT 0,
       is_official INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
@@ -277,6 +516,41 @@ export function openDatabase(dataDir, env = {}) {
     CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
   `);
 
+  // M16: Schema migrations for existing v2.0-alpha DBs upgrading to SCHEMA_VERSION 3
+  const curSchema = db.prepare('PRAGMA user_version').get().user_version || 0;
+  if (curSchema < SCHEMA_VERSION) {
+    ensureColumn(db, 'classes', 'read_code', "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, 'classes', 'edit_code', "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, 'classes', 'enroll_code', "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, 'classes', 'token_version', 'INTEGER NOT NULL DEFAULT 1');
+    ensureColumn(db, 'devices', 'mac_address', "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, 'devices', 'clone_alert', "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, 'pairings', 'mac_address', "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, 'pairings', 'claimed_at', 'INTEGER NOT NULL DEFAULT 0');
+    ensureColumn(db, 'provisioning_rules', 'match_type', "TEXT NOT NULL DEFAULT 'mac'");
+    ensureColumn(db, 'provisioning_rules', 'pattern', "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, 'provisioning_rules', 'device_name_template', "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, 'provisioning_rules', 'enabled', 'INTEGER NOT NULL DEFAULT 1');
+    ensureColumn(db, 'plugins', 'has_node_runtime', 'INTEGER NOT NULL DEFAULT 0');
+    ensureColumn(db, 'plugins', 'allow_node', 'INTEGER NOT NULL DEFAULT 0');
+
+    // Backfill separate read/edit/enroll codes for migrated classes
+    const clsRows = db.prepare("SELECT id, join_code, read_code, edit_code, enroll_code FROM classes").all();
+    for (const c of clsRows) {
+      const readCode = c.read_code || generateJoinCode(8);
+      const editCode = c.edit_code || generateJoinCode(8);
+      const enrollCode = c.enroll_code || c.join_code || generateJoinCode(8);
+      db.prepare('UPDATE classes SET read_code = ?, edit_code = ?, enroll_code = ? WHERE id = ?').run(
+        readCode,
+        editCode,
+        enrollCode,
+        c.id
+      );
+    }
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    logger.info('SQLite schema migrated', { from: curSchema, to: SCHEMA_VERSION });
+  }
+
   function getKv(key, fallback = null) {
     const row = db.prepare('SELECT value_json FROM kv_settings WHERE key = ?').get(key);
     if (!row) return fallback;
@@ -295,14 +569,35 @@ export function openDatabase(dataDir, env = {}) {
     ).run(key, JSON.stringify(value), now);
   }
 
+  function nextPolicySeq() {
+    const cur = Number(getKv('policy_seq', 1)) || 1;
+    const next = cur + 1;
+    setKv('policy_seq', next);
+    return next;
+  }
+
   function addAudit(actor, action, target = '', detail = {}, ip = '') {
     db.prepare(
       'INSERT INTO audit_logs (actor, action, target, detail_json, ip, created_at) VALUES (?, ?, ?, ?, ?, ?)'
     ).run(String(actor || 'system'), String(action), String(target || ''), JSON.stringify(detail || {}), String(ip || ''), Date.now());
   }
 
-  // Bootstrap defaults or env-driven auto-initialization & legacy homework.json migration
+  // Bootstrap defaults or env-driven auto-initialization & reliable legacy homework.json migration
   const existingOrg = getKv('org');
+  const legacyFile = join(dataDir, 'homework.json');
+  let migrationReport = getKv('legacy_migration_report', null);
+
+  function parseLegacyFile(filePath) {
+    if (!existsSync(filePath)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+      return { ok: true, data: parsed };
+    } catch (err) {
+      logger.error('Legacy homework.json parse failed', { filePath, error: err.message });
+      return { ok: false, error: err.message };
+    }
+  }
+
   if (!existingOrg) {
     const now = Date.now();
     const envOrgName = (env.ORG_NAME || env.SCHOOL_NAME || env.SERVICE_NAME || '').trim();
@@ -312,15 +607,17 @@ export function openDatabase(dataDir, env = {}) {
     const hasAutoSetup = Boolean(envOrgName && envAdminPass);
 
     setKv('org', {
-      initialized: hasAutoSetup || Boolean(legacyCode && !envAdminPass && envOrgName),
+      initialized: hasAutoSetup,
       name: envOrgName || (legacyCode ? '作业帖集控中心' : ''),
       subtitle: (env.ORG_SUBTITLE || '智慧教室每日作业集控平台').trim(),
       allowPairingCode: true,
       allowClassJoinCode: true,
       allowOpenRequest: true,
       autoApprove: env.AUTO_APPROVE === '1',
-      unenrollCodeHash: env.UNENROLL_CODE ? hashPassword(env.UNENROLL_CODE) : '',
-      publicWebBoard: true,
+      unenrollCodeHash: env.UNENROLL_CODE ? hashClientPin(env.UNENROLL_CODE) : '',
+      localExitPinHash: env.LOCAL_EXIT_PIN ? hashClientPin(env.LOCAL_EXIT_PIN) : '',
+      publicWebBoard: env.PUBLIC_READ === '1',
+      publicRecentDays: Math.max(1, Math.min(30, Number(env.PUBLIC_RECENT_DAYS || 7) || 7)),
       defaultTheme: 'light',
       createdAt: now,
     });
@@ -331,38 +628,48 @@ export function openDatabase(dataDir, env = {}) {
       ).run(randomId('adm'), envAdminUser, hashPassword(envAdminPass), 'owner', now);
     }
 
-    // Legacy single-class migration (compat with v1.x homework.json & AUTH_CODE)
-    const legacyFile = join(dataDir, 'homework.json');
-    let legacyBoard = { revision: 0, subjects: [], archivedSubjects: [], days: {} };
-    let hasLegacyFile = false;
-    if (existsSync(legacyFile)) {
-      try {
-        legacyBoard = JSON.parse(readFileSync(legacyFile, 'utf8'));
-        hasLegacyFile = true;
-      } catch {
-        // Ignore corrupted legacy file if unreadable
-      }
+    const legacyParsed = parseLegacyFile(legacyFile);
+    if (legacyParsed && !legacyParsed.ok) {
+      migrationReport = { status: 'error', error: legacyParsed.error, ts: now };
+      setKv('legacy_migration_report', migrationReport);
     }
+    const legacyBoard = legacyParsed?.ok
+      ? legacyParsed.data
+      : { revision: 0, subjects: [], archivedSubjects: [], days: {} };
 
-    if (legacyCode || hasLegacyFile) {
+    if (legacyCode || legacyParsed?.ok) {
       const defaultClassName = (env.DEFAULT_CLASS_NAME || '默认班级').trim();
-      const defaultJoinCode = /^\d{6}$/.test(legacyCode) ? legacyCode : generateJoinCode();
+      const defaultEnrollCode = /^\d{6}$/.test(legacyCode) ? legacyCode : generateJoinCode(8);
       db.prepare(
         `INSERT OR IGNORE INTO classes
-          (id, slug, name, grade, join_code, public_read, sort_order, archived, revision, board_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`
+          (id, slug, name, grade, join_code, read_code, edit_code, enroll_code, token_version, public_read, sort_order, archived, revision, board_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0, 0, ?, ?, ?, ?)`
       ).run(
         'default',
         'default',
         defaultClassName,
         (env.DEFAULT_CLASS_GRADE || '').trim(),
-        defaultJoinCode,
+        defaultEnrollCode,
+        generateJoinCode(8),
+        generateJoinCode(8),
+        defaultEnrollCode,
         env.PUBLIC_READ === '1' ? 1 : 0,
         Number.isSafeInteger(legacyBoard.revision) ? legacyBoard.revision : 0,
         JSON.stringify(legacyBoard),
         now,
         now
       );
+      // H23: Rename legacy homework.json after successful migration so downgrade/upgrade cannot fork data
+      if (legacyParsed?.ok) {
+        try {
+          renameSync(legacyFile, `${legacyFile}.migrated.${now}`);
+          migrationReport = { status: 'imported', classId: 'default', revision: legacyBoard.revision || 0, ts: now };
+          setKv('legacy_migration_report', migrationReport);
+          logger.info('Migrated legacy homework.json into SQLite default class', migrationReport);
+        } catch (err) {
+          logger.warn('Could not rename migrated homework.json', { error: err.message });
+        }
+      }
     }
   } else if (env.AUTH_CODE) {
     // Ensure 'default' class exists when booting with AUTH_CODE against an existing data dir
@@ -370,11 +677,15 @@ export function openDatabase(dataDir, env = {}) {
     if (!hasDefault) {
       const now = Date.now();
       const emptyBoard = { revision: 0, subjects: [], archivedSubjects: [], days: {} };
+      const enrollCode = /^\d{6}$/.test(env.AUTH_CODE) ? env.AUTH_CODE : generateJoinCode(8);
       db.prepare(
-        `INSERT INTO classes (id, slug, name, grade, join_code, public_read, sort_order, archived, revision, board_json, created_at, updated_at)
-         VALUES ('default', 'default', '默认班级', '', ?, ?, 0, 0, 0, ?, ?, ?)`
+        `INSERT INTO classes (id, slug, name, grade, join_code, read_code, edit_code, enroll_code, token_version, public_read, sort_order, archived, revision, board_json, created_at, updated_at)
+         VALUES ('default', 'default', '默认班级', '', ?, ?, ?, ?, 1, ?, 0, 0, 0, ?, ?, ?)`
       ).run(
-        /^\d{6}$/.test(env.AUTH_CODE) ? env.AUTH_CODE : generateJoinCode(),
+        enrollCode,
+        generateJoinCode(8),
+        generateJoinCode(8),
+        enrollCode,
         env.PUBLIC_READ === '1' ? 1 : 0,
         JSON.stringify(emptyBoard),
         now,
@@ -389,18 +700,20 @@ export function openDatabase(dataDir, env = {}) {
       "INSERT INTO policies (scope, target_id, policy_json, version, updated_at) VALUES ('global', '', '{}', 1, ?)"
     ).run(Date.now());
   }
+  if (!getKv('policy_seq')) setKv('policy_seq', 1);
 
   if (!getKv('update_policy')) {
     setKv('update_policy', {
       mode: 'off', // 'off' | 'latest' | 'pinned'
       targetVersion: '',
       targetTag: '',
+      rollbackVersion: '',
       preferServerDownload: true,
-      allowSkip: false,
+      allowSkip: true, // F1: safe default so classrooms are never bricked
       includePreRelease: false,
       scope: 'global',
       targetClassIds: [],
-      message: '学校集控管理员已推送新版本，请立即更新以继续使用。',
+      message: '学校集控管理员已推送新版本，建议在课间完成更新。',
       githubOwner: env.GITHUB_OWNER || 'cyychenyiyicyy',
       githubRepo: env.GITHUB_REPO || 'zuoyetie',
       mirrorPrefix: env.UPDATE_MIRROR || 'https://gh-proxy.com/',
@@ -440,19 +753,170 @@ export function openDatabase(dataDir, env = {}) {
       useGlmFree: Boolean(env.GLM_KEY),
       llmProviders,
       asrProviders,
-      dailyQuotaPerClass: 0, // 0 = unlimited
+      dailyQuotaPerClass: 300,
+      maxPerDevicePerMin: 20,
       allowAiLab: true,
       allowVoiceAi: true,
     });
   }
 
+  // H20: Consistent full backup (SQLite VACUUM INTO + plugin bundles) & restore
+  function createFullBackupBuffer() {
+    const snapPath = join(dataDir, `.backup-snap-${Date.now()}-${randomBytes(4).toString('hex')}.db`);
+    try {
+      db.exec(`VACUUM INTO '${snapPath.replace(/'/g, "''")}'`);
+      const sqliteBytes = readFileSync(snapPath);
+      const pluginBundles = {};
+      const pluginsStore = join(dataDir, 'plugins-store');
+      if (existsSync(pluginsStore)) {
+        for (const ent of readdirSync(pluginsStore, { withFileTypes: true })) {
+          if (!ent.isDirectory()) continue;
+          const bf = join(pluginsStore, ent.name, 'bundle.json');
+          if (existsSync(bf)) pluginBundles[ent.name] = readFileSync(bf, 'utf8');
+        }
+      }
+      const payload = {
+        format: 'zuoyetie-central-backup/v2',
+        serverVersion: SERVER_VERSION,
+        schemaVersion: SCHEMA_VERSION,
+        exportedAt: new Date().toISOString(),
+        sqliteBase64: sqliteBytes.toString('base64'),
+        pluginBundles,
+      };
+      return gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'), { level: 6 });
+    } finally {
+      try { if (existsSync(snapPath)) unlinkSync(snapPath); } catch {}
+    }
+  }
+
+  function restoreFullBackupBuffer(rawBytes) {
+    let parsed;
+    try {
+      const text = rawBytes[0] === 0x1f && rawBytes[1] === 0x8b
+        ? gunzipSync(rawBytes).toString('utf8')
+        : rawBytes.toString('utf8');
+      parsed = JSON.parse(text);
+    } catch {
+      throw Object.assign(new Error('备份文件格式无效或已损坏'), { status: 400 });
+    }
+    if (parsed?.format !== 'zuoyetie-central-backup/v2' || typeof parsed.sqliteBase64 !== 'string') {
+      throw Object.assign(new Error('仅支持作业帖集控 v2 全量备份包'), { status: 400 });
+    }
+    const dbBuf = Buffer.from(parsed.sqliteBase64, 'base64');
+    if (dbBuf.length < 4096 || dbBuf.subarray(0, 15).toString('ascii') !== 'SQLite format 3') {
+      throw Object.assign(new Error('备份中的 SQLite 数据校验失败'), { status: 400 });
+    }
+    const tmpDb = join(dataDir, `.restore-${Date.now()}.db`);
+    writeFileSync(tmpDb, dbBuf);
+    try {
+      // Verify SQLite integrity before restoring tables
+      const src = new DatabaseSync(tmpDb, { readOnly: true });
+      const chk = src.prepare('PRAGMA quick_check').get();
+      if (chk?.quick_check !== 'ok') {
+        src.close();
+        throw new Error('SQLite quick_check failed');
+      }
+      src.close();
+    } catch (err) {
+      try { unlinkSync(tmpDb); } catch {}
+      throw Object.assign(new Error(`备份数据库损坏：${err.message}`), { status: 400 });
+    }
+
+    // Online table-level atomic restore via ATTACH DATABASE (works without restarting HTTP server!)
+    db.exec(`ATTACH DATABASE '${tmpDb.replace(/'/g, "''")}' AS restore_src`);
+    try {
+      db.exec('PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE;');
+      const tables = [
+        'kv_settings', 'admins', 'classes', 'archived_boards', 'devices', 'provisioning_rules',
+        'invites', 'policies', 'policy_history', 'announcements', 'commands', 'command_acks',
+        'plugins', 'plugin_assignments', 'update_releases', 'update_assets', 'audit_logs',
+      ];
+      for (const tbl of tables) {
+        const exists = db.prepare("SELECT 1 FROM restore_src.sqlite_master WHERE type='table' AND name=?").get(tbl);
+        if (!exists) continue;
+        const dstCols = db.prepare(`PRAGMA main.table_info(${tbl})`).all().map((c) => c.name);
+        const srcCols = db.prepare(`PRAGMA restore_src.table_info(${tbl})`).all().map((c) => c.name);
+        const common = dstCols.filter((c) => srcCols.includes(c));
+        if (!common.length) continue;
+        const colList = common.join(', ');
+        db.exec(`DELETE FROM main.${tbl}; INSERT INTO main.${tbl} (${colList}) SELECT ${colList} FROM restore_src.${tbl};`);
+      }
+      db.exec('COMMIT; PRAGMA foreign_keys = ON;');
+    } catch (err) {
+      try { db.exec('ROLLBACK; PRAGMA foreign_keys = ON;'); } catch {}
+      throw Object.assign(new Error(`恢复失败：${err.message}`), { status: 500 });
+    } finally {
+      try { db.exec('DETACH DATABASE restore_src'); } catch {}
+      try { unlinkSync(tmpDb); } catch {}
+    }
+
+    // Restore plugin bundles safely
+    if (parsed.pluginBundles && typeof parsed.pluginBundles === 'object') {
+      const pluginsStore = join(dataDir, 'plugins-store');
+      mkdirSync(pluginsStore, { recursive: true });
+      for (const [dirName, jsonStr] of Object.entries(parsed.pluginBundles)) {
+        if (!/^[a-z0-9][a-z0-9._-]{2,64}$/i.test(dirName) || dirName.includes('..') || typeof jsonStr !== 'string') continue;
+        const pdir = join(pluginsStore, dirName);
+        mkdirSync(pdir, { recursive: true });
+        writeFileSync(join(pdir, 'bundle.json'), jsonStr, 'utf8');
+      }
+    }
+    logger.info('Restored full central control backup', { exportedAt: parsed.exportedAt });
+    return { ok: true, exportedAt: parsed.exportedAt };
+  }
+
+  // M22: Periodic retention cleanup + disk stats
+  function runRetentionCleanup() {
+    const now = Date.now();
+    try {
+      db.prepare('DELETE FROM pairings WHERE expires_at < ?').run(now - 7 * 24 * 3600 * 1000);
+      db.prepare('DELETE FROM commands WHERE created_at < ?').run(now - 30 * 24 * 3600 * 1000);
+      db.prepare('DELETE FROM ai_usage_logs WHERE created_at < ?').run(now - 90 * 24 * 3600 * 1000);
+      db.prepare('DELETE FROM web_sessions WHERE expires_at < ? OR revoked = 1').run(now);
+      db.prepare('DELETE FROM admin_sessions WHERE expires_at < ?').run(now);
+      db.prepare(
+        'DELETE FROM audit_logs WHERE id NOT IN (SELECT id FROM audit_logs ORDER BY id DESC LIMIT 5000)'
+      ).run();
+    } catch (err) {
+      logger.error('Retention cleanup failed', { error: err.message });
+    }
+  }
+
+  function getDiskStats() {
+    const dbBytes = existsSync(dbPath) ? statSync(dbPath).size : 0;
+    const walPath = `${dbPath}-wal`;
+    const walBytes = existsSync(walPath) ? statSync(walPath).size : 0;
+    const updatesBytes = dirSizeBytes(join(dataDir, 'updates-cache'));
+    const pluginsBytes = dirSizeBytes(join(dataDir, 'plugins-store'));
+    const logsBytes = dirSizeBytes(logsDir);
+    return {
+      dbBytes: dbBytes + walBytes,
+      updatesBytes,
+      pluginsBytes,
+      logsBytes,
+      totalBytes: dbBytes + walBytes + updatesBytes + pluginsBytes + logsBytes,
+    };
+  }
+
   return {
     db,
+    dbPath,
     secretKey,
+    legacyAiSecretKey,
+    signing,
     dataDir,
+    logger,
     getKv,
     setKv,
+    nextPolicySeq,
     addAudit,
-    close: () => db.close(),
+    createFullBackupBuffer,
+    restoreFullBackupBuffer,
+    runRetentionCleanup,
+    getDiskStats,
+    close: () => {
+      try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {}
+      db.close();
+    },
   };
 }

@@ -9,7 +9,7 @@ const ICONS = {
   updates: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
   ai: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>',
   system: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>',
-  sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+  sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l1.41 1.41"/></svg>',
   moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
   menu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>',
   external: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>',
@@ -18,21 +18,97 @@ const ICONS = {
   logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
 };
 
+// U6: Clean 2-tier navigation — Daily Ops vs Advanced Settings
 const NAV_ITEMS = [
-  { group: '总览' },
-  { id: 'dashboard', label: '仪表盘', icon: 'dashboard' },
-  { id: 'classes', label: '班级管理', icon: 'classes' },
-  { id: 'devices', label: '设备与绑定', icon: 'devices', badgeKey: 'pendingPairings' },
-  { group: '集控下发' },
-  { id: 'policies', label: '集控策略中心', icon: 'policy' },
-  { id: 'announcements', label: '顶部滚动公告', icon: 'announce' },
-  { id: 'commands', label: '远程弹窗与指令', icon: 'popup' },
-  { id: 'plugins', label: '远程插件管理', icon: 'plugins' },
-  { group: '运维与服务' },
-  { id: 'updates', label: '强制更新与包缓存', icon: 'updates' },
+  { group: '日常运维' },
+  { id: 'dashboard', label: '总览仪表盘', icon: 'dashboard' },
+  { id: 'devices', label: '设备与接入', icon: 'devices', badgeKey: 'pendingPairings' },
+  { id: 'announcements', label: '公告与弹窗', icon: 'announce' },
+  { id: 'updates', label: '版本与更新', icon: 'updates' },
+  { group: '高级设置' },
+  { id: 'classes', label: '班级与凭证', icon: 'classes' },
+  { id: 'policies', label: '三层集控策略', icon: 'policy' },
+  { id: 'plugins', label: '远程插件仓库', icon: 'plugins' },
   { id: 'ai', label: 'AI 集中代理', icon: 'ai' },
-  { id: 'system', label: '系统与审计', icon: 'system' },
+  { id: 'system', label: '备份与系统运维', icon: 'system' },
 ];
+
+// U2: 100% Chinese display dictionaries
+const TONE_ZH = { info: '普通通知', success: '喜报/完成', warning: '重要提醒', urgent: '紧急公告' };
+const SPEED_ZH = { slow: '慢速', normal: '适中', fast: '快速' };
+const CMD_ZH = {
+  popup: '远程弹窗',
+  sync_now: '立即同步',
+  set_theme: '切换主题',
+  clear_day: '清空指定日作业',
+  reload_plugins: '重载插件',
+  check_update: '检查更新',
+  unenroll: '解除集控绑定',
+};
+const PERM_ZH = {
+  'homework:read': '只读作业',
+  'checkin:read': '只读缺交',
+  'dock:page': '底栏页面',
+  'dock:capsule': '底栏胶囊',
+  'settings:register': '扩展设置',
+  'ui:notify': '气泡通知',
+  'ui:dialog': '弹出对话框',
+  'storage:kv': '本地键值存储',
+  'scheduler:timer': '定时任务',
+  'network:fetch': '网络请求',
+};
+const ASSIGN_MODE_ZH = { required: '强制安装', optional: '可选推荐', blocked: '禁止运行' };
+const SOURCE_ZH = { default: '系统默认', global: '继承全校', class: '班级覆盖', device: '单机覆盖' };
+const AUDIT_ZH = {
+  'server.setup': '完成部署初始化',
+  'admin.login': '管理员登录',
+  'admin.password_change': '修改管理员密码（已吊销旧会话）',
+  'org.update': '更新学校/服务基础信息',
+  'class.create': '新建班级',
+  'class.update': '更新班级信息/轮换凭证',
+  'class.archive': '归档班级',
+  'class.homework.update': '后台修改班级作业',
+  'class.import_legacy': '导入旧版 homework.json',
+  'class.archive_old': '按学期归档历史作业',
+  'provisioning.create': '新增自动分班规则',
+  'provisioning.delete': '删除自动分班规则',
+  'pairing.approve': '批准 6 位配对码加入',
+  'pairing.reject': '拒绝设备配对请求',
+  'invite.create': '生成接入邀请串',
+  'invite.revoke': '吊销接入邀请串',
+  'enroll.auto': '设备零接触自动分班接入',
+  'enroll.invite': '设备凭邀请码接入',
+  'enroll.class': '设备凭班级绑定码接入',
+  'device.update': '修改设备名称/改绑班级',
+  'device.revoke': '吊销并解绑设备',
+  'device.unenroll': '设备主动退出集控',
+  'device.clone_detected': '检测到疑似克隆凭证告警',
+  'policy.update': '下发集控策略变更',
+  'policy.rollback': '回滚集控策略版本',
+  'announcement.create': '发布顶部滚动公告',
+  'announcement.update': '修改顶部滚动公告',
+  'announcement.delete': '删除顶部滚动公告',
+  'command.popup': '推送即时远程弹窗',
+  'command.sync_now': '下发立即同步指令',
+  'command.set_theme': '远程切换教室主题',
+  'command.clear_day': '下发清空指定日期作业指令',
+  'command.reload_plugins': '下发重载插件指令',
+  'command.check_update': '下发检查更新指令',
+  'plugin.upload': '上传/更新托管插件',
+  'plugin.install_official': '上架官方插件模板',
+  'plugin.assign': '配置插件分发范围',
+  'plugin.node_policy': '变更插件 Node 运行时审批',
+  'plugin.delete': '移除托管插件',
+  'updates.policy': '变更版本更新策略',
+  'updates.sync_github': '从 GitHub 同步版本列表',
+  'updates.cache': '缓存安装包至本服务器',
+  'updates.upload': '手动上传安装包',
+  'updates.delete_cache': '清理安装包缓存',
+  'ai.config.update': '更新 AI 集中代理配置',
+  'system.backup': '导出全量一致备份包',
+  'system.restore': '从备份包恢复数据库',
+  'system.cleanup': '执行日志与缓存清理',
+};
 
 const state = {
   theme: localStorage.getItem('zyt_admin_theme') || 'light',
@@ -44,9 +120,11 @@ const state = {
   devices: [],
   pairings: [],
   invites: [],
+  provRules: [],
   policyScope: 'global',
   policyTargetId: '',
   policyData: null,
+  policyDirtyKeys: new Set(),
   announcements: [],
   commands: [],
   plugins: [],
@@ -55,6 +133,7 @@ const state = {
   aiStats: null,
   orgConfig: null,
   audits: [],
+  logsData: null,
 };
 
 document.documentElement.dataset.theme = state.theme;
@@ -64,7 +143,8 @@ function esc(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function fmtTime(ts) {
@@ -80,13 +160,18 @@ function fmtBytes(n) {
   return `${(n / 1048576).toFixed(2)} MB`;
 }
 
+function todayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 function toast(msg, isError = false) {
   const root = document.getElementById('snackbar-root');
   const el = document.createElement('div');
   el.className = `snackbar ${isError ? 'error' : ''}`;
   el.textContent = msg;
   root.appendChild(el);
-  setTimeout(() => el.remove(), 3400);
+  setTimeout(() => el.remove(), 3600);
 }
 
 async function copyText(text, label = '已复制到剪贴板') {
@@ -139,56 +224,111 @@ function openModal(title, bodyHtml, { wide = false, onMount } = {}) {
   return close;
 }
 
+// U4: Standardized high-risk confirmation dialog displaying exact affected scope!
+function confirmDanger({ title, detail, impactText, confirmLabel = '确认执行' }) {
+  return new Promise((resolve) => {
+    openModal(title, `
+      <div class="danger-box">
+        <div style="font-weight:800;margin-bottom:4px">影响范围：${esc(impactText)}</div>
+        <div>${esc(detail)}</div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn outlined" id="cfm-cancel">取消</button>
+        <button type="button" class="btn danger" id="cfm-ok">${esc(confirmLabel)}</button>
+      </div>
+    `, {
+      onMount: (close) => {
+        document.getElementById('cfm-cancel').onclick = () => { close(); resolve(false); };
+        document.getElementById('cfm-ok').onclick = () => { close(); resolve(true); };
+      },
+    });
+  });
+}
+
+function formatAuditDetail(a) {
+  const d = a.detail || {};
+  if (d.diff && typeof d.diff === 'object') {
+    const entries = Object.entries(d.diff).slice(0, 4).map(([k, v]) => `${k}: ${JSON.stringify(v.before)} → ${JSON.stringify(v.after)}`);
+    return entries.length ? entries.join('；') : `策略版本 v${d.version || ''}`;
+  }
+  if (d.before && d.after) {
+    return `${JSON.stringify(d.before)} → ${JSON.stringify(d.after)}`;
+  }
+  if (d.beforeMode !== undefined && d.afterMode !== undefined) {
+    return `模式 ${d.beforeMode} → ${d.afterMode}${d.targetVersion ? ` (v${d.targetVersion})` : ''}`;
+  }
+  if (d.text) return String(d.text);
+  if (d.name) return String(d.name);
+  if (d.className) return String(d.className);
+  if (d.reportedMachineId) return `异常机器ID: ${d.reportedMachineId} (${d.ip || ''})`;
+  return a.target || '—';
+}
+
+function countDevicesForScope(scope, targetId) {
+  if (scope === 'global') return state.devices.length;
+  if (scope === 'class') return state.devices.filter((d) => d.classId === targetId).length;
+  if (scope === 'device') return 1;
+  return 0;
+}
+
 async function loadTabData(tab = state.tab) {
   try {
     if (tab === 'dashboard') {
       state.dashboard = await api('/api/v1/admin/dashboard');
     } else if (tab === 'classes') {
-      state.classes = await api('/api/v1/admin/classes');
+      const [classes, devices] = await Promise.all([api('/api/v1/admin/classes'), api('/api/v1/admin/devices')]);
+      state.classes = classes;
+      state.devices = devices;
     } else if (tab === 'devices') {
-      const [classes, devices, pairings, invites] = await Promise.all([
+      const [classes, devices, pairings, invites, provRules] = await Promise.all([
         api('/api/v1/admin/classes'),
         api('/api/v1/admin/devices'),
         api('/api/v1/admin/pairings'),
         api('/api/v1/admin/invites'),
+        api('/api/v1/admin/provisioning-rules'),
       ]);
       state.classes = classes;
       state.devices = devices;
       state.pairings = pairings;
       state.invites = invites;
+      state.provRules = provRules;
     } else if (tab === 'policies') {
-      state.classes = await api('/api/v1/admin/classes');
+      const [classes, devices] = await Promise.all([api('/api/v1/admin/classes'), api('/api/v1/admin/devices')]);
+      state.classes = classes;
+      state.devices = devices;
+      if (state.policyScope === 'class' && !state.policyTargetId && classes[0]) state.policyTargetId = classes[0].id;
+      if (state.policyScope === 'device' && !state.policyTargetId && devices[0]) state.policyTargetId = devices[0].id;
       const qs = new URLSearchParams({ scope: state.policyScope, targetId: state.policyTargetId });
       state.policyData = await api(`/api/v1/admin/policies?${qs}`);
-    } else if (tab === 'announcements') {
-      const [classes, announcements] = await Promise.all([
-        api('/api/v1/admin/classes'),
-        api('/api/v1/admin/announcements'),
-      ]);
-      state.classes = classes;
-      state.announcements = announcements;
-    } else if (tab === 'commands') {
-      const [classes, devices, commands] = await Promise.all([
+      state.policyDirtyKeys = new Set();
+    } else if (tab === 'announcements' || tab === 'commands') {
+      const [classes, devices, announcements, commands] = await Promise.all([
         api('/api/v1/admin/classes'),
         api('/api/v1/admin/devices'),
+        api('/api/v1/admin/announcements'),
         api('/api/v1/admin/commands'),
       ]);
       state.classes = classes;
       state.devices = devices;
+      state.announcements = announcements;
       state.commands = commands;
     } else if (tab === 'plugins') {
-      const [classes, plugins] = await Promise.all([
+      const [classes, devices, plugins] = await Promise.all([
         api('/api/v1/admin/classes'),
+        api('/api/v1/admin/devices'),
         api('/api/v1/admin/plugins'),
       ]);
       state.classes = classes;
+      state.devices = devices;
       state.plugins = plugins;
     } else if (tab === 'updates') {
-      const [classes, updatesData] = await Promise.all([
+      const [classes, devices, updatesData] = await Promise.all([
         api('/api/v1/admin/classes'),
+        api('/api/v1/admin/devices'),
         api('/api/v1/admin/updates/policy'),
       ]);
       state.classes = classes;
+      state.devices = devices;
       state.updatesData = updatesData;
     } else if (tab === 'ai') {
       const [aiConfig, aiStats] = await Promise.all([
@@ -198,12 +338,14 @@ async function loadTabData(tab = state.tab) {
       state.aiConfig = aiConfig;
       state.aiStats = aiStats;
     } else if (tab === 'system') {
-      const [orgConfig, audits] = await Promise.all([
+      const [orgConfig, audits, logsData] = await Promise.all([
         api('/api/v1/admin/org'),
         api('/api/v1/admin/audit?limit=80'),
+        api('/api/v1/admin/logs?limit=80'),
       ]);
       state.orgConfig = orgConfig;
       state.audits = audits;
+      state.logsData = logsData;
     }
   } catch (err) {
     toast(err.message, true);
@@ -220,15 +362,15 @@ function renderSetupWizard() {
             <svg viewBox="0 0 32 32" fill="none"><rect width="32" height="32" rx="10" fill="currentColor" opacity="0.14"/><path d="M9 10.5h14M9 16h10M9 21.5h7" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><circle cx="22.5" cy="21" r="3.5" fill="currentColor"/></svg>
           </div>
           <div>
-            <h1 style="margin:0;font-size:22px;font-weight:800">部署初始化 · 作业帖集控中心</h1>
-            <div class="muted" style="font-size:13px">配置学校或服务名称、管理员账号与首批班级，部署完成即可接入全校教室大屏</div>
+            <h1 style="margin:0;font-size:22px;font-weight:800">部署初始化 · 作业帖集控中心 v2.0</h1>
+            <div class="muted" style="font-size:13px">填写学校名称、管理员账号与首批班级；初始化完成后本向导将永久关闭</div>
           </div>
         </div>
         <form id="setup-form">
           <div class="form-row">
             <div class="field">
               <label>学校名称 / 服务名称 *</label>
-              <input type="text" name="orgName" required placeholder="例如：厦门第一中学 作业帖集控" />
+              <input type="text" name="orgName" required placeholder="例如：示例中学 作业帖集控" />
               <span class="hint">教室电脑连接集控后将自动显示此名称</span>
             </div>
             <div class="field">
@@ -242,12 +384,16 @@ function renderSetupWizard() {
               <input type="text" name="username" required value="admin" />
             </div>
             <div class="field">
-              <label>管理员密码（至少 6 位）*</label>
-              <input type="password" name="password" required minlength="6" placeholder="请设置强密码" />
+              <label>管理员密码（至少 8 位）*</label>
+              <input type="password" name="password" required minlength="8" placeholder="请设置 8 位以上强密码" />
             </div>
           </div>
           <div class="field">
-            <label>快速创建首批班级（每行一个，可稍后继续增改）</label>
+            <label>应急离线退出集控 PIN / 解除口令（建议设置）</label>
+            <input type="password" name="unenrollCode" placeholder="服务器宕机时可在教室本地凭此口令应急脱管" />
+          </div>
+          <div class="field">
+            <label>快速创建首批班级（每行一个，默认开启隐私保护）</label>
             <textarea name="classes" rows="4" placeholder="高一(1)班&#10;高一(2)班&#10;高一(3)班">高一(1)班
 高一(2)班
 高一(3)班</textarea>
@@ -255,19 +401,12 @@ function renderSetupWizard() {
           <div class="switch-row">
             <div>
               <div class="switch-title">允许教室端 6 位配对码审批加入</div>
-              <div class="switch-sub">推荐开启：教室大屏生成短配对码，管理员后台点选班级一键批准</div>
+              <div class="switch-sub">推荐开启：教室端生成 6 位配对码，管理员后台选班一键批准</div>
             </div>
             <label class="md-switch"><input type="checkbox" name="allowPairingCode" checked /><span class="md-switch-track"></span></label>
           </div>
-          <div class="switch-row">
-            <div>
-              <div class="switch-title">默认开启网页版公开只读看板</div>
-              <div class="switch-sub">家长和学生可直接打开网页查看各班今日作业</div>
-            </div>
-            <label class="md-switch"><input type="checkbox" name="publicWebBoard" checked /><span class="md-switch-track"></span></label>
-          </div>
           <div style="margin-top:20px;display:flex;justify-content:flex-end">
-            <button type="submit" class="btn filled">完成初始化并进入管理后台</button>
+            <button type="submit" class="btn filled">完成初始化并进入后台</button>
           </div>
         </form>
       </div>
@@ -284,8 +423,8 @@ function renderLogin() {
             <svg viewBox="0 0 32 32" fill="none"><rect width="32" height="32" rx="10" fill="currentColor" opacity="0.14"/><path d="M9 10.5h14M9 16h10M9 21.5h7" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><circle cx="22.5" cy="21" r="3.5" fill="currentColor"/></svg>
           </div>
           <div>
-            <h1 style="margin:0;font-size:21px;font-weight:800">${esc(state.status.orgName || '作业帖集控中心')}</h1>
-            <div class="muted" style="font-size:13px">${esc(state.status.orgSubtitle || '管理员登录')}</div>
+            <h1 style="margin:0;font-size:21px;font-weight:800">作业帖集控管理后台</h1>
+            <div class="muted" style="font-size:13px">请使用管理员账号登录</div>
           </div>
         </div>
         <form id="login-form">
@@ -311,13 +450,24 @@ function renderDashboard() {
   const d = state.dashboard;
   if (!d) return '<div class="card">加载中…</div>';
   const m = d.metrics;
-  const updModeMap = { off: '未强制', latest: '强制最新正式版', pinned: `强制指定 v${d.updatePolicy.targetVersion || '?'}` };
+  const updModeMap = {
+    off: '未强制',
+    latest: '强制最新正式版',
+    pinned: `强制指定 v${d.updatePolicy.targetVersion || '?'}`,
+    rollback: `回滚至 v${d.updatePolicy.targetVersion || '?'}`,
+  };
   return `
+    ${m.cloneAlertCount > 0 ? `
+      <div class="danger-box" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <div><strong>安全告警：检测到 ${m.cloneAlertCount} 台设备存在疑似克隆凭证！</strong> 可能是系统还原/镜像复制导致两台机器共用同一 Token。</div>
+        <button class="btn danger sm" data-nav="devices">立即前往处理</button>
+      </div>
+    ` : ''}
     ${m.pendingPairings > 0 ? `
       <div class="card hero" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
         <div>
           <div style="font-weight:800;font-size:16px">有 ${m.pendingPairings} 台教室设备正在等待配对审批</div>
-          <div class="muted" style="font-size:13px">前往「设备与绑定」核对 6 位配对码并分配班级即可秒连</div>
+          <div class="muted" style="font-size:13px">前往「设备与接入」核对 6 位配对码并分配班级即可秒连</div>
         </div>
         <button class="btn filled" data-nav="devices">立即审批设备</button>
       </div>
@@ -327,89 +477,68 @@ function renderDashboard() {
       <div class="kpi-card">
         <div class="kpi-top"><div class="kpi-icon">${ICONS.devices}</div><div class="kpi-label">在线教室设备</div></div>
         <div class="kpi-value tabular">${m.onlineDevices} <span style="font-size:16px;font-weight:600" class="muted">/ ${m.totalDevices}</span></div>
-        <div class="kpi-hint">实时 SSE 长连接在线监控</div>
+        <div class="kpi-hint">独立设备连接池 · 实时 SSE 在线监控</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-top"><div class="kpi-icon secondary">${ICONS.classes}</div><div class="kpi-label">活跃班级 / 今日作业</div></div>
         <div class="kpi-value tabular">${m.totalClasses} <span style="font-size:16px;font-weight:600" class="muted">班 · ${m.todayHomeworkTotal} 条</span></div>
-        <div class="kpi-hint">全校班级作业统一同步托管</div>
+        <div class="kpi-hint">所有班级默认隐私保护，支持三码分权</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-top"><div class="kpi-icon tertiary">${ICONS.updates}</div><div class="kpi-label">强制更新与本地镜像</div></div>
+        <div class="kpi-top"><div class="kpi-icon tertiary">${ICONS.updates}</div><div class="kpi-label">版本与更新镜像</div></div>
         <div class="kpi-value" style="font-size:20px;margin-top:4px">${esc(updModeMap[d.updatePolicy.mode] || '未强制')}</div>
-        <div class="kpi-hint">已缓存 ${m.cachedPackages} 个安装包（${fmtBytes(m.cachedPackageBytes)}）</div>
+        <div class="kpi-hint">已缓存 ${m.cachedPackages} 个包（${fmtBytes(m.cachedPackageBytes)}）</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-top"><div class="kpi-icon warning">${ICONS.plugins}</div><div class="kpi-label">托管插件 / 生效公告</div></div>
         <div class="kpi-value tabular">${m.hostedPlugins} <span style="font-size:16px;font-weight:600" class="muted">插件 · ${m.activeAnnouncements} 公告</span></div>
-        <div class="kpi-hint">策略变更毫秒级直推大屏</div>
+        <div class="kpi-hint">磁盘总占用 ${fmtBytes(d.disk?.totalBytes || 0)}</div>
       </div>
     </div>
 
     <div class="card">
       <div class="card-head">
         <div>
-          <h3 class="card-title">快捷集控操作</h3>
-          <div class="card-sub">一键管理全校班级、发送紧急广播或推送插件更新</div>
+          <h3 class="card-title">全校班级运行态势</h3>
+          <div class="card-sub">按北京时间统计当日作业数量与各班大屏在线率</div>
         </div>
+        <button class="btn tonal sm" data-nav="classes">管理班级与凭证</button>
       </div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap">
-        <button class="btn filled" data-nav="commands">${ICONS.popup} 发送全校弹窗</button>
-        <button class="btn tonal" data-nav="announcements">${ICONS.announce} 发布滚动公告</button>
-        <button class="btn tonal" data-nav="classes">${ICONS.classes} 创建新班级</button>
-        <button class="btn outlined" data-nav="updates">${ICONS.updates} 同步安装包到本机</button>
-        <button class="btn outlined" data-nav="policies">${ICONS.policy} 编辑全校集控策略</button>
-        <a class="btn outlined" href="/" target="_blank">${ICONS.external} 打开 MD3 网页版看板</a>
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-head">
-          <div><h3 class="card-title">各班级运行态势</h3><div class="card-sub">实时作业数量与在线终端统计</div></div>
-          <button class="btn text sm" data-nav="classes">管理全部 →</button>
-        </div>
-        ${d.classSummaries.length === 0
-          ? '<div class="empty-state">暂未创建班级，请先创建班级以供教室设备绑定</div>'
-          : `<div class="table-wrap"><table class="md-table">
-              <thead><tr><th>班级</th><th>今日作业</th><th>在线设备</th><th>网页看板</th></tr></thead>
-              <tbody>
-                ${d.classSummaries.map((c) => `
-                  <tr>
-                    <td><strong>${esc(c.name)}</strong> ${c.grade ? `<span class="chip">${esc(c.grade)}</span>` : ''}</td>
-                    <td class="tabular">${c.todayCount} 项</td>
-                    <td class="tabular"><span class="dot ${c.onlineDevices > 0 ? 'online' : 'offline'}"></span> ${c.onlineDevices}/${c.totalDevices}</td>
-                    <td><a class="btn text sm" href="/c/${encodeURIComponent(c.slug)}" target="_blank">查看</a></td>
-                  </tr>
-                `).join('')}
-              </tbody>
-            </table></div>`
-        }
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div><h3 class="card-title">客户端版本分布与最近审计</h3><div class="card-sub">追踪旧版本终端与管理员操作记录</div></div>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
-          ${Object.keys(d.versionDistribution).length === 0
-            ? '<span class="muted">暂无已注册设备</span>'
-            : Object.entries(d.versionDistribution).map(([v, cnt]) => `<span class="chip primary">v${esc(v)} · ${cnt} 台</span>`).join('')
-          }
-        </div>
-        <div class="table-wrap"><table class="md-table">
-          <thead><tr><th>时间</th><th>操作者</th><th>动作</th></tr></thead>
+      ${d.classSummaries.length === 0
+        ? '<div class="empty-state">尚未创建班级，前往「班级与凭证」创建第一个班级</div>'
+        : `<div class="table-wrap"><table class="md-table">
+          <thead><tr><th>班级名称</th><th>年级</th><th>在线设备</th><th>今日作业</th><th>隐私状态</th><th>快捷访问</th></tr></thead>
           <tbody>
-            ${d.recentAudits.slice(0, 8).map((a) => `
+            ${d.classSummaries.map((c) => `
               <tr>
-                <td class="muted tabular" style="font-size:12px">${fmtTime(a.createdAt)}</td>
-                <td>${esc(a.actor)}</td>
-                <td><span class="mono">${esc(a.action)}</span> <span class="muted">${esc(a.target)}</span></td>
+                <td><strong>${esc(c.name)}</strong></td>
+                <td class="muted">${esc(c.grade || '—')}</td>
+                <td class="tabular"><span class="chip ${c.onlineDevices > 0 ? 'primary' : ''}">${c.onlineDevices} / ${c.totalDevices} 台</span></td>
+                <td class="tabular">${c.todayCount} 项</td>
+                <td><span class="chip ${c.publicRead ? 'warning' : 'secondary'}">${c.publicRead ? '公开摘要（近7天）' : '私有保护'}</span></td>
+                <td><a class="btn text sm" href="/c/${encodeURIComponent(c.slug)}" target="_blank">桌面看板</a> <a class="btn text sm" href="/m/?class=${encodeURIComponent(c.slug)}" target="_blank">手机版</a></td>
               </tr>
             `).join('')}
           </tbody>
-        </table></div>
-      </div>
+        </table></div>`
+      }
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3 class="card-title">最近管理操作记录</h3><button class="btn text sm" data-nav="system">查看全部审计</button></div>
+      <div class="table-wrap"><table class="md-table">
+        <thead><tr><th>时间</th><th>操作人</th><th>操作内容</th><th>变更详情</th></tr></thead>
+        <tbody>
+          ${d.recentAudits.map((a) => `
+            <tr>
+              <td class="muted tabular" style="font-size:12px">${fmtTime(a.createdAt)}</td>
+              <td>${esc(a.actor)}</td>
+              <td><strong>${esc(AUDIT_ZH[a.action] || a.action)}</strong></td>
+              <td class="muted" style="font-size:12.5px">${esc(formatAuditDetail(a))}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table></div>
     </div>
   `;
 }
@@ -419,8 +548,8 @@ function renderClasses() {
     <div class="card">
       <div class="card-head">
         <div>
-          <h3 class="card-title">班级列表（共 ${state.classes.length} 个）</h3>
-          <div class="card-sub">教室电脑接入集控时需要选择所属班级；每个班级拥有独立作业看板与 6 位快捷加入码</div>
+          <h3 class="card-title">班级与分权凭证管理（共 ${state.classes.length} 个）</h3>
+          <div class="card-sub">默认关闭匿名公开；每个班级拆分为「只读码」「编辑码」「教室绑定码」三套独立凭证，轮换后旧网页会话立即失效</div>
         </div>
         <button class="btn filled" id="btn-new-class">${ICONS.plus} 新建班级</button>
       </div>
@@ -432,20 +561,26 @@ function renderClasses() {
               <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
                 <div>
                   <div style="font-size:16px;font-weight:800">${esc(c.name)}</div>
-                  <div class="muted" style="font-size:12px">${esc(c.grade || '未分年级')} · 路径 /c/${esc(c.slug)}</div>
+                  <div class="muted" style="font-size:12px">${esc(c.grade || '未分年级')} · /c/${esc(c.slug)} · ${fmtBytes(c.boardBytes)}</div>
                 </div>
-                <span class="chip ${c.publicRead ? 'primary' : 'warning'}">${c.publicRead ? '公开只读' : '需授权查看'}</span>
+                <span class="chip ${c.publicRead ? 'warning' : 'secondary'}">${c.publicRead ? '公开摘要' : '私有保护'}</span>
               </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <span class="chip secondary tabular">设备 ${c.deviceCount} 台</span>
-                <span class="chip tertiary tabular">今日作业 ${c.todayCount} 项</span>
-                <span class="chip mono">加入码 ${esc(c.joinCode)}</span>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <span class="chip primary tabular">设备 ${c.deviceCount} 台</span>
+                <span class="chip tertiary tabular">今日 ${c.todayCount} 项</span>
               </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:6px">
-                <a class="btn tonal sm" href="/c/${encodeURIComponent(c.slug)}" target="_blank">${ICONS.external} 网页看板</a>
+              <div class="code-pill-row">
+                <div class="code-pill-line"><span>只读码</span><code class="mono">${esc(c.readCode)}</code><button class="btn text sm" data-copy-raw="${esc(c.readCode)}">复制</button></div>
+                <div class="code-pill-line"><span>编辑码</span><code class="mono">${esc(c.editCode)}</code><button class="btn text sm" data-copy-raw="${esc(c.editCode)}">复制</button></div>
+                <div class="code-pill-line"><span>教室绑定码</span><code class="mono">${esc(c.enrollCode)}</code><button class="btn text sm" data-copy-raw="${esc(c.enrollCode)}">复制</button></div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:4px">
+                <a class="btn tonal sm" href="/c/${encodeURIComponent(c.slug)}" target="_blank">看板</a>
                 <button class="btn outlined sm" data-edit-class="${esc(c.id)}">编辑</button>
-                <button class="btn outlined sm" data-rotate-code="${esc(c.id)}">换加入码</button>
-                <button class="btn text sm" style="color:var(--md-error)" data-del-class="${esc(c.id)}">归档</button>
+                <button class="btn outlined sm" data-rotate-code="${esc(c.id)}">轮换三码</button>
+                <button class="btn outlined sm" data-import-legacy="${esc(c.id)}">导入旧数据</button>
+                <button class="btn outlined sm" data-archive-old="${esc(c.id)}">学期归档</button>
+                <button class="btn text sm" style="color:var(--md-error)" data-del-class="${esc(c.id)}">归档班级</button>
               </div>
             </div>
           `).join('')}
@@ -457,27 +592,50 @@ function renderClasses() {
 
 function renderDevices() {
   const pending = state.pairings.filter((p) => p.status === 'pending');
+  const origin = location.origin;
+  const linuxCmd = `curl -fsSL ${origin}/install.sh | bash`;
+  const winCmd = `irm ${origin}/install.ps1 | iex`;
   return `
     <div class="card hero">
       <div class="card-head">
         <div>
+          <h3 class="card-title">教室端一行命令零接触部署（用户目录安装 · 免密自动更新）</h3>
+          <div class="card-sub">安装到用户目录并自动写入集控地址、Ed25519 信任公钥、桌面图标与前台开机自启动；搭配下方 MAC/IP 自动分班规则即可全自动上线</div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div>
+          <div class="muted" style="font-size:12.5px;margin-bottom:6px">统信 UOS / Linux 教室终端（无需 sudo 即可日常更新）：</div>
+          <div class="copy-box"><code>${esc(linuxCmd)}</code><button class="btn tonal sm" data-copy-raw="${esc(linuxCmd)}">复制命令</button></div>
+        </div>
+        <div>
+          <div class="muted" style="font-size:12.5px;margin-bottom:6px">Windows 希沃一体机 PowerShell：</div>
+          <div class="copy-box"><code>${esc(winCmd)}</code><button class="btn tonal sm" data-copy-raw="${esc(winCmd)}">复制命令</button></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div>
           <h3 class="card-title">待审批的 6 位配对码请求（${pending.length}）</h3>
-          <div class="card-sub">教室电脑无需输入任何密码，打开「设置 → 集控中心 → 配对码加入」获取 6 位短码后，在此选择班级一键批准</div>
+          <div class="card-sub">教室电脑打开「设置 → 集控中心 → 配对码加入」获取 6 位短码后，在此选择班级一键批准</div>
         </div>
         <button class="btn outlined sm" id="btn-refresh-devices">${ICONS.refresh} 刷新队列</button>
       </div>
       ${pending.length === 0
-        ? '<div class="muted" style="padding:8px 0">当前没有等待审批的设备。你也可以在下方生成「一键接入邀请串」批量部署。</div>'
+        ? '<div class="muted" style="padding:6px 0">当前没有等待审批的设备。</div>'
         : `<div class="table-wrap"><table class="md-table">
-          <thead><tr><th>配对码</th><th>设备信息</th><th>来源 IP / 版本</th><th>分配班级</th><th>操作</th></tr></thead>
+          <thead><tr><th>配对码</th><th>设备信息</th><th>IP / MAC / 版本</th><th>分配班级</th><th>操作</th></tr></thead>
           <tbody>
             ${pending.map((p) => `
               <tr>
                 <td><span class="pair-code">${esc(p.displayCode)}</span></td>
-                <td><strong>${esc(p.deviceName)}</strong><div class="muted" style="font-size:12px">${esc(p.platform || 'Desktop')} ${esc(p.osVersion || '')}</div></td>
-                <td class="mono">${esc(p.ip)}<div class="muted">v${esc(p.appVersion || '?')}</div></td>
+                <td><strong>${esc(p.deviceName)}</strong><div class="muted" style="font-size:12px">${esc(p.platform || '桌面端')} ${esc(p.osVersion || '')}</div></td>
+                <td class="mono" style="font-size:12px">${esc(p.ip)}<div class="muted">${esc(p.macAddress || '未上报MAC')} · v${esc(p.appVersion || '?')}</div></td>
                 <td>
                   <select id="pair-cls-${esc(p.id)}" style="min-width:160px">
+                    <option value="">-- 请选择班级 --</option>
                     ${state.classes.map((c) => `<option value="${esc(c.id)}" ${p.preferredClassId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
                   </select>
                 </td>
@@ -492,59 +650,92 @@ function renderDevices() {
       }
     </div>
 
-    <div class="card">
-      <div class="card-head">
-        <div>
-          <h3 class="card-title">一键接入邀请串 & 批量预置配置（Zero-Touch）</h3>
-          <div class="card-sub">生成 ZYT1 接入串复制到教室端一键直连，或导出 enrollment.json 随安装包批量部署</div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title">MAC / IP 自动分班规则（${state.provRules.length}）</h3>
+            <div class="card-sub">按网卡 MAC、固定 IP、CIDR 网段或主机名自动识别教室并绑定对应班级</div>
+          </div>
+          <button class="btn tonal sm" id="btn-new-prov">${ICONS.plus} 新增规则</button>
         </div>
-        <button class="btn tonal" id="btn-new-invite">${ICONS.plus} 生成接入邀请</button>
+        ${state.provRules.length === 0
+          ? '<div class="muted">暂未配置自动分班规则</div>'
+          : `<div class="table-wrap"><table class="md-table">
+            <thead><tr><th>类型</th><th>匹配值</th><th>目标班级</th><th>操作</th></tr></thead>
+            <tbody>
+              ${state.provRules.map((r) => `
+                <tr>
+                  <td><span class="chip">${esc(r.matchType.toUpperCase())}</span></td>
+                  <td class="mono">${esc(r.pattern)}</td>
+                  <td><strong>${esc(r.className)}</strong></td>
+                  <td><button class="btn text sm" style="color:var(--md-error)" data-del-prov="${esc(r.id)}">删除</button></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table></div>`
+        }
       </div>
-      ${state.invites.length === 0
-        ? '<div class="muted">暂无活跃邀请码</div>'
-        : `<div class="table-wrap"><table class="md-table">
-          <thead><tr><th>备注 / 范围</th><th>邀请码</th><th>使用情况</th><th>一键接入串</th><th>操作</th></tr></thead>
-          <tbody>
-            ${state.invites.map((i) => `
-              <tr>
-                <td><strong>${esc(i.label || '接入邀请')}</strong><div class="muted" style="font-size:12px">${esc(i.className)}</div></td>
-                <td class="mono">${esc(i.code)}</td>
-                <td class="tabular">${i.usedCount} / ${i.maxUses || '不限'}${i.expiresAt ? `<div class="muted" style="font-size:11px">至 ${fmtTime(i.expiresAt)}</div>` : ''}</td>
-                <td><button class="btn outlined sm" data-copy-bundle="${esc(i.joinBundle)}">复制 ZYT1 接入串</button></td>
-                <td>
-                  <button class="btn tonal sm" data-dl-prov="${esc(i.id)}">导出预置 JSON</button>
-                  <button class="btn text sm" style="color:var(--md-error)" data-del-invite="${esc(i.id)}">吊销</button>
-                </td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table></div>`
-      }
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title">一键接入邀请串（ZYT1）</h3>
+            <div class="card-sub">内置服务器 Ed25519 公钥指纹，教室端粘贴即可安全直连</div>
+          </div>
+          <button class="btn tonal sm" id="btn-new-invite">${ICONS.plus} 生成邀请</button>
+        </div>
+        ${state.invites.length === 0
+          ? '<div class="muted">暂无活跃邀请串</div>'
+          : `<div class="table-wrap"><table class="md-table">
+            <thead><tr><th>范围</th><th>用量</th><th>操作</th></tr></thead>
+            <tbody>
+              ${state.invites.map((i) => `
+                <tr>
+                  <td><strong>${esc(i.label || '接入邀请')}</strong><div class="muted" style="font-size:12px">${esc(i.className)} · ${esc(i.code)}</div></td>
+                  <td class="tabular">${i.usedCount} / ${i.maxUses || '不限'}</td>
+                  <td style="white-space:nowrap">
+                    <button class="btn outlined sm" data-copy-bundle="${esc(i.joinBundle)}">复制串</button>
+                    <button class="btn text sm" style="color:var(--md-error)" data-del-invite="${esc(i.id)}">吊销</button>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table></div>`
+        }
+      </div>
     </div>
 
     <div class="card">
       <div class="card-head">
         <div>
           <h3 class="card-title">已注册教室终端（${state.devices.length} 台）</h3>
-          <div class="card-sub">每台终端拥有独立可吊销凭证，实时上报心跳、版本与在线状态</div>
+          <div class="card-sub">硬件指纹锚定，同机重装自动去重；若发现多机克隆共用同一凭证将自动标红告警</div>
         </div>
       </div>
       ${state.devices.length === 0
         ? '<div class="empty-state">暂无已绑定设备</div>'
         : `<div class="table-wrap"><table class="md-table">
-          <thead><tr><th>状态</th><th>设备名称</th><th>所属班级</th><th>版本 / 系统</th><th>最近心跳</th><th>操作</th></tr></thead>
+          <thead><tr><th>状态</th><th>设备名称 / 硬件标识</th><th>所属班级</th><th>版本 / 系统</th><th>最近心跳</th><th>操作</th></tr></thead>
           <tbody>
             ${state.devices.map((d) => `
               <tr>
-                <td><span class="chip ${d.online ? 'primary' : ''}"><span class="dot ${d.online ? 'online' : 'offline'}"></span> ${d.online ? '在线' : '离线'}</span></td>
-                <td><strong>${esc(d.name)}</strong><div class="mono muted">${esc(d.ip)}</div></td>
+                <td>
+                  <span class="chip ${d.online ? 'primary' : ''}"><span class="dot ${d.online ? 'online' : 'offline'}"></span> ${d.online ? '在线' : '离线'}</span>
+                  ${d.cloneAlert ? '<div style="margin-top:4px"><span class="chip error">疑似克隆告警</span></div>' : ''}
+                </td>
+                <td>
+                  <strong>${esc(d.name)}</strong>
+                  <div class="mono muted" style="font-size:11.5px">${esc(d.ip)}${d.macAddress ? ` · ${esc(d.macAddress)}` : ''}</div>
+                </td>
                 <td>${esc(d.className || '未分配')}</td>
                 <td><span class="chip">v${esc(d.appVersion || '?')}</span> <span class="muted">${esc(d.platform || '')}</span></td>
                 <td class="muted tabular" style="font-size:12px">${fmtTime(d.lastSeenAt)}</td>
                 <td style="white-space:nowrap">
-                  <button class="btn tonal sm" data-edit-dev="${esc(d.id)}">改绑班级</button>
-                  <button class="btn outlined sm" data-sync-dev="${esc(d.id)}">推送同步</button>
-                  <button class="btn danger sm" data-revoke-dev="${esc(d.id)}">吊销解绑</button>
+                  <button class="btn tonal sm" data-edit-dev="${esc(d.id)}">改绑</button>
+                  <button class="btn outlined sm" data-sync-dev="${esc(d.id)}">同步</button>
+                  ${d.cloneAlert ? `<button class="btn outlined sm" data-clear-clone="${esc(d.id)}">忽略告警</button>` : ''}
+                  <button class="btn danger sm" data-revoke-dev="${esc(d.id)}">解绑</button>
                 </td>
               </tr>
             `).join('')}
@@ -559,50 +750,75 @@ function renderPolicies() {
   const pd = state.policyData;
   if (!pd) return '<div class="card">加载策略中…</div>';
   const eff = pd.effective || {};
-  const isGlobal = state.policyScope === 'global';
+  const patch = pd.patch || {};
+  const sources = pd.layerSources || {};
+  const scope = state.policyScope;
+  const isGlobal = scope === 'global';
+
+  const badgeOf = (key) => {
+    const src = sources[key] || 'default';
+    const isOverriddenHere = !isGlobal && Object.prototype.hasOwnProperty.call(patch, key);
+    const label = isOverriddenHere ? (scope === 'class' ? '本班覆盖' : '本机覆盖') : (SOURCE_ZH[src] || src);
+    const resetBtn = isOverriddenHere
+      ? ` <button type="button" class="btn text sm" style="padding:1px 6px;font-size:11px" data-clear-pol-key="${esc(key)}">恢复继承</button>`
+      : '';
+    return `<span class="source-tag ${isOverriddenHere ? 'override' : ''}">${esc(label)}</span>${resetBtn}`;
+  };
+
   const sw = (name, title, sub, val) => `
     <div class="switch-row">
-      <div><div class="switch-title">${title}</div><div class="switch-sub">${sub}</div></div>
-      <label class="md-switch"><input type="checkbox" name="${name}" ${val ? 'checked' : ''} /><span class="md-switch-track"></span></label>
+      <div>
+        <div class="switch-title">${title}${badgeOf(name)}</div>
+        <div class="switch-sub">${sub}</div>
+      </div>
+      <label class="md-switch"><input type="checkbox" name="${name}" data-pol-key="${name}" ${val ? 'checked' : ''} /><span class="md-switch-track"></span></label>
     </div>`;
+
+  const affectedCount = countDevicesForScope(scope, state.policyTargetId);
 
   return `
     <div class="card">
       <div class="card-head">
         <div>
-          <h3 class="card-title">三层集控策略下发（全局 → 班级覆盖 → 单机）</h3>
-          <div class="card-sub">策略保存后通过 SSE 毫秒级推送至所有在线教室端，自动接管外观、权限、座位与安全锁</div>
+          <h3 class="card-title">三层集控策略中心（全局 → 班级覆盖 → 单台设备）</h3>
+          <div class="card-sub">非全局层仅提交你改动过的项，未改动的配置自动继承上层；支持查看历史版本并一键回滚</div>
         </div>
-        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <div class="segmented">
-            <button type="button" class="${isGlobal ? 'active' : ''}" data-pol-scope="global">全校全局策略</button>
-            <button type="button" class="${!isGlobal ? 'active' : ''}" data-pol-scope="class">按班级覆盖</button>
+            <button type="button" class="${scope === 'global' ? 'active' : ''}" data-pol-scope="global">全校全局</button>
+            <button type="button" class="${scope === 'class' ? 'active' : ''}" data-pol-scope="class">按班级</button>
+            <button type="button" class="${scope === 'device' ? 'active' : ''}" data-pol-scope="device">按单机</button>
           </div>
-          ${!isGlobal ? `
-            <select id="policy-class-select" style="width:auto;min-width:170px">
+          ${scope === 'class' ? `
+            <select id="policy-target-select" style="width:auto;min-width:170px">
               ${state.classes.map((c) => `<option value="${esc(c.id)}" ${state.policyTargetId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
             </select>
+          ` : scope === 'device' ? `
+            <select id="policy-target-select" style="width:auto;min-width:200px">
+              ${state.devices.map((d) => `<option value="${esc(d.id)}" ${state.policyTargetId === d.id ? 'selected' : ''}>${esc(d.name)} (${esc(d.className || '未分班')})</option>`).join('')}
+            </select>
           ` : ''}
+          <button type="button" class="btn outlined sm" id="btn-pol-history">历史与一键回滚</button>
         </div>
       </div>
 
       <form id="policy-form">
         <div class="grid-2">
           <div class="card tonal">
-            <h4 style="margin:0 0 12px">外观与展示管控</h4>
+            <h4 style="margin:0 0 12px">外观、卡片节日风格与开机自启动</h4>
             <div class="form-row">
               <div class="field">
-                <label>统一界面主题</label>
-                <select name="theme">
-                  <option value="" ${!eff.theme ? 'selected' : ''}>不强制（保持本机选择）</option>
+                <label>统一界面主题${badgeOf('theme')}</label>
+                <select name="theme" data-pol-key="theme">
+                  <option value="" ${!eff.theme ? 'selected' : ''}>不强制（保持本机）</option>
                   <option value="light" ${eff.theme === 'light' ? 'selected' : ''}>白板（浅色 MD3）</option>
                   <option value="dark" ${eff.theme === 'dark' ? 'selected' : ''}>黑板（深色护眼）</option>
-                  <option value="christmas" ${eff.theme === 'christmas' ? 'selected' : ''}>暖冬圣诞（节日主题）</option>
+                  <option value="christmas" ${eff.theme === 'christmas' ? 'selected' : ''}>暖冬圣诞</option>
                 </select>
               </div>
               <div class="field">
-                <label>启动时窗口状态</label>
-                <select name="startupWindow">
+                <label>启动时窗口状态${badgeOf('startupWindow')}</label>
+                <select name="startupWindow" data-pol-key="startupWindow">
                   <option value="" ${!eff.startupWindow ? 'selected' : ''}>不强制</option>
                   <option value="normal" ${eff.startupWindow === 'normal' ? 'selected' : ''}>普通窗口</option>
                   <option value="maximized" ${eff.startupWindow === 'maximized' ? 'selected' : ''}>最大化</option>
@@ -612,61 +828,113 @@ function renderPolicies() {
             </div>
             <div class="form-row">
               <div class="field">
-                <label>强制字号缩放（0.80 – 1.80，留空不覆盖）</label>
-                <input type="number" step="0.05" min="0.8" max="1.8" name="scale" value="${eff.scale ?? ''}" placeholder="例如 1.10" />
+                <label>字号缩放 (0.80–1.80)${badgeOf('scale')}</label>
+                <input type="number" step="0.05" min="0.8" max="1.8" name="scale" data-pol-key="scale" value="${eff.scale ?? ''}" placeholder="留空不覆盖" />
               </div>
               <div class="field">
-                <label>顶栏自定义标语徽章</label>
-                <input type="text" name="customTitleBadge" value="${esc(eff.customTitleBadge || '')}" placeholder="例如：高三冲刺 · 纪律严明" />
+                <label>顶栏标语徽章${badgeOf('customTitleBadge')}</label>
+                <input type="text" name="customTitleBadge" data-pol-key="customTitleBadge" value="${esc(eff.customTitleBadge || '')}" placeholder="例如：距离高考 100 天" />
               </div>
             </div>
-            ${sw('lockTheme', '锁定界面主题', '禁止教室端手动切换白板/黑板/节日主题', eff.lockTheme)}
+            <div class="form-row">
+              <div class="field">
+                <label>统一卡片风格（节日/活动）${badgeOf('cardStylePreset')}</label>
+                <select name="cardStylePreset" data-pol-key="cardStylePreset">
+                  <option value="" ${!eff.cardStylePreset ? 'selected' : ''}>不统一（各班自主设计，清除时自动恢复原样式）</option>
+                  <option value="holiday_christmas" ${eff.cardStylePreset === 'holiday_christmas' ? 'selected' : ''}>节日暖冬统一风格</option>
+                  <option value="classic_green" ${eff.cardStylePreset === 'classic_green' ? 'selected' : ''}>经典墨绿校园风格</option>
+                  <option value="warm_paper" ${eff.cardStylePreset === 'warm_paper' ? 'selected' : ''}>护眼暖纸风格</option>
+                  <option value="ocean_blue" ${eff.cardStylePreset === 'ocean_blue' ? 'selected' : ''}>清朗蔚蓝风格</option>
+                </select>
+                <span class="hint">下发统一风格时教室端自动备份原有样式，取消统一后无损还原</span>
+              </div>
+              <div class="field">
+                <label>开机前台启动窗口${badgeOf('autoStartWindow')}</label>
+                <select name="autoStartWindow" data-pol-key="autoStartWindow">
+                  <option value="fullscreen" ${eff.autoStartWindow === 'fullscreen' ? 'selected' : ''}>开机全屏展示</option>
+                  <option value="maximized" ${eff.autoStartWindow === 'maximized' ? 'selected' : ''}>开机最大化</option>
+                  <option value="normal" ${eff.autoStartWindow === 'normal' ? 'selected' : ''}>开机普通窗口</option>
+                </select>
+              </div>
+            </div>
+            ${sw('autoStart', '启用系统开机前台自启动', '登录系统直接前台拉起作业帖，不隐藏到后台托盘', eff.autoStart)}
+            ${sw('lockTheme', '锁定界面主题', '禁止教室端手动切换主题', eff.lockTheme)}
             ${sw('lockScale', '锁定整屏字号缩放', '防止学生误触放大或缩小看板字号', eff.lockScale)}
-            ${sw('lockStartupWindow', '锁定启动窗口状态', '统一强制保持全屏或最大化配置', eff.lockStartupWindow)}
-            ${sw('allowCardStudio', '允许使用卡片工坊与贴纸', '关闭后禁止自定义卡片背景和贴纸', eff.allowCardStudio !== false)}
+            ${sw('lockStartupWindow', '锁定启动窗口状态', '统一保持全屏或最大化', eff.lockStartupWindow)}
+            ${sw('allowCardStudio', '允许使用卡片工坊', '关闭后禁止自定义卡片背景和贴纸', eff.allowCardStudio !== false)}
+            ${sw('lockCardStyles', '锁定卡片样式（配合节日/校园统一风格）', '阻止手动覆盖当前统一下发的卡片风格', eff.lockCardStyles)}
           </div>
 
           <div class="card tonal">
-            <h4 style="margin:0 0 12px">功能权限与教室安全锁</h4>
-            ${sw('allowAiLab', '允许开启「全天课堂 AI 识别」', '由集控 AI 代理统一提供识别能力', eff.allowAiLab !== false)}
+            <h4 style="margin:0 0 12px">功能权限、设置锁与安全边界</h4>
+            ${sw('allowAiLab', '允许「全天课堂 AI 识别」', '由集控 AI 代理统一提供识别能力', eff.allowAiLab !== false)}
             ${sw('allowVoiceAi', '允许长按「口述添加作业」', '控制语音转文字与 AI 拆解作业开关', eff.allowVoiceAi !== false)}
-            ${sw('lockSubjects', '锁定科目与作业本设置', '禁止修改、删除或新增自定义科目', eff.lockSubjects)}
+            ${sw('lockSubjects', '锁定科目与常用词设置', '禁止修改、删除或新增自定义科目', eff.lockSubjects)}
             ${sw('allowClearDay', '允许一键清空当日作业', '关闭可防学生恶作剧误清空作业墙', eff.allowClearDay !== false)}
-            ${sw('allowWipeData', '允许「抹掉全部本地数据」', '强烈建议关闭以防数据丢失', eff.allowWipeData)}
+            ${sw('allowWipeData', '允许「抹掉全部本地数据」', '强烈建议保持关闭', eff.allowWipeData)}
             ${sw('allowMiniMode', '允许切换置顶紧凑小窗', '允许讲课期间收起到课件角落', eff.allowMiniMode !== false)}
-            ${sw('allowLocalPlugins', '允许本地手动导入/卸载插件', '关闭后仅运行集控托管插件', eff.allowLocalPlugins !== false)}
-            ${sw('lockUnenroll', '锁定退出集控权限', '教室端退出集控时须输入管理员密码或解除口令', eff.lockUnenroll)}
+            ${sw('allowLocalPlugins', '允许本地自装插件', '关闭后立即停用并隐藏一切非集控本地插件', eff.allowLocalPlugins !== false)}
+            ${sw('allowNodePlugins', '允许运行含 Node 脚本的高权限插件', '默认关闭（集控插件默认仅允许纯声明式组件）', eff.allowNodePlugins)}
+            ${sw('lockSettings', '开启设置页 PIN 锁', '进入桌面端设置页前需输入下方设置锁 PIN', eff.lockSettings)}
+            ${sw('lockUnenroll', '锁定退出集控权限', '退出集控需校验管理员口令或离线应急 PIN', eff.lockUnenroll)}
             ${sw('readOnlyMode', '只读展示模式（考试/公示期）', '仅从服务端拉取展示，禁止本机修改上传', eff.readOnlyMode)}
+            <div class="form-row" style="margin-top:10px">
+              <div class="field">
+                <label>设置页解锁 PIN（留空不变）${badgeOf('settingsPinHash')}</label>
+                <input type="password" name="settingsPin" data-pol-key="settingsPin" placeholder="${eff.hasSettingsPin ? '已配置 PIN（输入新值覆盖）' : '4-16 位数字或字母'}" />
+              </div>
+              <div class="field">
+                <label>离线应急退出 PIN（留空继承全局）${badgeOf('localExitPinHash')}</label>
+                <input type="password" name="localExitPin" data-pol-key="localExitPin" placeholder="${eff.hasLocalExitPin ? '已配置离线应急 PIN' : '服务器宕机时离线脱管用'}" />
+              </div>
+            </div>
           </div>
         </div>
 
         <div class="card tonal" style="margin-top:16px">
-          <h4 style="margin:0 0 12px">同步频率与班级座号统一下发</h4>
+          <h4 style="margin:0 0 12px">同步频率、统一座号与统一科目/常用词下发</h4>
           <div class="form-row">
             <div class="field">
-              <label>自动同步周期（秒，5–300）</label>
-              <input type="number" min="5" max="300" name="syncIntervalSec" value="${eff.syncIntervalSec ?? 30}" />
+              <label>自动同步周期（秒，5–300）${badgeOf('syncIntervalSec')}</label>
+              <input type="number" min="5" max="300" name="syncIntervalSec" data-pol-key="syncIntervalSec" value="${eff.syncIntervalSec ?? 30}" />
             </div>
             <div class="field">
-              <label>统一班级座位数（留空不覆盖）</label>
-              <input type="number" min="1" max="120" name="seatCount" value="${eff.seatCount ?? ''}" placeholder="例如 48" />
+              <label>统一班级座位数${badgeOf('seatCount')}</label>
+              <input type="number" min="1" max="200" name="seatCount" data-pol-key="seatCount" value="${eff.seatCount ?? ''}" placeholder="留空不覆盖" />
             </div>
             <div class="field">
-              <label>统一排除座号（逗号分隔）</label>
-              <input type="text" name="excludedSeats" value="${Array.isArray(eff.excludedSeats) ? eff.excludedSeats.join(',') : ''}" placeholder="例如 12, 30" />
+              <label>统一排除座号（逗号分隔）${badgeOf('excludedSeats')}</label>
+              <input type="text" name="excludedSeats" data-pol-key="excludedSeats" value="${Array.isArray(eff.excludedSeats) ? eff.excludedSeats.join(',') : ''}" placeholder="例如 12, 30" />
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="field">
+              <label>统一自定义科目 JSON（可选）${badgeOf('managedSubjects')}</label>
+              <textarea name="managedSubjects" data-pol-key="managedSubjects" rows="2" placeholder='例如 [{"id":"custom-tech","name":"信息","short":"信","icon":0,"color":2}]'>${eff.managedSubjects ? esc(JSON.stringify(eff.managedSubjects)) : ''}</textarea>
+            </div>
+            <div class="field">
+              <label>统一常用词库 JSON（可选）${badgeOf('managedWords')}</label>
+              <textarea name="managedWords" data-pol-key="managedWords" rows="2" placeholder='例如 {"math":["导学案","错题本"],"english":["听力","默写"]}'>${eff.managedWords ? esc(JSON.stringify(eff.managedWords)) : ''}</textarea>
             </div>
           </div>
         </div>
 
-        <div style="margin-top:16px;display:flex;justify-content:flex-end;gap:10px">
-          <button type="submit" class="btn filled">保存并实时推送策略</button>
+        <div class="sticky-save-bar">
+          <div>
+            <strong>当前作用范围：${scope === 'global' ? '全校全局' : scope === 'class' ? '班级覆盖' : '单机覆盖'}</strong>
+            <span class="muted" style="margin-left:8px;font-size:13px">预计影响 ${affectedCount} 台终端 · 当前版本 v${pd.version || 0}</span>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input type="text" name="_note" placeholder="变更备注（可选）" style="width:200px;padding:7px 12px" />
+            <button type="submit" class="btn filled">保存并实时推送</button>
+          </div>
         </div>
       </form>
     </div>
   `;
 }
 
-function renderAnnouncements() {
+function renderAnnouncementsAndCommands() {
   const active = state.announcements.filter((a) => a.enabled);
   const preview = active[0];
   const classNameOf = (id) => state.classes.find((c) => c.id === id)?.name || id;
@@ -685,43 +953,36 @@ function renderAnnouncements() {
       <div class="card-head">
         <div>
           <h3 class="card-title">顶部滚动公告列表（${state.announcements.length}）</h3>
-          <div class="card-sub">支持向全校或指定班级投放顶部跑马灯公告条，客户端与网页版同步实时展示</div>
+          <div class="card-sub">支持向全校或指定班级投放顶部跑马灯公告条，客户端与双端网页版同步展示</div>
         </div>
         <button class="btn filled" id="btn-new-ann">${ICONS.plus} 发布新公告</button>
       </div>
       ${state.announcements.length === 0
         ? '<div class="empty-state">暂无公告，点击右上角发布顶部滚动信息条</div>'
         : `<div class="table-wrap"><table class="md-table">
-          <thead><tr><th>状态</th><th>范围</th><th>级别</th><th>滚动内容</th><th>速度</th><th>操作</th></tr></thead>
+          <thead><tr><th>状态</th><th>范围</th><th>级别</th><th>滚动内容</th><th>滚动速度</th><th>操作</th></tr></thead>
           <tbody>
             ${state.announcements.map((a) => `
               <tr>
                 <td><label class="md-switch"><input type="checkbox" data-toggle-ann="${esc(a.id)}" ${a.enabled ? 'checked' : ''} /><span class="md-switch-track"></span></label></td>
                 <td>${a.scope === 'global' ? '<span class="chip primary">全校</span>' : `<span class="chip secondary">${esc(classNameOf(a.targetId))}</span>`}</td>
-                <td><span class="chip ${a.tone === 'urgent' ? 'error' : a.tone === 'warning' ? 'warning' : a.tone === 'success' ? 'secondary' : 'tertiary'}">${esc(a.tone)}</span></td>
+                <td><span class="chip ${a.tone === 'urgent' ? 'error' : a.tone === 'warning' ? 'warning' : a.tone === 'success' ? 'secondary' : 'tertiary'}">${esc(TONE_ZH[a.tone] || a.tone)}</span></td>
                 <td><strong>${esc(a.text)}</strong>${a.detail ? `<div class="muted" style="font-size:12px">${esc(a.detail.slice(0, 80))}</div>` : ''}</td>
-                <td>${esc(a.speed)}</td>
-                <td style="white-space:nowrap">
-                  <button class="btn danger sm" data-del-ann="${esc(a.id)}">删除</button>
-                </td>
+                <td>${esc(SPEED_ZH[a.speed] || a.speed)}</td>
+                <td><button class="btn danger sm" data-del-ann="${esc(a.id)}">删除</button></td>
               </tr>
             `).join('')}
           </tbody>
         </table></div>`
       }
     </div>
-  `;
-}
 
-function renderCommands() {
-  const classNameOf = (id) => state.classes.find((c) => c.id === id)?.name || id;
-  return `
     <div class="grid-2">
       <div class="card">
         <div class="card-head">
           <div>
             <h3 class="card-title">发送即时远程弹窗</h3>
-            <div class="card-sub">通过 SSE 通道 1 秒内直达教室大屏弹出 MD3 对话框，并回收各机已读回执</div>
+            <div class="card-sub">带 Ed25519 数字签名，1 秒内直达教室大屏并回收已读回执</div>
           </div>
         </div>
         <form id="popup-form">
@@ -729,7 +990,7 @@ function renderCommands() {
             <div class="field">
               <label>投放范围</label>
               <select name="scope" id="popup-scope">
-                <option value="global">全校所有设备</option>
+                <option value="global">全校所有设备（${state.devices.length} 台）</option>
                 <option value="class">指定班级</option>
                 <option value="device">指定单台设备</option>
               </select>
@@ -740,33 +1001,21 @@ function renderCommands() {
             </div>
           </div>
           <div class="form-row">
+            <div class="field"><label>弹窗标题 *</label><input type="text" name="title" required placeholder="例如：紧急通知 · 下午大课间调整" /></div>
             <div class="field">
-              <label>弹窗标题 *</label>
-              <input type="text" name="title" required placeholder="例如：紧急通知 · 下午大课间调休" />
-            </div>
-            <div class="field">
-              <label>紧急程度</label>
+              <label>提醒级别</label>
               <select name="severity">
-                <option value="info">普通通知 (Primary)</option>
-                <option value="warning">重要提醒 (Warning)</option>
-                <option value="urgent">紧急强提醒 (Error)</option>
+                <option value="info">普通通知</option>
+                <option value="warning">重要提醒</option>
+                <option value="urgent">紧急强提醒</option>
                 <option value="celebration">喜报/祝贺</option>
               </select>
             </div>
           </div>
-          <div class="field">
-            <label>弹窗正文内容 *</label>
-            <textarea name="message" required placeholder="填写要展示在教室大屏的详细通知内容…"></textarea>
-          </div>
+          <div class="field"><label>弹窗正文内容 *</label><textarea name="message" required placeholder="填写要展示在教室大屏的通知内容…"></textarea></div>
           <div class="form-row">
-            <div class="field">
-              <label>阅读倒计时（秒，0 为可立即关闭）</label>
-              <input type="number" name="countdownSec" min="0" max="60" value="0" />
-            </div>
-            <div class="field">
-              <label>确认按钮文案</label>
-              <input type="text" name="confirmLabel" value="我知道了" />
-            </div>
+            <div class="field"><label>阅读倒计时（秒，0 为可立即关闭）</label><input type="number" name="countdownSec" min="0" max="60" value="0" /></div>
+            <div class="field"><label>确认按钮文案</label><input type="text" name="confirmLabel" value="我知道了" /></div>
           </div>
           <button type="submit" class="btn filled">${ICONS.popup} 立即推送弹窗</button>
         </form>
@@ -776,7 +1025,7 @@ function renderCommands() {
         <div class="card-head">
           <div>
             <h3 class="card-title">快捷运维指令下发</h3>
-            <div class="card-sub">批量控制教室大屏同步、切换节日主题、重载插件或触发更新检查</div>
+            <div class="card-sub">仅支持安全业务指令；清空作业必须指定具体日期且二次确认</div>
           </div>
         </div>
         <form id="quick-cmd-form">
@@ -784,16 +1033,17 @@ function renderCommands() {
             <div class="field">
               <label>指令动作</label>
               <select name="type" id="qcmd-type">
-                <option value="sync_now">立即同步作业与集控策略</option>
-                <option value="check_update">立即检查并拉取应用更新</option>
-                <option value="reload_plugins">重新拉取并加载集控插件</option>
-                <option value="set_theme">远程切换全校/班级主题</option>
+                <option value="sync_now">立即同步作业与策略</option>
+                <option value="check_update">立即检查应用更新</option>
+                <option value="reload_plugins">重载集控插件</option>
+                <option value="set_theme">远程切换主题</option>
+                <option value="clear_day">清空指定日期作业（高危）</option>
               </select>
             </div>
             <div class="field">
-              <label>目标班级（留空则全校）</label>
+              <label>目标班级</label>
               <select name="classId">
-                <option value="">全校所有设备</option>
+                <option value="">全校所有设备（${state.devices.length} 台）</option>
                 ${state.classes.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
               </select>
             </div>
@@ -806,6 +1056,10 @@ function renderCommands() {
               <option value="christmas">暖冬圣诞</option>
             </select>
           </div>
+          <div class="field" id="qcmd-date-wrap" style="display:none">
+            <label>指定要清空的日期（必填，防止次日误清空）*</label>
+            <input type="date" name="date" value="${todayIso()}" />
+          </div>
           <button type="submit" class="btn tonal">立即下发运维指令</button>
         </form>
       </div>
@@ -816,16 +1070,16 @@ function renderCommands() {
       ${state.commands.length === 0
         ? '<div class="empty-state">暂未下发过远程指令</div>'
         : `<div class="table-wrap"><table class="md-table">
-          <thead><tr><th>时间</th><th>类型</th><th>范围</th><th>内容摘要</th><th>已读回执</th></tr></thead>
+          <thead><tr><th>时间</th><th>指令类型</th><th>范围</th><th>内容摘要</th><th>已读回执</th></tr></thead>
           <tbody>
             ${state.commands.map((c) => {
               const pct = c.targetTotal > 0 ? Math.min(100, Math.round((c.ackCount / c.targetTotal) * 100)) : 0;
               return `
                 <tr>
                   <td class="muted tabular" style="font-size:12px">${fmtTime(c.createdAt)}</td>
-                  <td><span class="chip tertiary">${esc(c.type)}</span></td>
+                  <td><span class="chip tertiary">${esc(CMD_ZH[c.type] || c.type)}</span></td>
                   <td>${c.scope === 'global' ? '全校' : c.scope === 'class' ? esc(classNameOf(c.targetId)) : esc(c.targetId)}</td>
-                  <td><strong>${esc(c.payload?.title || c.type)}</strong> <span class="muted">${esc(String(c.payload?.message || c.payload?.theme || '').slice(0, 60))}</span></td>
+                  <td><strong>${esc(c.payload?.title || CMD_ZH[c.type] || c.type)}</strong> <span class="muted">${esc(String(c.payload?.message || c.payload?.date || c.payload?.theme || '').slice(0, 60))}</span></td>
                   <td style="min-width:150px">
                     <div class="tabular" style="font-size:12px;margin-bottom:4px">已确认 ${c.ackCount} / ${c.targetTotal} 台 (${pct}%)</div>
                     <div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>
@@ -841,12 +1095,13 @@ function renderCommands() {
 }
 
 function renderPlugins() {
+  const classNameOf = (id) => state.classes.find((c) => c.id === id)?.name || id;
   return `
     <div class="card">
       <div class="card-head">
         <div>
           <h3 class="card-title">远程插件托管仓库（${state.plugins.length} 个插件）</h3>
-          <div class="card-sub">上传 .ztplugin.json 或 manifest.json 插件包，向全校或指定班级强制静默安装并统一下发设置项</div>
+          <div class="card-sub">所有下发包均附带 Ed25519 签名与 SHA-256 校验；默认仅允许纯声明式插件，含 Node 脚本需管理员单独审批</div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn tonal" id="btn-install-starters">上架官方集控插件模板</button>
@@ -863,21 +1118,24 @@ function renderPlugins() {
                   <div style="font-size:16px;font-weight:800">${esc(p.name)} <span class="chip">v${esc(p.version)}</span></div>
                   <div class="mono muted">${esc(p.id)} · ${esc(p.author)}</div>
                 </div>
-                <span class="chip secondary">${fmtBytes(p.bundleSize)}</span>
+                <span class="chip ${p.hasNodeRuntime ? (p.allowNode ? 'warning' : 'error') : 'primary'}">
+                  ${p.hasNodeRuntime ? (p.allowNode ? 'Node 已审批' : '含 Node（未审批）') : '纯声明式安全'}
+                </span>
               </div>
               <div class="muted" style="font-size:13px">${esc(p.description)}</div>
               <div style="display:flex;gap:6px;flex-wrap:wrap">
-                ${(p.permissions || []).map((perm) => `<span class="chip">${esc(perm)}</span>`).join('')}
+                ${(p.permissions || []).map((perm) => `<span class="chip">${esc(PERM_ZH[perm] || perm)}</span>`).join('') || '<span class="muted" style="font-size:12px">无特殊权限</span>'}
               </div>
               <div style="font-size:12.5px">
                 <strong>分发策略：</strong>
                 ${p.assignments.length === 0
-                  ? '<span class="muted">未分配（仅仓库存档）</span>'
-                  : p.assignments.map((a) => `<span class="chip primary">${a.scope === 'global' ? '全校' : esc(a.targetId)} · ${esc(a.mode)}</span>`).join(' ')
+                  ? '<span class="muted">未分配（取消分配后教室端将自动卸载）</span>'
+                  : p.assignments.map((a) => `<span class="chip primary">${a.scope === 'global' ? '全校' : esc(classNameOf(a.targetId))} · ${esc(ASSIGN_MODE_ZH[a.mode] || a.mode)}</span>`).join(' ')
                 }
               </div>
-              <div style="display:flex;gap:8px;margin-top:auto;padding-top:6px">
-                <button class="btn filled sm" data-assign-plugin="${esc(p.id)}">配置下发范围与预设</button>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:auto;padding-top:6px">
+                <button class="btn filled sm" data-assign-plugin="${esc(p.id)}">配置分发范围与预设</button>
+                ${p.hasNodeRuntime ? `<button class="btn outlined sm" data-toggle-node="${esc(p.id)}" data-cur-node="${p.allowNode ? '1' : '0'}">${p.allowNode ? '撤回 Node 审批' : '审批 Node 执行'}</button>` : ''}
                 <button class="btn danger sm" data-del-plugin="${esc(p.id)}">移除</button>
               </div>
             </div>
@@ -893,52 +1151,66 @@ function renderUpdates() {
   if (!ud) return '<div class="card">加载更新数据中…</div>';
   const pol = ud.policy;
   const rels = ud.releases || [];
+  const selectedIds = new Set(pol.targetClassIds || []);
   return `
     <div class="card">
       <div class="card-head">
         <div>
-          <h3 class="card-title">强制更新策略配置</h3>
-          <div class="card-sub">开启后，不符合版本要求的教室电脑将弹出不可关闭的强制更新窗口，并默认优先从本集控服务器高速下载安装包</div>
+          <h3 class="card-title">版本更新与强制升级策略</h3>
+          <div class="card-sub">支持指定班级灰度、跳过选项与紧急回滚；离线或缺少当前系统安装包时客户端绝不锁死课堂</div>
         </div>
       </div>
       <form id="update-policy-form">
         <div class="form-row">
           <div class="field">
-            <label>强制更新模式</label>
+            <label>更新策略模式</label>
             <select name="mode" id="upd-mode-sel">
-              <option value="off" ${pol.mode === 'off' ? 'selected' : ''}>关闭强制更新（常规检查提示）</option>
-              <option value="latest" ${pol.mode === 'latest' ? 'selected' : ''}>强制更新至最新版本（有新版必更新）</option>
-              <option value="pinned" ${pol.mode === 'pinned' ? 'selected' : ''}>强制指定目标版本（指定版本必更新）</option>
+              <option value="off" ${pol.mode === 'off' ? 'selected' : ''}>关闭强制更新（仅常规提示）</option>
+              <option value="latest" ${pol.mode === 'latest' ? 'selected' : ''}>强制更新至最新版本</option>
+              <option value="pinned" ${pol.mode === 'pinned' ? 'selected' : ''}>强制指定目标版本</option>
+              <option value="rollback" ${pol.mode === 'rollback' ? 'selected' : ''}>版本回滚至指定旧版本</option>
             </select>
           </div>
-          <div class="field" id="upd-pinned-wrap" style="${pol.mode === 'pinned' ? '' : 'display:none'}">
-            <label>指定强制更新目标版本</label>
+          <div class="field" id="upd-pinned-wrap" style="${pol.mode === 'pinned' || pol.mode === 'rollback' ? '' : 'display:none'}">
+            <label>目标版本号</label>
             <input type="text" name="targetVersion" list="rel-versions" value="${esc(pol.targetVersion || '')}" placeholder="例如 2.0.0" />
             <datalist id="rel-versions">
               ${rels.map((r) => `<option value="${esc(r.version)}">${esc(r.tagName)}</option>`).join('')}
             </datalist>
           </div>
           <div class="field">
-            <label>GitHub 镜像加速前缀（服务端拉包用）</label>
-            <input type="text" name="mirrorPrefix" value="${esc(pol.mirrorPrefix || '')}" placeholder="https://gh-proxy.com/" />
+            <label>推送范围</label>
+            <select name="scope" id="upd-scope-sel">
+              <option value="global" ${pol.scope !== 'classes' ? 'selected' : ''}>全校所有设备（${state.devices.length} 台）</option>
+              <option value="classes" ${pol.scope === 'classes' ? 'selected' : ''}>仅指定班级（灰度发布）</option>
+            </select>
           </div>
         </div>
-        <div class="field">
-          <label>强制更新弹窗提示语</label>
-          <input type="text" name="message" value="${esc(pol.message || '')}" />
+        <div class="field" id="upd-classes-wrap" style="${pol.scope === 'classes' ? '' : 'display:none'}">
+          <label>选择生效班级（未勾选任何班级时生效范围为 0 台，不会波及全校）</label>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;padding:8px 0">
+            ${state.classes.map((c) => `
+              <label style="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;background:var(--md-surface-container)">
+                <input type="checkbox" name="targetClassIds" value="${esc(c.id)}" ${selectedIds.has(c.id) ? 'checked' : ''} />
+                <span>${esc(c.name)}</span>
+              </label>
+            `).join('')}
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="field"><label>弹窗提示语</label><input type="text" name="message" value="${esc(pol.message || '')}" /></div>
+          <div class="field"><label>GitHub 镜像加速前缀</label><input type="text" name="mirrorPrefix" value="${esc(pol.mirrorPrefix || '')}" placeholder="https://gh-proxy.com/" /></div>
         </div>
         <div class="switch-row">
-          <div>
-            <div class="switch-title">默认优先从本集控服务器下载安装包（推荐）</div>
-            <div class="switch-sub">客户端优先走内网/集控服务器 Range 断点直下，未缓存时自动回退 GitHub</div>
-          </div>
+          <div><div class="switch-title">默认优先从本集控服务器下载（推荐）</div><div class="switch-sub">内网 Range 断点高速直下，带 Ed25519 + SHA-256 强制校验</div></div>
           <label class="md-switch"><input type="checkbox" name="preferServerDownload" ${pol.preferServerDownload !== false ? 'checked' : ''} /><span class="md-switch-track"></span></label>
         </div>
         <div class="switch-row">
-          <div>
-            <div class="switch-title">包含预览版（Pre-release）</div>
-            <div class="switch-sub">同步最新测试构建供全校或实验班试用</div>
-          </div>
+          <div><div class="switch-title">允许教室端临时跳过此版本</div><div class="switch-sub">开启后弹窗提供「跳过此版本」按钮，避免影响正在进行的公开课</div></div>
+          <label class="md-switch"><input type="checkbox" name="allowSkip" ${pol.allowSkip ? 'checked' : ''} /><span class="md-switch-track"></span></label>
+        </div>
+        <div class="switch-row">
+          <div><div class="switch-title">包含预览版（Pre-release）</div><div class="switch-sub">允许同步并推送测试构建版本</div></div>
           <label class="md-switch"><input type="checkbox" name="includePreRelease" ${pol.includePreRelease ? 'checked' : ''} /><span class="md-switch-track"></span></label>
         </div>
         <div style="margin-top:14px;display:flex;justify-content:flex-end">
@@ -950,28 +1222,31 @@ function renderUpdates() {
     <div class="card">
       <div class="card-head">
         <div>
-          <h3 class="card-title">安装包镜像缓存仓库（服务器本地加速）</h3>
-          <div class="card-sub">将 GitHub Releases 的最新 Windows/Linux 安装包预先拉取到集控服务器磁盘，教室机下载极速稳定</div>
+          <h3 class="card-title">安装包本地镜像仓库</h3>
+          <div class="card-sub">服务端拉取时优先直连 GitHub 校验 SHA-256；支持 Windows / Linux / Android 安装包流式上传与一键回滚</div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn tonal" id="btn-sync-gh">${ICONS.refresh} 从 GitHub 同步版本列表</button>
-          <button class="btn outlined" id="btn-upload-pkg">${ICONS.plus} 手动上传安装包</button>
+          <button class="btn tonal" id="btn-sync-gh">${ICONS.refresh} 同步 GitHub 版本</button>
+          <button class="btn outlined" id="btn-upload-pkg">${ICONS.plus} 流式上传安装包</button>
         </div>
       </div>
       ${rels.length === 0
-        ? '<div class="empty-state">暂无版本记录，点击「从 GitHub 同步版本列表」或「手动上传安装包」</div>'
+        ? '<div class="empty-state">暂无版本记录，点击「同步 GitHub 版本」或「流式上传安装包」</div>'
         : rels.map((r) => `
           <div class="card tonal" style="margin-bottom:12px">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap">
               <div>
                 <strong style="font-size:15.5px">${esc(r.tagName)}</strong>
                 <span class="chip ${r.isPreRelease ? 'warning' : 'primary'}">${r.isPreRelease ? '预览版' : '正式版'}</span>
-                <span class="muted" style="font-size:12px;margin-left:8px">发布于 ${esc(r.publishedAt.slice(0, 10) || '本地上传')}</span>
+                <span class="muted" style="font-size:12px;margin-left:8px">${esc(r.publishedAt.slice(0, 10) || '本地上传')}</span>
               </div>
-              <button class="btn outlined sm" data-pin-ver="${esc(r.version)}" data-pin-tag="${esc(r.tagName)}">设为强制指定版本</button>
+              <div style="display:flex;gap:6px">
+                <button class="btn outlined sm" data-pin-ver="${esc(r.version)}" data-pin-tag="${esc(r.tagName)}" data-pin-mode="pinned">指定为此版</button>
+                <button class="btn text sm" data-pin-ver="${esc(r.version)}" data-pin-tag="${esc(r.tagName)}" data-pin-mode="rollback">回滚至此版</button>
+              </div>
             </div>
             <div class="table-wrap"><table class="md-table">
-              <thead><tr><th>平台</th><th>安装包文件名</th><th>体积</th><th>缓存状态</th><th>操作</th></tr></thead>
+              <thead><tr><th>平台</th><th>安装包</th><th>体积</th><th>缓存状态</th><th>操作</th></tr></thead>
               <tbody>
                 ${r.assets.map((a) => {
                   const dl = a.downloadProgress;
@@ -983,17 +1258,17 @@ function renderUpdates() {
                       <td class="tabular">${fmtBytes(a.size)}</td>
                       <td>
                         ${a.cached
-                          ? '<span class="chip primary">已缓存到服务器</span>'
+                          ? '<span class="chip primary">已缓存（已校验）</span>'
                           : dl && dl.status === 'downloading'
                             ? `<div style="min-width:140px"><div style="font-size:11.5px">下载中 ${pct}% (${fmtBytes(dl.speed)}/s)</div><div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div></div>`
                             : dl && dl.status === 'error'
-                              ? `<span class="chip error">失败: ${esc(dl.error.slice(0, 40))}</span>`
-                              : '<span class="chip">未缓存（走上游）</span>'}
+                              ? `<span class="chip error">${esc(dl.error.slice(0, 44))}</span>`
+                              : '<span class="chip">未缓存</span>'}
                       </td>
                       <td style="white-space:nowrap">
                         ${a.cached
                           ? `<button class="btn danger sm" data-del-asset="${esc(a.id)}">清理缓存</button>`
-                          : `<button class="btn filled sm" data-cache-asset="${esc(a.id)}">下载到服务器</button>`}
+                          : `<button class="btn filled sm" data-cache-asset="${esc(a.id)}">拉取到服务器</button>`}
                       </td>
                     </tr>
                   `;
@@ -1015,53 +1290,52 @@ function renderAi() {
     <div class="card">
       <div class="card-head">
         <div>
-          <h3 class="card-title">集控 AI 统一代理服务</h3>
-          <div class="card-sub">上游 API Key 仅存储在集控服务器，教室端加入集控后自动接管 AI 能力且永不泄露密钥</div>
+          <h3 class="card-title">AI 集中代理与限流配额</h3>
+          <div class="card-sub">上游 API Key 永不返回前端或客户端；按北京时间每日零点重置配额，并启用单机/单班分钟级防刷限流</div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center">
-          <span class="chip ${eff.llmReady ? 'primary' : 'warning'}">LLM: ${eff.llmReady ? esc(eff.llmModel) : '未就绪'}</span>
-          <span class="chip ${eff.asrReady ? 'primary' : 'warning'}">ASR: ${eff.asrReady ? esc(eff.asrModel) : '未就绪'}</span>
-          <button class="btn tonal sm" id="btn-test-ai">测试 LLM 连通性</button>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span class="chip ${eff.llmReady ? 'primary' : 'warning'}">对话模型: ${eff.llmReady ? esc(eff.llmModel) : '未就绪'}</span>
+          <span class="chip ${eff.asrReady ? 'primary' : 'warning'}">语音模型: ${eff.asrReady ? esc(eff.asrModel) : '未就绪'}</span>
+          <button class="btn tonal sm" id="btn-test-ai">测试连通性</button>
         </div>
       </div>
 
       <form id="ai-config-form">
         <div class="switch-row">
-          <div><div class="switch-title">启用集控 AI 代理服务</div><div class="switch-sub">关闭后所有集控设备将暂停云端 AI 识别</div></div>
+          <div><div class="switch-title">启用集控 AI 代理服务</div><div class="switch-sub">关闭后所有集控设备暂停云端 AI 调用</div></div>
           <label class="md-switch"><input type="checkbox" name="enabled" ${cfg.enabled ? 'checked' : ''} /><span class="md-switch-track"></span></label>
         </div>
         <div class="switch-row">
-          <div><div class="switch-title">优先使用智谱 GLM Flash 免费线路（glm-4.7-flash → glm-4.5-flash）</div><div class="switch-sub">零费用自动容灾，适合教室大规模日常作业拆解</div></div>
+          <div><div class="switch-title">优先使用智谱 GLM Flash 免费线路</div><div class="switch-sub">自动容灾切换 glm-4.7-flash → glm-4.5-flash</div></div>
           <label class="md-switch"><input type="checkbox" name="useGlmFree" ${cfg.useGlmFree ? 'checked' : ''} /><span class="md-switch-track"></span></label>
         </div>
         <div class="form-row" style="margin-top:12px">
           <div class="field">
-            <label>智谱 GLM API Key（留空保持不变）</label>
-            <input type="password" name="glmKey" value="${esc(cfg.glmKey || '')}" placeholder="输入智谱 API Key" />
+            <label>智谱 GLM API Key（已脱敏，留空保持不变）</label>
+            <input type="password" name="glmKey" placeholder="${cfg.hasGlmKey ? `已配置 (${esc(cfg.glmKeyMasked)})，输入新 Key 覆盖` : '输入智谱 API Key'}" />
           </div>
-          <div class="field">
-            <label>单班每日调用配额（0 为不限）</label>
-            <input type="number" name="dailyQuotaPerClass" min="0" value="${cfg.dailyQuotaPerClass || 0}" />
-          </div>
+          <div class="field"><label>单班每日调用配额（0 为不限）</label><input type="number" name="dailyQuotaPerClass" min="0" value="${cfg.dailyQuotaPerClass || 0}" /></div>
+          <div class="field"><label>单设备每分钟上限</label><input type="number" name="maxPerDevicePerMin" min="1" value="${cfg.maxPerDevicePerMin || 20}" /></div>
+          <div class="field"><label>单班级每分钟上限</label><input type="number" name="maxPerClassPerMin" min="1" value="${cfg.maxPerClassPerMin || 45}" /></div>
         </div>
 
         <div class="card tonal" style="margin-top:12px">
           <div class="card-head">
-            <h4 style="margin:0">OpenAI 兼容 LLM 线路（按顺序自动降级）</h4>
-            <button type="button" class="btn outlined sm" id="btn-add-llm">${ICONS.plus} 添加 LLM</button>
+            <h4 style="margin:0">OpenAI 兼容对话模型线路（按顺序降级）</h4>
+            <button type="button" class="btn outlined sm" id="btn-add-llm">${ICONS.plus} 添加对话线路</button>
           </div>
           <div id="llm-list">
-            ${(cfg.llmProviders || []).map((p, idx) => renderProviderRow('llm', p, idx)).join('') || '<div class="muted">未添加自定义 LLM 线路</div>'}
+            ${(cfg.llmProviders || []).map((p, idx) => renderProviderRow('llm', p, idx)).join('') || '<div class="muted">未添加自定义对话线路</div>'}
           </div>
         </div>
 
         <div class="card tonal" style="margin-top:12px">
           <div class="card-head">
-            <h4 style="margin:0">语音识别 ASR 线路（按顺序自动降级）</h4>
-            <button type="button" class="btn outlined sm" id="btn-add-asr">${ICONS.plus} 添加 ASR</button>
+            <h4 style="margin:0">语音识别 ASR 线路（按顺序降级）</h4>
+            <button type="button" class="btn outlined sm" id="btn-add-asr">${ICONS.plus} 添加语音线路</button>
           </div>
           <div id="asr-list">
-            ${(cfg.asrProviders || []).map((p, idx) => renderProviderRow('asr', p, idx)).join('') || '<div class="muted">未添加语音识别 ASR 线路</div>'}
+            ${(cfg.asrProviders || []).map((p, idx) => renderProviderRow('asr', p, idx)).join('') || '<div class="muted">未添加语音识别线路</div>'}
           </div>
         </div>
 
@@ -1093,7 +1367,7 @@ function renderProviderRow(kind, p, idx) {
         <div class="field" style="margin:0"><label>名称</label><input type="text" data-k="name" value="${esc(p.name || '')}" /></div>
         <div class="field" style="margin:0"><label>接口地址 (Base URL)</label><input type="text" data-k="baseUrl" value="${esc(p.baseUrl || '')}" placeholder="https://api.deepseek.com" /></div>
         <div class="field" style="margin:0"><label>模型名</label><input type="text" data-k="model" value="${esc(p.model || '')}" /></div>
-        <div class="field" style="margin:0"><label>API Key</label><input type="password" data-k="apiKey" value="${esc(p.apiKeyMasked || '')}" placeholder="sk-..." /></div>
+        <div class="field" style="margin:0"><label>API Key（留空保持原值）</label><input type="password" data-k="apiKey" placeholder="${p.hasApiKey ? `已保存 (${esc(p.apiKeyMasked)})` : 'sk-...'}" /></div>
       </div>
       <div style="display:flex;justify-content:flex-end;margin-top:8px">
         <button type="button" class="btn text sm" style="color:var(--md-error)" data-rm-prov="${kind}:${idx}">删除线路</button>
@@ -1105,51 +1379,98 @@ function renderProviderRow(kind, p, idx) {
 function renderSystem() {
   const o = state.orgConfig;
   if (!o) return '<div class="card">加载系统设置中…</div>';
+  const disk = state.logsData?.disk || {};
+  const logs = state.logsData?.logs || [];
   return `
     <div class="grid-2">
       <div class="card">
-        <div class="card-head"><h3 class="card-title">学校与服务基础信息</h3></div>
+        <div class="card-head"><h3 class="card-title">学校与服务基础设置</h3></div>
         <form id="org-form">
           <div class="field"><label>学校名称 / 服务名称</label><input type="text" name="name" required value="${esc(o.name)}" /></div>
           <div class="field"><label>服务副标题</label><input type="text" name="subtitle" value="${esc(o.subtitle)}" /></div>
-          <div class="field">
-            <label>网页版默认主题</label>
-            <select name="defaultTheme">
-              <option value="light" ${o.defaultTheme === 'light' ? 'selected' : ''}>白板（浅色）</option>
-              <option value="dark" ${o.defaultTheme === 'dark' ? 'selected' : ''}>黑板（深色）</option>
-              <option value="christmas" ${o.defaultTheme === 'christmas' ? 'selected' : ''}>暖冬圣诞</option>
-            </select>
+          <div class="form-row">
+            <div class="field">
+              <label>网页版默认主题</label>
+              <select name="defaultTheme">
+                <option value="light" ${o.defaultTheme === 'light' ? 'selected' : ''}>白板（浅色）</option>
+                <option value="dark" ${o.defaultTheme === 'dark' ? 'selected' : ''}>黑板（深色）</option>
+                <option value="christmas" ${o.defaultTheme === 'christmas' ? 'selected' : ''}>暖冬圣诞</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>公开看板仅展示近 N 天（1-30）</label>
+              <input type="number" name="publicWindowDays" min="1" max="30" value="${o.publicWindowDays || 7}" />
+            </div>
           </div>
           <div class="switch-row"><div><div class="switch-title">允许 6 位配对码审批接入</div></div><label class="md-switch"><input type="checkbox" name="allowPairingCode" ${o.allowPairingCode ? 'checked' : ''} /><span class="md-switch-track"></span></label></div>
-          <div class="switch-row"><div><div class="switch-title">允许输入班级加入码直接绑定</div></div><label class="md-switch"><input type="checkbox" name="allowClassJoinCode" ${o.allowClassJoinCode ? 'checked' : ''} /><span class="md-switch-track"></span></label></div>
-          <div class="switch-row"><div><div class="switch-title">自动批准班级申请（无需人工审批）</div></div><label class="md-switch"><input type="checkbox" name="autoApprove" ${o.autoApprove ? 'checked' : ''} /><span class="md-switch-track"></span></label></div>
-          <div class="form-row" style="margin-top:12px">
-            <div class="field"><label>设备退出集控解除口令（留空不变）</label><input type="password" name="unenrollCode" placeholder="${o.hasUnenrollCode ? '已设置解除口令' : '未设置（默认校验管理员密码）'}" /></div>
-            <div class="field"><label>修改当前管理员密码（留空不变）</label><input type="password" name="newPassword" minlength="6" placeholder="至少 6 位" /></div>
+          <div class="switch-row"><div><div class="switch-title">允许输入班级绑定码接入</div></div><label class="md-switch"><input type="checkbox" name="allowClassJoinCode" ${o.allowClassJoinCode ? 'checked' : ''} /><span class="md-switch-track"></span></label></div>
+          <div class="switch-row"><div><div class="switch-title">允许 MAC / IP 零接触自动分班</div></div><label class="md-switch"><input type="checkbox" name="allowAutoProvision" ${o.allowAutoProvision !== false ? 'checked' : ''} /><span class="md-switch-track"></span></label></div>
+          <div class="field" style="margin-top:10px">
+            <label>全局退出集控应急口令（同时用于离线应急脱管，留空不变）</label>
+            <input type="password" name="unenrollCode" placeholder="${o.hasUnenrollCode ? '已设置应急解除口令' : '建议设置'}" />
           </div>
-          <div style="display:flex;gap:10px;justify-content:space-between;margin-top:14px">
-            <a class="btn outlined" href="/api/v1/admin/backup" download="zuoyetie-central-backup.json">导出全量配置备份</a>
-            <button type="submit" class="btn filled">保存系统设置</button>
+          <div class="field">
+            <label>服务器 Ed25519 信任公钥指纹（内网防篡改签名）</label>
+            <div class="copy-box"><code>${esc(o.signingPublicKey || '')}</code><button type="button" class="btn text sm" data-copy-raw="${esc(o.signingPublicKey || '')}">复制</button></div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:12px">
+            <button type="submit" class="btn filled">保存基础设置</button>
           </div>
         </form>
       </div>
 
-      <div class="card">
-        <div class="card-head"><h3 class="card-title">安全审计日志（最近 80 条）</h3></div>
-        <div class="table-wrap" style="max-height:540px;overflow-y:auto"><table class="md-table">
-          <thead><tr><th>时间</th><th>操作人</th><th>事件</th><th>目标</th></tr></thead>
-          <tbody>
-            ${state.audits.map((a) => `
-              <tr>
-                <td class="muted tabular" style="font-size:12px">${fmtTime(a.createdAt)}</td>
-                <td>${esc(a.actor)}</td>
-                <td class="mono">${esc(a.action)}</td>
-                <td class="muted">${esc(a.target)}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table></div>
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <div class="card">
+          <div class="card-head"><h3 class="card-title">全量一致性备份、恢复与磁盘维护</h3></div>
+          <div class="muted" style="font-size:13px;margin-bottom:12px">
+            当前占用：数据库 <strong>${fmtBytes(disk.dbBytes)}</strong> · 安装包缓存 <strong>${fmtBytes(disk.updatesBytes)}</strong> · 插件 <strong>${fmtBytes(disk.pluginsBytes)}</strong> · 日志 <strong>${fmtBytes(disk.logsBytes)}</strong>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+            <a class="btn filled sm" href="/api/v1/admin/backup">导出全量 WAL 一致备份 (.zytbak.gz)</a>
+            <label class="btn tonal sm" style="cursor:pointer">
+              上传备份包在线恢复
+              <input type="file" id="restore-backup-input" accept=".gz,.zytbak,.json" style="display:none" />
+            </label>
+            <button class="btn outlined sm" id="btn-run-cleanup">清理过期日志与旧安装包缓存</button>
+          </div>
+
+          <form id="pwd-change-form" style="border-top:1px solid color-mix(in srgb,var(--md-outline-variant) 50%,transparent);padding-top:12px">
+            <div style="font-weight:700;margin-bottom:8px">修改管理员密码（提交后立即注销其它全部已登录会话）</div>
+            <div class="form-row">
+              <div class="field"><label>当前密码</label><input type="password" name="currentPassword" required /></div>
+              <div class="field"><label>新密码（至少 8 位）</label><input type="password" name="newPassword" required minlength="8" /></div>
+            </div>
+            <button type="submit" class="btn outlined sm">确认修改密码</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3 class="card-title">服务器运行日志（最近 ${logs.length} 条）</h3></div>
+          <div style="max-height:220px;overflow-y:auto;font-family:var(--font-mono);font-size:11.5px;background:var(--md-surface-container);padding:10px;border-radius:12px">
+            ${logs.length === 0
+              ? '<div class="muted">暂无错误或警告日志</div>'
+              : logs.slice().reverse().map((l) => `<div>[${esc(l.ts.slice(11, 19))}] <strong>${esc(l.level.toUpperCase())}</strong> ${esc(l.message)}</div>`).join('')}
+          </div>
+        </div>
       </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3 class="card-title">中文安全审计日志（最近 80 条）</h3></div>
+      <div class="table-wrap" style="max-height:460px;overflow-y:auto"><table class="md-table">
+        <thead><tr><th>时间</th><th>操作人</th><th>操作事件</th><th>变更前后详情</th><th>来源 IP</th></tr></thead>
+        <tbody>
+          ${state.audits.map((a) => `
+            <tr>
+              <td class="muted tabular" style="font-size:12px">${fmtTime(a.createdAt)}</td>
+              <td>${esc(a.actor)}</td>
+              <td><strong>${esc(AUDIT_ZH[a.action] || a.action)}</strong></td>
+              <td class="muted" style="font-size:12.5px">${esc(formatAuditDetail(a))}</td>
+              <td class="mono muted" style="font-size:12px">${esc(a.ip || '—')}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table></div>
     </div>
   `;
 }
@@ -1163,8 +1484,8 @@ function renderShell() {
     case 'classes': body = renderClasses(); break;
     case 'devices': body = renderDevices(); break;
     case 'policies': body = renderPolicies(); break;
-    case 'announcements': body = renderAnnouncements(); break;
-    case 'commands': body = renderCommands(); break;
+    case 'announcements':
+    case 'commands': body = renderAnnouncementsAndCommands(); break;
     case 'plugins': body = renderPlugins(); break;
     case 'updates': body = renderUpdates(); break;
     case 'ai': body = renderAi(); break;
@@ -1181,7 +1502,7 @@ function renderShell() {
           </div>
           <div style="min-width:0">
             <div class="nav-brand-name" title="${esc(state.status.orgName)}">${esc(state.status.orgName || '作业帖集控中心')}</div>
-            <div class="nav-brand-sub">MD3 集控管理后台 v2.0</div>
+            <div class="nav-brand-sub">MD3 集控后台 v2.0</div>
           </div>
         </div>
         ${NAV_ITEMS.map((item) => {
@@ -1192,6 +1513,7 @@ function renderShell() {
         <div class="nav-footer">
           <a class="nav-item" href="/" target="_blank">${ICONS.external}<span>网页版作业帖</span></a>
           <button class="nav-item" id="btn-logout">${ICONS.logout}<span>退出登录 (${esc(state.status.username)})</span></button>
+          <div class="nav-agpl">AGPL-3.0 · <a href="https://github.com/cyychenyiyicyy/zuoyetie-server" target="_blank" rel="noopener">获取服务端源码</a></div>
         </div>
       </aside>
       <div class="main-col">
@@ -1219,20 +1541,21 @@ function bindEvents() {
       const fd = new FormData(setupForm);
       const initialClasses = String(fd.get('classes') || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
       try {
-        await api('/api/v1/admin/setup', {
+        const res = await api('/api/v1/admin/setup', {
           method: 'POST',
           body: {
             orgName: fd.get('orgName'),
             orgSubtitle: fd.get('orgSubtitle'),
             username: fd.get('username'),
             password: fd.get('password'),
+            unenrollCode: fd.get('unenrollCode') || '',
             allowPairingCode: fd.get('allowPairingCode') === 'on',
-            publicWebBoard: fd.get('publicWebBoard') === 'on',
             initialClasses,
           },
         });
-        toast('集控服务器初始化成功！');
-        await bootstrap();
+        state.status = { initialized: true, authenticated: true, username: res.username, orgName: res.orgName, orgSubtitle: res.orgSubtitle };
+        toast('部署初始化完成，欢迎使用作业帖集控中心 v2.0');
+        await loadTabData('dashboard');
       } catch (err) { toast(err.message, true); }
     };
     return;
@@ -1244,215 +1567,317 @@ function bindEvents() {
       e.preventDefault();
       const fd = new FormData(loginForm);
       try {
-        await api('/api/v1/admin/login', { method: 'POST', body: { username: fd.get('username'), password: fd.get('password') } });
+        const res = await api('/api/v1/admin/login', {
+          method: 'POST',
+          body: { username: fd.get('username'), password: fd.get('password') },
+        });
+        state.status = { initialized: true, authenticated: true, username: res.username, orgName: res.orgName };
         toast('登录成功');
-        await bootstrap();
+        await loadTabData(state.tab);
       } catch (err) { toast(err.message, true); }
     };
     return;
   }
 
-  document.querySelectorAll('[data-nav]').forEach((el) => {
-    el.onclick = () => {
-      state.tab = el.dataset.nav;
+  document.querySelectorAll('[data-nav]').forEach((btn) => {
+    btn.onclick = () => {
+      state.tab = btn.dataset.nav;
       state.drawerOpen = false;
       location.hash = state.tab;
       loadTabData(state.tab);
     };
   });
+  document.querySelectorAll('[data-copy-raw]').forEach((b) => {
+    b.onclick = () => copyText(b.dataset.copyRaw, '已复制到剪贴板');
+  });
 
-  const drawerBtn = document.getElementById('btn-drawer');
-  if (drawerBtn) drawerBtn.onclick = () => { state.drawerOpen = !state.drawerOpen; render(); };
-
-  const themeBtn = document.getElementById('btn-theme');
-  if (themeBtn) themeBtn.onclick = () => {
+  const drw = document.getElementById('btn-drawer');
+  if (drw) drw.onclick = () => { state.drawerOpen = !state.drawerOpen; render(); };
+  const ref = document.getElementById('btn-refresh');
+  if (ref) ref.onclick = () => loadTabData(state.tab);
+  const thm = document.getElementById('btn-theme');
+  if (thm) thm.onclick = () => {
     state.theme = state.theme === 'dark' ? 'light' : 'dark';
     localStorage.setItem('zyt_admin_theme', state.theme);
     document.documentElement.dataset.theme = state.theme;
     render();
   };
-
-  const refreshBtn = document.getElementById('btn-refresh');
-  if (refreshBtn) refreshBtn.onclick = () => loadTabData(state.tab);
-
-  const logoutBtn = document.getElementById('btn-logout');
-  if (logoutBtn) logoutBtn.onclick = async () => {
+  const logout = document.getElementById('btn-logout');
+  if (logout) logout.onclick = async () => {
     await api('/api/v1/admin/logout', { method: 'POST' }).catch(() => {});
-    await bootstrap();
+    state.status.authenticated = false;
+    render();
   };
 
-  // Classes handlers
-  const newClsBtn = document.getElementById('btn-new-class');
-  if (newClsBtn) newClsBtn.onclick = () => openClassModal();
-  document.querySelectorAll('[data-edit-class]').forEach((btn) => {
-    btn.onclick = () => openClassModal(state.classes.find((c) => c.id === btn.dataset.editClass));
-  });
-  document.querySelectorAll('[data-rotate-code]').forEach((btn) => {
-    btn.onclick = async () => {
-      await api(`/api/v1/admin/classes/${encodeURIComponent(btn.dataset.rotateCode)}`, { method: 'PATCH', body: { rotateJoinCode: true } });
-      toast('已重置班级 6 位加入码');
-      loadTabData('classes');
+  // Classes tab
+  const btnNewCls = document.getElementById('btn-new-class');
+  if (btnNewCls) btnNewCls.onclick = () => openClassModal();
+  document.querySelectorAll('[data-edit-class]').forEach((b) => {
+    b.onclick = () => {
+      const cls = state.classes.find((c) => c.id === b.dataset.editClass);
+      if (cls) openClassModal(cls);
     };
   });
-  document.querySelectorAll('[data-del-class]').forEach((btn) => {
-    btn.onclick = async () => {
-      if (!confirm('确定要归档该班级吗？')) return;
-      await api(`/api/v1/admin/classes/${encodeURIComponent(btn.dataset.delClass)}`, { method: 'DELETE' });
-      toast('班级已归档');
-      loadTabData('classes');
+  document.querySelectorAll('[data-rotate-code]').forEach((b) => {
+    b.onclick = async () => {
+      const cls = state.classes.find((c) => c.id === b.dataset.rotateCode);
+      const ok = await confirmDanger({
+        title: '确认轮换班级全部凭证？',
+        impactText: `班级「${cls?.name || ''}」所有已登录网页会话`,
+        detail: '轮换后将生成全新只读码、编辑码与教室绑定码，旧网页会话立即失效（已入网教室机不受影响）。',
+        confirmLabel: '确认轮换',
+      });
+      if (!ok) return;
+      try {
+        await api(`/api/v1/admin/classes/${encodeURIComponent(b.dataset.rotateCode)}`, { method: 'PATCH', body: { rotateCodes: true } });
+        toast('已轮换三套凭证并吊销旧会话');
+        loadTabData('classes');
+      } catch (err) { toast(err.message, true); }
+    };
+  });
+  document.querySelectorAll('[data-import-legacy]').forEach((b) => {
+    b.onclick = () => {
+      const cls = state.classes.find((c) => c.id === b.dataset.importLegacy);
+      if (cls) openImportLegacyModal(cls);
+    };
+  });
+  document.querySelectorAll('[data-archive-old]').forEach((b) => {
+    b.onclick = () => {
+      const cls = state.classes.find((c) => c.id === b.dataset.archiveOld);
+      if (cls) openArchiveOldModal(cls);
+    };
+  });
+  document.querySelectorAll('[data-del-class]').forEach((b) => {
+    b.onclick = async () => {
+      const cls = state.classes.find((c) => c.id === b.dataset.delClass);
+      const ok = await confirmDanger({
+        title: '确认归档此班级？',
+        impactText: `班级「${cls?.name || ''}」（关联 ${cls?.deviceCount || 0} 台设备）`,
+        detail: '归档后网页版与客户端将不再展示此班级，且该班所有网页会话立即失效。',
+        confirmLabel: '确认归档',
+      });
+      if (!ok) return;
+      try {
+        await api(`/api/v1/admin/classes/${encodeURIComponent(b.dataset.delClass)}`, { method: 'DELETE' });
+        toast('班级已归档');
+        loadTabData('classes');
+      } catch (err) { toast(err.message, true); }
     };
   });
 
-  // Devices & Pairings & Invites handlers
+  // Devices & Zero-Touch tab
   const refDev = document.getElementById('btn-refresh-devices');
   if (refDev) refDev.onclick = () => loadTabData('devices');
-
-  document.querySelectorAll('[data-approve-pair]').forEach((btn) => {
-    btn.onclick = async () => {
-      const id = btn.dataset.approvePair;
-      const clsSel = document.getElementById(`pair-cls-${id}`);
+  const btnProv = document.getElementById('btn-new-prov');
+  if (btnProv) btnProv.onclick = () => openProvisioningRuleModal();
+  document.querySelectorAll('[data-del-prov]').forEach((b) => {
+    b.onclick = async () => {
+      await api(`/api/v1/admin/provisioning-rules/${encodeURIComponent(b.dataset.delProv)}`, { method: 'DELETE' });
+      toast('已删除自动分班规则');
+      loadTabData('devices');
+    };
+  });
+  document.querySelectorAll('[data-approve-pair]').forEach((b) => {
+    b.onclick = async () => {
+      const id = b.dataset.approvePair;
+      const clsId = document.getElementById(`pair-cls-${id}`)?.value || '';
+      if (!clsId) return toast('请先为该教室设备选择所属班级', true);
       try {
-        await api(`/api/v1/admin/pairings/${encodeURIComponent(id)}/approve`, {
-          method: 'POST',
-          body: { classId: clsSel?.value },
-        });
-        toast('已批准设备接入并签发独立设备凭证');
+        await api(`/api/v1/admin/pairings/${encodeURIComponent(id)}/approve`, { method: 'POST', body: { classId: clsId } });
+        toast('已批准设备接入集控');
         loadTabData('devices');
       } catch (err) { toast(err.message, true); }
     };
   });
-  document.querySelectorAll('[data-reject-pair]').forEach((btn) => {
-    btn.onclick = async () => {
-      await api(`/api/v1/admin/pairings/${encodeURIComponent(btn.dataset.rejectPair)}/reject`, { method: 'POST' });
-      toast('已拒绝该配对请求');
+  document.querySelectorAll('[data-reject-pair]').forEach((b) => {
+    b.onclick = async () => {
+      await api(`/api/v1/admin/pairings/${encodeURIComponent(b.dataset.rejectPair)}/reject`, { method: 'POST', body: {} });
+      toast('已拒绝配对请求');
       loadTabData('devices');
     };
   });
-  const newInvBtn = document.getElementById('btn-new-invite');
-  if (newInvBtn) newInvBtn.onclick = () => openInviteModal();
-  document.querySelectorAll('[data-copy-bundle]').forEach((btn) => {
-    btn.onclick = () => copyText(btn.dataset.copyBundle, '已复制一键接入串（ZYT1），在客户端粘贴即可秒连');
+  const btnInv = document.getElementById('btn-new-invite');
+  if (btnInv) btnInv.onclick = () => openInviteModal();
+  document.querySelectorAll('[data-copy-bundle]').forEach((b) => {
+    b.onclick = () => copyText(b.dataset.copyBundle, '已复制 ZYT1 一键接入串');
   });
-  document.querySelectorAll('[data-dl-prov]').forEach((btn) => {
-    btn.onclick = () => {
-      const inv = state.invites.find((i) => i.id === btn.dataset.dlProv);
-      if (!inv) return;
-      const payload = { version: 1, serverUrl: location.origin, inviteCode: inv.code, ...(inv.classId ? { classId: inv.classId } : {}), orgName: state.status.orgName };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `enrollment-${inv.code}.json`;
-      a.click();
-    };
-  });
-  document.querySelectorAll('[data-del-invite]').forEach((btn) => {
-    btn.onclick = async () => {
-      await api(`/api/v1/admin/invites/${encodeURIComponent(btn.dataset.delInvite)}`, { method: 'DELETE' });
+  document.querySelectorAll('[data-del-invite]').forEach((b) => {
+    b.onclick = async () => {
+      await api(`/api/v1/admin/invites/${encodeURIComponent(b.dataset.delInvite)}`, { method: 'DELETE' });
       toast('邀请码已吊销');
       loadTabData('devices');
     };
   });
-  document.querySelectorAll('[data-edit-dev]').forEach((btn) => {
-    btn.onclick = () => openDeviceEditModal(state.devices.find((d) => d.id === btn.dataset.editDev));
+  document.querySelectorAll('[data-edit-dev]').forEach((b) => {
+    b.onclick = () => {
+      const dev = state.devices.find((d) => d.id === b.dataset.editDev);
+      if (dev) openDeviceEditModal(dev);
+    };
   });
-  document.querySelectorAll('[data-sync-dev]').forEach((btn) => {
-    btn.onclick = async () => {
-      await api('/api/v1/admin/commands', { method: 'POST', body: { scope: 'device', targetId: btn.dataset.syncDev, type: 'sync_now', payload: {} } });
+  document.querySelectorAll('[data-clear-clone]').forEach((b) => {
+    b.onclick = async () => {
+      await api(`/api/v1/admin/devices/${encodeURIComponent(b.dataset.clearClone)}`, { method: 'PATCH', body: { clearCloneAlert: true } });
+      toast('已清除克隆告警标记');
+      loadTabData('devices');
+    };
+  });
+  document.querySelectorAll('[data-sync-dev]').forEach((b) => {
+    b.onclick = async () => {
+      await api('/api/v1/admin/commands', { method: 'POST', body: { scope: 'device', targetId: b.dataset.syncDev, type: 'sync_now', payload: {} } });
       toast('已向该设备推送立即同步指令');
     };
   });
-  document.querySelectorAll('[data-revoke-dev]').forEach((btn) => {
-    btn.onclick = async () => {
-      if (!confirm('确定要吊销该设备并解除其集控绑定吗？')) return;
-      await api(`/api/v1/admin/devices/${encodeURIComponent(btn.dataset.revokeDev)}`, { method: 'DELETE' });
-      toast('设备已吊销');
+  document.querySelectorAll('[data-revoke-dev]').forEach((b) => {
+    b.onclick = async () => {
+      const dev = state.devices.find((d) => d.id === b.dataset.revokeDev);
+      const ok = await confirmDanger({
+        title: '确认吊销并解绑设备？',
+        impactText: `教室终端「${dev?.name || ''}」`,
+        detail: '吊销后该设备凭证立即失效，将退出集控并保留其本地历史作业不丢失。',
+        confirmLabel: '确认解绑',
+      });
+      if (!ok) return;
+      await api(`/api/v1/admin/devices/${encodeURIComponent(b.dataset.revokeDev)}`, { method: 'DELETE' });
+      toast('设备已吊销并通知退出集控');
       loadTabData('devices');
     };
   });
 
-  // Policies handlers
-  document.querySelectorAll('[data-pol-scope]').forEach((btn) => {
-    btn.onclick = () => {
-      state.policyScope = btn.dataset.polScope;
-      state.policyTargetId = state.policyScope === 'class' ? (state.classes[0]?.id || '') : '';
+  // Policies tab (U3: track dirty keys for non-global partial override!)
+  document.querySelectorAll('[data-pol-scope]').forEach((b) => {
+    b.onclick = () => {
+      state.policyScope = b.dataset.polScope;
+      state.policyTargetId =
+        state.policyScope === 'class' ? (state.classes[0]?.id || '') :
+        state.policyScope === 'device' ? (state.devices[0]?.id || '') : '';
       loadTabData('policies');
     };
   });
-  const polClsSel = document.getElementById('policy-class-select');
-  if (polClsSel) polClsSel.onchange = () => { state.policyTargetId = polClsSel.value; loadTabData('policies'); };
+  const polSel = document.getElementById('policy-target-select');
+  if (polSel) polSel.onchange = () => { state.policyTargetId = polSel.value; loadTabData('policies'); };
+  const btnPolHist = document.getElementById('btn-pol-history');
+  if (btnPolHist) btnPolHist.onclick = () => openPolicyHistoryModal();
+
+  document.querySelectorAll('[data-clear-pol-key]').forEach((b) => {
+    b.onclick = async () => {
+      const k = b.dataset.clearPolKey;
+      const qs = new URLSearchParams({ scope: state.policyScope, targetId: state.policyTargetId });
+      await api(`/api/v1/admin/policies?${qs}`, { method: 'PUT', body: { [k]: null, _note: `清除覆盖 ${k}` } });
+      toast('已清除覆盖，恢复继承上层策略');
+      loadTabData('policies');
+    };
+  });
+
   const polForm = document.getElementById('policy-form');
   if (polForm) {
+    polForm.querySelectorAll('[data-pol-key]').forEach((el) => {
+      el.addEventListener('change', () => state.policyDirtyKeys.add(el.dataset.polKey));
+      el.addEventListener('input', () => state.policyDirtyKeys.add(el.dataset.polKey));
+    });
     polForm.onsubmit = async (e) => {
       e.preventDefault();
       const fd = new FormData(polForm);
-      const boolKeys = ['lockTheme', 'lockScale', 'lockStartupWindow', 'allowCardStudio', 'allowAiLab', 'allowVoiceAi', 'lockSubjects', 'allowClearDay', 'allowWipeData', 'allowMiniMode', 'allowLocalPlugins', 'lockUnenroll', 'readOnlyMode'];
-      const patch = {
-        theme: fd.get('theme') || '',
-        startupWindow: fd.get('startupWindow') || '',
-        scale: fd.get('scale') ? Number(fd.get('scale')) : null,
-        customTitleBadge: fd.get('customTitleBadge') || '',
-        syncIntervalSec: Number(fd.get('syncIntervalSec') || 30),
-        seatCount: fd.get('seatCount') ? Number(fd.get('seatCount')) : null,
-        excludedSeats: String(fd.get('excludedSeats') || '').trim()
-          ? String(fd.get('excludedSeats')).split(/[,，\s]+/).map(Number).filter((n) => Number.isInteger(n) && n > 0)
-          : null,
-      };
-      for (const k of boolKeys) patch[k] = fd.get(k) === 'on';
+      const isGlobal = state.policyScope === 'global';
+      const shouldInclude = (key) => isGlobal || state.policyDirtyKeys.has(key);
+
+      const payload = { _note: String(fd.get('_note') || '').trim() };
+      const strKeys = ['theme', 'startupWindow', 'autoStartWindow', 'customTitleBadge', 'cardStylePreset'];
+      for (const k of strKeys) {
+        if (shouldInclude(k)) payload[k] = fd.get(k);
+      }
+      if (shouldInclude('scale')) payload.scale = fd.get('scale') ? Number(fd.get('scale')) : null;
+      if (shouldInclude('syncIntervalSec')) payload.syncIntervalSec = Number(fd.get('syncIntervalSec') || 30);
+      if (shouldInclude('seatCount')) payload.seatCount = fd.get('seatCount') ? Number(fd.get('seatCount')) : null;
+      if (shouldInclude('excludedSeats')) {
+        const rawEx = String(fd.get('excludedSeats') || '').trim();
+        payload.excludedSeats = rawEx ? rawEx.split(/[,，\s]+/).map(Number).filter((n) => Number.isInteger(n) && n > 0) : null;
+      }
+      if (shouldInclude('managedSubjects')) {
+        const txt = String(fd.get('managedSubjects') || '').trim();
+        try { payload.managedSubjects = txt ? JSON.parse(txt) : null; }
+        catch { return toast('统一自定义科目 JSON 格式错误', true); }
+      }
+      if (shouldInclude('managedWords')) {
+        const txt = String(fd.get('managedWords') || '').trim();
+        try { payload.managedWords = txt ? JSON.parse(txt) : null; }
+        catch { return toast('统一常用词库 JSON 格式错误', true); }
+      }
+      const boolKeys = [
+        'autoStart', 'lockTheme', 'lockScale', 'lockStartupWindow', 'allowCardStudio', 'lockCardStyles',
+        'allowAiLab', 'allowVoiceAi', 'lockSubjects', 'allowClearDay', 'allowWipeData', 'allowMiniMode',
+        'allowLocalPlugins', 'allowNodePlugins', 'lockSettings', 'lockUnenroll', 'readOnlyMode',
+      ];
+      for (const k of boolKeys) {
+        if (shouldInclude(k)) payload[k] = fd.get(k) === 'on';
+      }
+      const sp = String(fd.get('settingsPin') || '').trim();
+      if (sp) payload.settingsPin = sp;
+      const lep = String(fd.get('localExitPin') || '').trim();
+      if (lep) payload.localExitPin = lep;
+
+      if (payload.readOnlyMode || payload.lockUnenroll) {
+        const ok = await confirmDanger({
+          title: '确认下发高影响锁定策略？',
+          impactText: `${countDevicesForScope(state.policyScope, state.policyTargetId)} 台终端`,
+          detail: '本次保存包含「只读展示模式」或「锁定退出集控权限」，将立即通过 SSE 推送生效。',
+          confirmLabel: '确认推送策略',
+        });
+        if (!ok) return;
+      }
+
+      const qs = new URLSearchParams({ scope: state.policyScope, targetId: state.policyTargetId });
       try {
-        const qs = new URLSearchParams({ scope: state.policyScope, targetId: state.policyTargetId });
-        await api(`/api/v1/admin/policies?${qs}`, { method: 'PUT', body: patch });
-        toast('集控策略已保存并实时推送至教室大屏');
+        const res = await api(`/api/v1/admin/policies?${qs}`, { method: 'PUT', body: payload });
+        toast(`策略 v${res.version} 已保存并实时推送`);
         loadTabData('policies');
       } catch (err) { toast(err.message, true); }
     };
   }
 
-  // Announcements handlers
-  const newAnn = document.getElementById('btn-new-ann');
-  if (newAnn) newAnn.onclick = () => openAnnouncementModal();
+  // Announcements & Commands tab
+  const btnAnn = document.getElementById('btn-new-ann');
+  if (btnAnn) btnAnn.onclick = () => openAnnouncementModal();
   document.querySelectorAll('[data-toggle-ann]').forEach((cb) => {
     cb.onchange = async () => {
       await api(`/api/v1/admin/announcements/${encodeURIComponent(cb.dataset.toggleAnn)}`, { method: 'PATCH', body: { enabled: cb.checked } });
-      toast(cb.checked ? '公告已启用并推送' : '公告已停用');
+      toast(cb.checked ? '公告已启用' : '公告已停用');
       loadTabData('announcements');
     };
   });
-  document.querySelectorAll('[data-del-ann]').forEach((btn) => {
-    btn.onclick = async () => {
-      await api(`/api/v1/admin/announcements/${encodeURIComponent(btn.dataset.delAnn)}`, { method: 'DELETE' });
+  document.querySelectorAll('[data-del-ann]').forEach((b) => {
+    b.onclick = async () => {
+      await api(`/api/v1/admin/announcements/${encodeURIComponent(b.dataset.delAnn)}`, { method: 'DELETE' });
       toast('公告已删除');
       loadTabData('announcements');
     };
   });
 
-  // Popup & Quick Commands
-  const popScope = document.getElementById('popup-scope');
-  const popTargetWrap = document.getElementById('popup-target-wrap');
-  const popTarget = document.getElementById('popup-target');
-  if (popScope) {
-    popScope.onchange = () => {
-      if (popScope.value === 'global') {
-        popTargetWrap.style.display = 'none';
-      } else {
-        popTargetWrap.style.display = '';
-        const list = popScope.value === 'class'
-          ? state.classes.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`)
-          : state.devices.map((d) => `<option value="${esc(d.id)}">${esc(d.name)} (${esc(d.className || '未分班')})</option>`);
-        popTarget.innerHTML = list.join('');
-      }
+  const pScope = document.getElementById('popup-scope');
+  if (pScope) {
+    const syncTargets = () => {
+      const wrap = document.getElementById('popup-target-wrap');
+      const sel = document.getElementById('popup-target');
+      if (pScope.value === 'global') { wrap.style.display = 'none'; return; }
+      wrap.style.display = '';
+      sel.innerHTML = pScope.value === 'class'
+        ? state.classes.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')
+        : state.devices.map((d) => `<option value="${esc(d.id)}">${esc(d.name)} (${esc(d.className || '未分班')})</option>`).join('');
     };
+    pScope.onchange = syncTargets;
   }
-  const popForm = document.getElementById('popup-form');
-  if (popForm) {
-    popForm.onsubmit = async (e) => {
+  const popupForm = document.getElementById('popup-form');
+  if (popupForm) {
+    popupForm.onsubmit = async (e) => {
       e.preventDefault();
-      const fd = new FormData(popForm);
+      const fd = new FormData(popupForm);
+      const scope = fd.get('scope');
+      const targetId = scope === 'global' ? '' : fd.get('targetId');
       try {
         await api('/api/v1/admin/commands', {
           method: 'POST',
           body: {
-            scope: fd.get('scope'),
-            targetId: fd.get('targetId') || '',
+            scope,
+            targetId,
             type: 'popup',
             payload: {
               title: fd.get('title'),
@@ -1463,152 +1888,201 @@ function bindEvents() {
             },
           },
         });
-        toast('远程弹窗已实时下发！');
-        popForm.reset();
-        loadTabData('commands');
+        toast('远程弹窗已通过签名通道推送至教室大屏');
+        popupForm.reset();
+        loadTabData('announcements');
       } catch (err) { toast(err.message, true); }
     };
   }
-  const qcmdType = document.getElementById('qcmd-type');
-  if (qcmdType) qcmdType.onchange = () => {
-    document.getElementById('qcmd-theme-wrap').style.display = qcmdType.value === 'set_theme' ? '' : 'none';
+  const qType = document.getElementById('qcmd-type');
+  if (qType) qType.onchange = () => {
+    document.getElementById('qcmd-theme-wrap').style.display = qType.value === 'set_theme' ? '' : 'none';
+    document.getElementById('qcmd-date-wrap').style.display = qType.value === 'clear_day' ? '' : 'none';
   };
-  const qcmdForm = document.getElementById('quick-cmd-form');
-  if (qcmdForm) {
-    qcmdForm.onsubmit = async (e) => {
+  const qForm = document.getElementById('quick-cmd-form');
+  if (qForm) {
+    qForm.onsubmit = async (e) => {
       e.preventDefault();
-      const fd = new FormData(qcmdForm);
+      const fd = new FormData(qForm);
+      const type = fd.get('type');
       const classId = fd.get('classId');
-      await api('/api/v1/admin/commands', {
-        method: 'POST',
-        body: {
-          scope: classId ? 'class' : 'global',
-          targetId: classId || '',
-          type: fd.get('type'),
-          payload: fd.get('type') === 'set_theme' ? { theme: fd.get('theme') } : {},
-        },
-      });
-      toast('运维指令已下发');
-      loadTabData('commands');
+      const scope = classId ? 'class' : 'global';
+      const payload = type === 'set_theme' ? { theme: fd.get('theme') } : type === 'clear_day' ? { date: fd.get('date') } : {};
+      if (type === 'clear_day') {
+        const ok = await confirmDanger({
+          title: '高危确认：清空指定日期作业',
+          impactText: `${countDevicesForScope(scope, classId)} 台终端 · 日期 ${payload.date}`,
+          detail: `该指令将清空目标设备在 ${payload.date} 的作业（不会波及其它日期），操作不可撤销。`,
+          confirmLabel: '确认清空该日作业',
+        });
+        if (!ok) return;
+      }
+      try {
+        await api('/api/v1/admin/commands', { method: 'POST', body: { scope, targetId: classId || '', type, payload } });
+        toast('运维指令已下发');
+        loadTabData('announcements');
+      } catch (err) { toast(err.message, true); }
     };
   }
 
-  // Plugins handlers
-  const startersBtn = document.getElementById('btn-install-starters');
-  if (startersBtn) startersBtn.onclick = async () => {
-    await api('/api/v1/admin/plugins/install-official', { method: 'POST' });
+  // Plugins tab
+  const btnStarters = document.getElementById('btn-install-starters');
+  if (btnStarters) btnStarters.onclick = async () => {
+    await api('/api/v1/admin/plugins/install-official', { method: 'POST', body: {} });
     toast('已上架官方集控插件模板');
     loadTabData('plugins');
   };
-  const upPlugBtn = document.getElementById('btn-upload-plugin');
-  if (upPlugBtn) upPlugBtn.onclick = () => openUploadPluginModal();
-  document.querySelectorAll('[data-assign-plugin]').forEach((btn) => {
-    btn.onclick = () => openAssignPluginModal(state.plugins.find((p) => p.id === btn.dataset.assignPlugin));
+  const btnUpPlug = document.getElementById('btn-upload-plugin');
+  if (btnUpPlug) btnUpPlug.onclick = () => openUploadPluginModal();
+  document.querySelectorAll('[data-assign-plugin]').forEach((b) => {
+    b.onclick = () => {
+      const p = state.plugins.find((x) => x.id === b.dataset.assignPlugin);
+      if (p) openAssignPluginModal(p);
+    };
   });
-  document.querySelectorAll('[data-del-plugin]').forEach((btn) => {
-    btn.onclick = async () => {
-      if (!confirm('确认从集控仓库移除此插件？')) return;
-      await api(`/api/v1/admin/plugins/${encodeURIComponent(btn.dataset.delPlugin)}`, { method: 'DELETE' });
+  document.querySelectorAll('[data-toggle-node]').forEach((b) => {
+    b.onclick = async () => {
+      const allow = b.dataset.curNode !== '1';
+      if (allow) {
+        const ok = await confirmDanger({
+          title: '安全确认：审批插件 Node 脚本执行权',
+          impactText: `插件 ${b.dataset.toggleNode}`,
+          detail: '批准后，已在策略开启「允许 Node 插件」的教室终端将运行该插件内含的 Node 脚本。请确认已审计其源码！',
+          confirmLabel: '确认批准',
+        });
+        if (!ok) return;
+      }
+      await api(`/api/v1/admin/plugins/${encodeURIComponent(b.dataset.toggleNode)}/node-policy`, { method: 'PUT', body: { allowNode: allow } });
+      toast(allow ? '已批准该插件的 Node 执行权限' : '已撤回该插件的 Node 执行权限');
+      loadTabData('plugins');
+    };
+  });
+  document.querySelectorAll('[data-del-plugin]').forEach((b) => {
+    b.onclick = async () => {
+      const ok = await confirmDanger({
+        title: '确认移除托管插件？',
+        impactText: `插件 ${b.dataset.delPlugin}`,
+        detail: '移除后，各教室终端同步状态时将自动卸载该集控插件。',
+        confirmLabel: '确认移除',
+      });
+      if (!ok) return;
+      await api(`/api/v1/admin/plugins/${encodeURIComponent(b.dataset.delPlugin)}`, { method: 'DELETE' });
       toast('插件已移除');
       loadTabData('plugins');
     };
   });
 
-  // Updates handlers
+  // Updates tab
   const updMode = document.getElementById('upd-mode-sel');
   if (updMode) updMode.onchange = () => {
-    document.getElementById('upd-pinned-wrap').style.display = updMode.value === 'pinned' ? '' : 'none';
+    document.getElementById('upd-pinned-wrap').style.display = (updMode.value === 'pinned' || updMode.value === 'rollback') ? '' : 'none';
+  };
+  const updScope = document.getElementById('upd-scope-sel');
+  if (updScope) updScope.onchange = () => {
+    document.getElementById('upd-classes-wrap').style.display = updScope.value === 'classes' ? '' : 'none';
   };
   const updForm = document.getElementById('update-policy-form');
   if (updForm) {
     updForm.onsubmit = async (e) => {
       e.preventDefault();
       const fd = new FormData(updForm);
-      await api('/api/v1/admin/updates/policy', {
-        method: 'PUT',
-        body: {
-          mode: fd.get('mode'),
-          targetVersion: fd.get('targetVersion') || '',
-          mirrorPrefix: fd.get('mirrorPrefix') || '',
-          message: fd.get('message') || '',
-          preferServerDownload: fd.get('preferServerDownload') === 'on',
-          includePreRelease: fd.get('includePreRelease') === 'on',
-        },
-      });
-      toast('强制更新策略已保存并推送至设备');
-      loadTabData('updates');
+      const mode = fd.get('mode');
+      const scope = fd.get('scope');
+      const targetClassIds = fd.getAll('targetClassIds').map(String);
+      const affected = scope === 'global'
+        ? state.devices.length
+        : state.devices.filter((d) => targetClassIds.includes(d.classId)).length;
+      if (mode !== 'off') {
+        const ok = await confirmDanger({
+          title: '确认下发更新策略？',
+          impactText: `${scope === 'global' ? '全校' : `${targetClassIds.length} 个班级`}（预计 ${affected} 台终端）`,
+          detail: `模式：${mode}，目标版本：${fd.get('targetVersion') || '最新正式版'}。`,
+          confirmLabel: '确认下发',
+        });
+        if (!ok) return;
+      }
+      try {
+        await api('/api/v1/admin/updates/policy', {
+          method: 'PUT',
+          body: {
+            mode,
+            targetVersion: fd.get('targetVersion'),
+            scope,
+            targetClassIds,
+            mirrorPrefix: fd.get('mirrorPrefix'),
+            message: fd.get('message'),
+            preferServerDownload: fd.get('preferServerDownload') === 'on',
+            allowSkip: fd.get('allowSkip') === 'on',
+            includePreRelease: fd.get('includePreRelease') === 'on',
+          },
+        });
+        toast('版本更新策略已保存并推送');
+        loadTabData('updates');
+      } catch (err) { toast(err.message, true); }
     };
   }
   const syncGh = document.getElementById('btn-sync-gh');
   if (syncGh) syncGh.onclick = async () => {
     syncGh.disabled = true;
     try {
-      const r = await api('/api/v1/admin/updates/sync-github', { method: 'POST' });
-      toast(`已同步 ${r.syncedCount} 个 GitHub 版本`);
+      const res = await api('/api/v1/admin/updates/sync-github', { method: 'POST', body: {} });
+      toast(`已同步 ${res.syncedCount} 个 GitHub Releases`);
       loadTabData('updates');
     } catch (err) { toast(err.message, true); syncGh.disabled = false; }
   };
   const upPkg = document.getElementById('btn-upload-pkg');
   if (upPkg) upPkg.onclick = () => openUploadPackageModal();
-  document.querySelectorAll('[data-pin-ver]').forEach((btn) => {
-    btn.onclick = async () => {
+  document.querySelectorAll('[data-pin-ver]').forEach((b) => {
+    b.onclick = async () => {
+      const mode = b.dataset.pinMode || 'pinned';
+      const ok = await confirmDanger({
+        title: mode === 'rollback' ? '确认回滚全校版本？' : '确认强制指定版本？',
+        impactText: `目标版本 v${b.dataset.pinVer}（全校 ${state.devices.length} 台设备）`,
+        detail: '下发后所有受管教室端将按此目标版本执行升级或回滚。',
+        confirmLabel: '确认下发',
+      });
+      if (!ok) return;
       await api('/api/v1/admin/updates/policy', {
         method: 'PUT',
-        body: { mode: 'pinned', targetVersion: btn.dataset.pinVer, targetTag: btn.dataset.pinTag },
+        body: { mode, targetVersion: b.dataset.pinVer, targetTag: b.dataset.pinTag },
       });
-      toast(`已开启强制指定更新到 v${btn.dataset.pinVer}`);
+      toast(`已下发目标版本 v${b.dataset.pinVer}`);
       loadTabData('updates');
     };
   });
-  document.querySelectorAll('[data-cache-asset]').forEach((btn) => {
-    btn.onclick = async () => {
+  document.querySelectorAll('[data-cache-asset]').forEach((b) => {
+    b.onclick = async () => {
       try {
-        await api('/api/v1/admin/updates/cache-asset', { method: 'POST', body: { assetId: btn.dataset.cacheAsset } });
-        toast('已开始在集控服务器后台下载缓存安装包');
-        loadTabData('updates');
-        const poll = setInterval(async () => {
-          if (state.tab !== 'updates') return clearInterval(poll);
-          state.updatesData = await api('/api/v1/admin/updates/policy');
-          render();
-          const stillDl = state.updatesData.releases.some((r) => r.assets.some((a) => a.downloadProgress?.status === 'downloading'));
-          if (!stillDl) clearInterval(poll);
-        }, 1800);
+        await api('/api/v1/admin/updates/cache-asset', { method: 'POST', body: { assetId: b.dataset.cacheAsset } });
+        toast('已开始拉取并校验 SHA-256，请稍候刷新进度');
+        setTimeout(() => loadTabData('updates'), 1200);
       } catch (err) { toast(err.message, true); }
     };
   });
-  document.querySelectorAll('[data-del-asset]').forEach((btn) => {
-    btn.onclick = async () => {
-      await api(`/api/v1/admin/updates/assets/${encodeURIComponent(btn.dataset.delAsset)}`, { method: 'DELETE' });
-      toast('已清理服务器缓存包');
+  document.querySelectorAll('[data-del-asset]').forEach((b) => {
+    b.onclick = async () => {
+      await api(`/api/v1/admin/updates/assets/${encodeURIComponent(b.dataset.delAsset)}`, { method: 'DELETE' });
+      toast('已清理服务器安装包缓存');
       loadTabData('updates');
     };
   });
 
-  // AI handlers
-  const testAi = document.getElementById('btn-test-ai');
-  if (testAi) testAi.onclick = async () => {
-    testAi.disabled = true;
-    try {
-      const r = await api('/api/v1/admin/ai/test', { method: 'POST' });
-      toast(`AI 代理连通正常：${r.reply}`);
-    } catch (err) { toast(err.message, true); }
-    testAi.disabled = false;
-  };
+  // AI tab
   const addLlm = document.getElementById('btn-add-llm');
   if (addLlm) addLlm.onclick = () => {
-    state.aiConfig.llmProviders = [...(state.aiConfig.llmProviders || []), { name: '新 LLM 线路', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', apiKey: '', enabled: true }];
+    state.aiConfig.llmProviders = [...(state.aiConfig.llmProviders || []), { id: 'llm_' + Date.now(), name: '新对话线路', baseUrl: '', model: '', apiKey: '' }];
     render();
   };
   const addAsr = document.getElementById('btn-add-asr');
   if (addAsr) addAsr.onclick = () => {
-    state.aiConfig.asrProviders = [...(state.aiConfig.asrProviders || []), { name: '新 ASR 线路', baseUrl: 'https://api.openai.com/v1', model: 'whisper-1', apiKey: '', enabled: true }];
+    state.aiConfig.asrProviders = [...(state.aiConfig.asrProviders || []), { id: 'asr_' + Date.now(), name: '新语音线路', baseUrl: '', model: 'whisper-1', apiKey: '' }];
     render();
   };
-  document.querySelectorAll('[data-rm-prov]').forEach((btn) => {
-    btn.onclick = () => {
-      const [kind, idxStr] = btn.dataset.rmProv.split(':');
-      const key = kind === 'llm' ? 'llmProviders' : 'asrProviders';
-      state.aiConfig[key].splice(Number(idxStr), 1);
+  document.querySelectorAll('[data-rm-prov]').forEach((b) => {
+    b.onclick = () => {
+      const [kind, idx] = b.dataset.rmProv.split(':');
+      const arr = kind === 'llm' ? state.aiConfig.llmProviders : state.aiConfig.asrProviders;
+      arr.splice(Number(idx), 1);
       render();
     };
   });
@@ -1617,89 +2091,158 @@ function bindEvents() {
     aiForm.onsubmit = async (e) => {
       e.preventDefault();
       const fd = new FormData(aiForm);
-      const collect = (kind) => [...document.querySelectorAll(`[data-prov-row="${kind}"]`)].map((row, i) => {
-        const orig = (kind === 'llm' ? state.aiConfig.llmProviders : state.aiConfig.asrProviders)[i] || {};
-        return {
-          id: orig.id,
-          name: row.querySelector('[data-k="name"]').value,
-          baseUrl: row.querySelector('[data-k="baseUrl"]').value,
-          model: row.querySelector('[data-k="model"]').value,
-          apiKey: row.querySelector('[data-k="apiKey"]').value,
-          enabled: true,
-        };
-      });
+      const collect = (kind) =>
+        [...document.querySelectorAll(`[data-prov-row="${kind}"]`)].map((row, idx) => ({
+          id: (kind === 'llm' ? state.aiConfig.llmProviders : state.aiConfig.asrProviders)?.[idx]?.id || `${kind}_${idx}`,
+          name: row.querySelector('[data-k="name"]').value.trim(),
+          baseUrl: row.querySelector('[data-k="baseUrl"]').value.trim(),
+          model: row.querySelector('[data-k="model"]').value.trim(),
+          apiKey: row.querySelector('[data-k="apiKey"]').value.trim(),
+        }));
+      const rawGlm = String(fd.get('glmKey') || '').trim();
       try {
         await api('/api/v1/admin/ai/config', {
           method: 'PUT',
           body: {
             enabled: fd.get('enabled') === 'on',
             useGlmFree: fd.get('useGlmFree') === 'on',
-            glmKey: fd.get('glmKey'),
+            ...(rawGlm ? { glmKey: rawGlm } : {}),
             dailyQuotaPerClass: Number(fd.get('dailyQuotaPerClass') || 0),
+            maxPerDevicePerMin: Number(fd.get('maxPerDevicePerMin') || 20),
+            maxPerClassPerMin: Number(fd.get('maxPerClassPerMin') || 45),
             llmProviders: collect('llm'),
             asrProviders: collect('asr'),
           },
         });
-        toast('AI 集中代理配置已保存');
+        toast('AI 集中代理配置已保存并热生效');
         loadTabData('ai');
       } catch (err) { toast(err.message, true); }
     };
   }
+  const testAi = document.getElementById('btn-test-ai');
+  if (testAi) testAi.onclick = async () => {
+    testAi.disabled = true;
+    try {
+      const res = await api('/api/v1/admin/ai/test', { method: 'POST', body: {} });
+      toast(`AI 代理连通正常：${res.reply}`);
+    } catch (err) { toast(err.message, true); }
+    finally { testAi.disabled = false; }
+  };
 
-  // System Org form
+  // System & Backup tab
   const orgForm = document.getElementById('org-form');
   if (orgForm) {
     orgForm.onsubmit = async (e) => {
       e.preventDefault();
       const fd = new FormData(orgForm);
+      const body = {
+        name: fd.get('name'),
+        subtitle: fd.get('subtitle'),
+        defaultTheme: fd.get('defaultTheme'),
+        publicWindowDays: Number(fd.get('publicWindowDays') || 7),
+        allowPairingCode: fd.get('allowPairingCode') === 'on',
+        allowClassJoinCode: fd.get('allowClassJoinCode') === 'on',
+        allowAutoProvision: fd.get('allowAutoProvision') === 'on',
+      };
+      if (String(fd.get('unenrollCode') || '').trim()) body.unenrollCode = fd.get('unenrollCode');
       try {
-        const body = {
-          name: fd.get('name'),
-          subtitle: fd.get('subtitle'),
-          defaultTheme: fd.get('defaultTheme'),
-          allowPairingCode: fd.get('allowPairingCode') === 'on',
-          allowClassJoinCode: fd.get('allowClassJoinCode') === 'on',
-          autoApprove: fd.get('autoApprove') === 'on',
-        };
-        if (fd.get('unenrollCode')) body.unenrollCode = fd.get('unenrollCode');
-        if (fd.get('newPassword')) body.newPassword = fd.get('newPassword');
         await api('/api/v1/admin/org', { method: 'PUT', body });
         state.status.orgName = body.name;
-        toast('系统设置已保存');
+        toast('基础设置已保存');
         loadTabData('system');
       } catch (err) { toast(err.message, true); }
     };
   }
+
+  const pwdForm = document.getElementById('pwd-change-form');
+  if (pwdForm) {
+    pwdForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(pwdForm);
+      try {
+        await api('/api/v1/admin/password', {
+          method: 'POST',
+          body: { currentPassword: fd.get('currentPassword'), newPassword: fd.get('newPassword') },
+        });
+        pwdForm.reset();
+        toast('密码已更新，其余旧登录会话已全部吊销');
+      } catch (err) { toast(err.message, true); }
+    };
+  }
+
+  const restoreInput = document.getElementById('restore-backup-input');
+  if (restoreInput) {
+    restoreInput.onchange = async () => {
+      const file = restoreInput.files?.[0];
+      if (!file) return;
+      const ok = await confirmDanger({
+        title: '高危确认：从全量备份包恢复数据库',
+        impactText: `文件「${file.name}」将覆盖当前全校数据`,
+        detail: '恢复过程采用事务原子替换，完成后请刷新页面确认最新班级、策略与设备数据。',
+        confirmLabel: '确认恢复数据',
+      });
+      if (!ok) { restoreInput.value = ''; return; }
+      try {
+        const buf = await file.arrayBuffer();
+        const res = await api('/api/v1/admin/restore', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: buf,
+        });
+        toast(`备份恢复成功（导出时间 ${res.exportedAt || ''}）`);
+        loadTabData('system');
+      } catch (err) { toast(err.message, true); }
+      finally { restoreInput.value = ''; }
+    };
+  }
+
+  const btnCleanup = document.getElementById('btn-run-cleanup');
+  if (btnCleanup) btnCleanup.onclick = async () => {
+    try {
+      const res = await api('/api/v1/admin/maintenance/cleanup', { method: 'POST', body: { pruneUpdates: true, keepVersions: 3 } });
+      toast(`清理完成，释放旧安装包 ${fmtBytes(res.pruned?.freedBytes || 0)}`);
+      loadTabData('system');
+    } catch (err) { toast(err.message, true); }
+  };
 }
 
+// ============================================================
+// Modals
+// ============================================================
 function openClassModal(existing = null) {
-  openModal(existing ? '编辑班级' : '新建班级', `
+  openModal(existing ? `编辑班级 · ${existing.name}` : '新建班级', `
     <form id="cls-modal-form">
-      <div class="field"><label>班级名称 *</label><input type="text" name="name" required value="${esc(existing?.name || '')}" placeholder="例如：高二(3)班" /></div>
-      <div class="field"><label>所属年级</label><input type="text" name="grade" value="${esc(existing?.grade || '')}" placeholder="例如：高二" /></div>
+      <div class="field"><label>班级名称 *</label><input type="text" name="name" required value="${esc(existing?.name || '')}" placeholder="例如：高一(5)班" /></div>
+      <div class="field"><label>所属年级</label><input type="text" name="grade" value="${esc(existing?.grade || '')}" placeholder="例如：高一年级" /></div>
+      <div class="form-row">
+        <div class="field"><label>只读码（6-32位，留空自动生成）</label><input type="text" name="readCode" value="${esc(existing?.readCode || '')}" /></div>
+        <div class="field"><label>编辑码（6-32位，留空自动生成）</label><input type="text" name="editCode" value="${esc(existing?.editCode || '')}" /></div>
+        <div class="field"><label>教室绑定码（6-32位，留空自动生成）</label><input type="text" name="enrollCode" value="${esc(existing?.enrollCode || '')}" /></div>
+      </div>
       <div class="switch-row">
-        <div><div class="switch-title">开启网页版公开只读看板</div><div class="switch-sub">家长与学生打开网页即可查看作业，修改仍需授权码</div></div>
-        <label class="md-switch"><input type="checkbox" name="publicRead" ${existing ? (existing.publicRead ? 'checked' : '') : 'checked'} /><span class="md-switch-track"></span></label>
+        <div><div class="switch-title">允许公开摘要浏览（仅展示近 7 天作业，绝不含缺交座号与备注）</div><div class="switch-sub">默认关闭以保护班级隐私</div></div>
+        <label class="md-switch"><input type="checkbox" name="publicRead" ${existing?.publicRead ? 'checked' : ''} /><span class="md-switch-track"></span></label>
       </div>
-      <div class="modal-actions">
-        <button type="submit" class="btn filled">${existing ? '保存修改' : '创建班级'}</button>
-      </div>
+      <div class="modal-actions"><button type="submit" class="btn filled">${existing ? '保存修改' : '创建班级'}</button></div>
     </form>
   `, {
     onMount: (close) => {
       document.getElementById('cls-modal-form').onsubmit = async (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
-        const body = { name: fd.get('name'), grade: fd.get('grade'), publicRead: fd.get('publicRead') === 'on' };
+        const body = {
+          name: fd.get('name'),
+          grade: fd.get('grade'),
+          readCode: String(fd.get('readCode') || '').trim(),
+          editCode: String(fd.get('editCode') || '').trim(),
+          enrollCode: String(fd.get('enrollCode') || '').trim(),
+          publicRead: fd.get('publicRead') === 'on',
+        };
         try {
-          if (existing) {
-            await api(`/api/v1/admin/classes/${encodeURIComponent(existing.id)}`, { method: 'PATCH', body });
-            toast('班级信息已更新');
-          } else {
-            await api('/api/v1/admin/classes', { method: 'POST', body });
-            toast('新班级已创建');
-          }
+          if (existing) await api(`/api/v1/admin/classes/${encodeURIComponent(existing.id)}`, { method: 'PATCH', body });
+          else await api('/api/v1/admin/classes', { method: 'POST', body });
           close();
+          toast(existing ? '班级已更新' : '班级已创建');
           loadTabData('classes');
         } catch (err) { toast(err.message, true); }
       };
@@ -1707,20 +2250,156 @@ function openClassModal(existing = null) {
   });
 }
 
-function openInviteModal() {
-  openModal('生成一键接入邀请', `
-    <form id="inv-modal-form">
-      <div class="field"><label>备注名称</label><input type="text" name="label" placeholder="例如：高一年级批量装机" /></div>
+function openImportLegacyModal(cls) {
+  openModal(`导入旧版 homework.json → ${cls.name}`, `
+    <div class="muted" style="font-size:13px;margin-bottom:12px">系统将自动清洗异常条目与缺交字段，确保旧版数据安全平滑迁入集控班级。</div>
+    <form id="imp-legacy-form">
+      <div class="field"><label>选择 homework.json 文件</label><input type="file" id="imp-file" accept=".json" required /></div>
+      <div class="modal-actions"><button type="submit" class="btn filled">开始清洗并导入</button></div>
+    </form>
+  `, {
+    onMount: (close) => {
+      document.getElementById('imp-legacy-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const file = document.getElementById('imp-file').files?.[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          const res = await api(`/api/v1/admin/classes/${encodeURIComponent(cls.id)}/import-legacy`, { method: 'POST', body: parsed });
+          close();
+          toast(`导入完成（共 ${res.daysCount} 天记录，清洗提示 ${res.warnings.length} 条）`);
+          loadTabData('classes');
+        } catch (err) { toast(err.message, true); }
+      };
+    },
+  });
+}
+
+function openArchiveOldModal(cls) {
+  openModal(`按学期归档历史数据 · ${cls.name}`, `
+    <div class="muted" style="font-size:13px;margin-bottom:12px">将指定日期之前的旧作业移入归档库，释放活动看板空间（避免接近 8 MiB 单班上限）。</div>
+    <form id="arc-old-form">
+      <div class="field"><label>归档此日期之前的作业 *</label><input type="date" name="beforeDate" required value="${todayIso()}" /></div>
+      <div class="field"><label>学期标签（可选）</label><input type="text" name="label" placeholder="例如：2026年秋季学期" /></div>
+      <div class="modal-actions"><button type="submit" class="btn filled">执行归档</button></div>
+    </form>
+  `, {
+    onMount: (close) => {
+      document.getElementById('arc-old-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        try {
+          const res = await api(`/api/v1/admin/classes/${encodeURIComponent(cls.id)}/archive-old`, {
+            method: 'POST',
+            body: { beforeDate: fd.get('beforeDate'), label: fd.get('label') },
+          });
+          close();
+          toast(res.archivedDaysCount ? `已归档 ${res.archivedDaysCount} 天历史数据` : (res.message || '无符合条件的数据'));
+          loadTabData('classes');
+        } catch (err) { toast(err.message, true); }
+      };
+    },
+  });
+}
+
+function openProvisioningRuleModal() {
+  openModal('新增 MAC / IP 自动分班规则', `
+    <form id="prov-rule-form">
       <div class="field">
-        <label>预绑定班级（选「全校自选」则客户端连接时自行选择班级）</label>
-        <select name="classId">
-          <option value="">全校自选班级</option>
+        <label>目标班级 *</label>
+        <select name="classId" required>
           ${state.classes.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
         </select>
       </div>
       <div class="form-row">
-        <div class="field"><label>最大使用次数（0 为不限）</label><input type="number" name="maxUses" min="0" value="0" /></div>
-        <div class="field"><label>有效期（小时，0 为永久有效）</label><input type="number" name="expiresHours" min="0" value="72" /></div>
+        <div class="field">
+          <label>匹配方式</label>
+          <select name="matchType">
+            <option value="mac">网卡 MAC 地址（最精准）</option>
+            <option value="ip">固定 IP 地址</option>
+            <option value="cidr">局域网段 CIDR（如 10.10.2.0/24）</option>
+            <option value="hostname">主机名前缀（支持 * 通配）</option>
+          </select>
+        </div>
+        <div class="field"><label>匹配值 *</label><input type="text" name="pattern" required placeholder="例如 AA:BB:CC:DD:EE:FF" /></div>
+      </div>
+      <div class="field"><label>自动命名模板（可选）</label><input type="text" name="deviceNameTemplate" placeholder="例如：高一(1)班 一体机" /></div>
+      <div class="modal-actions"><button type="submit" class="btn filled">保存规则</button></div>
+    </form>
+  `, {
+    onMount: (close) => {
+      document.getElementById('prov-rule-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        try {
+          await api('/api/v1/admin/provisioning-rules', {
+            method: 'POST',
+            body: {
+              classId: fd.get('classId'),
+              matchType: fd.get('matchType'),
+              pattern: fd.get('pattern'),
+              deviceNameTemplate: fd.get('deviceNameTemplate'),
+            },
+          });
+          close();
+          toast('已添加自动分班规则');
+          loadTabData('devices');
+        } catch (err) { toast(err.message, true); }
+      };
+    },
+  });
+}
+
+async function openPolicyHistoryModal() {
+  const qs = new URLSearchParams({ scope: state.policyScope, targetId: state.policyTargetId });
+  try {
+    const history = await api(`/api/v1/admin/policies/history?${qs}`);
+    openModal('策略变更历史与一键回滚', history.length === 0
+      ? '<div class="empty-state">当前层级尚无历史策略快照</div>'
+      : `<div class="table-wrap"><table class="md-table">
+          <thead><tr><th>版本</th><th>时间</th><th>操作人</th><th>备注</th><th>操作</th></tr></thead>
+          <tbody>
+            ${history.map((h) => `
+              <tr>
+                <td><span class="chip">v${h.version}</span></td>
+                <td class="muted tabular" style="font-size:12px">${fmtTime(h.createdAt)}</td>
+                <td>${esc(h.actor)}</td>
+                <td class="muted">${esc(h.note || Object.keys(h.patch || {}).slice(0, 3).join(', ') || '—')}</td>
+                <td><button class="btn tonal sm" data-rb-hist="${esc(h.id)}">回滚至此版</button></td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table></div>`, {
+      wide: true,
+      onMount: (close) => {
+        document.querySelectorAll('[data-rb-hist]').forEach((b) => {
+          b.onclick = async () => {
+            await api('/api/v1/admin/policies/rollback', { method: 'POST', body: { historyId: b.dataset.rbHist } });
+            close();
+            toast('策略已成功回滚并推送至终端');
+            loadTabData('policies');
+          };
+        });
+      },
+    });
+  } catch (err) { toast(err.message, true); }
+}
+
+function openInviteModal() {
+  openModal('生成一键接入邀请串', `
+    <form id="inv-modal-form">
+      <div class="field"><label>邀请备注</label><input type="text" name="label" placeholder="例如：高一年级批量部署" /></div>
+      <div class="field">
+        <label>绑定目标班级</label>
+        <select name="classId">
+          <option value="">全校通用（教室端自选班级）</option>
+          ${state.classes.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="form-row">
+        <div class="field"><label>最大可用次数（0 为不限）</label><input type="number" name="maxUses" min="0" value="0" /></div>
+        <div class="field"><label>有效期（小时，0 为永久）</label><input type="number" name="expiresHours" min="0" value="168" /></div>
       </div>
       <div class="modal-actions"><button type="submit" class="btn filled">生成接入邀请</button></div>
     </form>
@@ -1735,7 +2414,7 @@ function openInviteModal() {
             body: { label: fd.get('label'), classId: fd.get('classId') || null, maxUses: Number(fd.get('maxUses') || 0), expiresHours: Number(fd.get('expiresHours') || 0), serverUrl: location.origin },
           });
           close();
-          await copyText(created.joinBundle, '邀请已生成，ZYT1 一键接入串已复制！');
+          await copyText(created.joinBundle, '邀请串已生成并自动复制到剪贴板');
           loadTabData('devices');
         } catch (err) { toast(err.message, true); }
       };
@@ -1744,9 +2423,8 @@ function openInviteModal() {
 }
 
 function openDeviceEditModal(dev) {
-  if (!dev) return;
-  openModal('编辑设备与改绑班级', `
-    <form id="dev-modal-form">
+  openModal(`编辑教室终端 · ${dev.name}`, `
+    <form id="dev-edit-form">
       <div class="field"><label>设备显示名称</label><input type="text" name="name" required value="${esc(dev.name)}" /></div>
       <div class="field">
         <label>所属班级</label>
@@ -1754,16 +2432,16 @@ function openDeviceEditModal(dev) {
           ${state.classes.map((c) => `<option value="${esc(c.id)}" ${dev.classId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
         </select>
       </div>
-      <div class="modal-actions"><button type="submit" class="btn filled">保存</button></div>
+      <div class="modal-actions"><button type="submit" class="btn filled">保存并推送</button></div>
     </form>
   `, {
     onMount: (close) => {
-      document.getElementById('dev-modal-form').onsubmit = async (e) => {
+      document.getElementById('dev-edit-form').onsubmit = async (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
         await api(`/api/v1/admin/devices/${encodeURIComponent(dev.id)}`, { method: 'PATCH', body: { name: fd.get('name'), classId: fd.get('classId') } });
-        toast('设备信息已更新');
         close();
+        toast('设备信息已更新');
         loadTabData('devices');
       };
     },
@@ -1776,8 +2454,8 @@ function openAnnouncementModal() {
       <div class="form-row">
         <div class="field">
           <label>投放范围</label>
-          <select name="scope" id="ann-scope-sel">
-            <option value="global">全校所有班级</option>
+          <select name="scope" id="ann-scope">
+            <option value="global">全校所有设备</option>
             <option value="class">指定班级</option>
           </select>
         </div>
@@ -1786,37 +2464,34 @@ function openAnnouncementModal() {
           <select name="targetId">${state.classes.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select>
         </div>
       </div>
-      <div class="field"><label>顶部滚动单行文案 *</label><input type="text" name="text" required placeholder="例如：本周五下午第三节召开全校期中表彰大会，请提前做好教室卫生。" /></div>
-      <div class="field"><label>点击展开详情（可选）</label><textarea name="detail" placeholder="点击公告条时弹出的完整说明…"></textarea></div>
+      <div class="field"><label>滚动公告文案 *</label><input type="text" name="text" required placeholder="例如：本周五下午 15:00 全校大扫除，请各班提前整理好作业本。" /></div>
+      <div class="field"><label>点击展开详情（可选）</label><textarea name="detail" placeholder="补充说明…"></textarea></div>
       <div class="form-row">
         <div class="field">
           <label>色调级别</label>
           <select name="tone">
-            <option value="info">通知蓝绿 (info)</option>
-            <option value="success">喜报绿 (success)</option>
-            <option value="warning">提醒琥珀 (warning)</option>
-            <option value="urgent">紧急红 (urgent)</option>
+            <option value="info">普通通知（浅青）</option>
+            <option value="success">喜报/完成（翠绿）</option>
+            <option value="warning">重要提醒（琥珀）</option>
+            <option value="urgent">紧急公告（醒目红）</option>
           </select>
         </div>
         <div class="field">
           <label>滚动速度</label>
           <select name="speed">
             <option value="slow">慢速</option>
-            <option value="normal" selected>标准</option>
+            <option value="normal" selected>适中</option>
             <option value="fast">快速</option>
           </select>
         </div>
       </div>
-      <div class="switch-row">
-        <div><div class="switch-title">允许教室端临时收起</div></div>
-        <label class="md-switch"><input type="checkbox" name="closable" /><span class="md-switch-track"></span></label>
-      </div>
-      <div class="modal-actions"><button type="submit" class="btn filled">发布并实时推送</button></div>
+      <div class="modal-actions"><button type="submit" class="btn filled">立即发布</button></div>
     </form>
   `, {
     onMount: (close) => {
-      const sel = document.getElementById('ann-scope-sel');
-      sel.onchange = () => { document.getElementById('ann-cls-wrap').style.display = sel.value === 'class' ? '' : 'none'; };
+      document.getElementById('ann-scope').onchange = (e) => {
+        document.getElementById('ann-cls-wrap').style.display = e.target.value === 'class' ? '' : 'none';
+      };
       document.getElementById('ann-modal-form').onsubmit = async (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
@@ -1824,16 +2499,15 @@ function openAnnouncementModal() {
           method: 'POST',
           body: {
             scope: fd.get('scope'),
-            targetId: fd.get('targetId') || '',
+            targetId: fd.get('scope') === 'class' ? fd.get('targetId') : '',
             text: fd.get('text'),
-            detail: fd.get('detail') || '',
+            detail: fd.get('detail'),
             tone: fd.get('tone'),
             speed: fd.get('speed'),
-            closable: fd.get('closable') === 'on',
           },
         });
-        toast('公告已发布并同步到所有教室');
         close();
+        toast('顶部滚动公告已发布');
         loadTabData('announcements');
       };
     },
@@ -1844,143 +2518,158 @@ function openUploadPluginModal() {
   openModal('上传集控插件包', `
     <form id="plug-up-form">
       <div class="field">
-        <label>选择插件文件（.ztplugin.json 或 manifest.json）</label>
-        <input type="file" id="plug-file-input" accept=".json" />
+        <label>选择 .ztplugin.json 或 manifest.json 文件</label>
+        <input type="file" id="plug-file-in" accept=".json" />
       </div>
       <div class="field">
-        <label>或直接粘贴插件 Manifest / Bundle JSON *</label>
-        <textarea name="rawJson" id="plug-raw-json" rows="9" required placeholder='{"id":"school.my-plugin","name":"自定义插件","version":"1.0.0","author":"信息中心","permissions":["dock:capsule"],"dockCapsules":[...]}'></textarea>
+        <label>或直接粘贴 JSON 内容</label>
+        <textarea name="json" id="plug-json-ta" rows="8" placeholder='{"schemaVersion":2,"id":"school.my-plugin","name":"插件名称","version":"1.0.0","permissions":["homework:read","dock:page"]}'></textarea>
       </div>
-      <div class="modal-actions"><button type="submit" class="btn filled">上传到集控插件仓库</button></div>
+      <div class="modal-actions"><button type="submit" class="btn filled">校验并上传至仓库</button></div>
     </form>
   `, {
-    wide: true,
     onMount: (close) => {
-      document.getElementById('plug-file-input').onchange = async (e) => {
+      document.getElementById('plug-file-in').onchange = async (e) => {
         const f = e.target.files?.[0];
-        if (f) document.getElementById('plug-raw-json').value = await f.text();
+        if (f) document.getElementById('plug-json-ta').value = await f.text();
       };
       document.getElementById('plug-up-form').onsubmit = async (e) => {
         e.preventDefault();
         try {
-          const parsed = JSON.parse(document.getElementById('plug-raw-json').value);
+          const parsed = JSON.parse(document.getElementById('plug-json-ta').value);
           await api('/api/v1/admin/plugins', { method: 'POST', body: parsed });
-          toast('插件已上传到仓库');
           close();
+          toast('插件已签名并上传至托管仓库');
           loadTabData('plugins');
-        } catch (err) { toast(`插件 JSON 无效：${err.message}`, true); }
+        } catch (err) { toast(err.message || 'JSON 解析失败', true); }
       };
     },
   });
 }
 
 function openAssignPluginModal(plugin) {
-  if (!plugin) return;
-  const globalA = plugin.assignments.find((a) => a.scope === 'global');
+  const existingGlobal = plugin.assignments.find((a) => a.scope === 'global');
+  const existingClassIds = new Set(plugin.assignments.filter((a) => a.scope === 'class').map((a) => a.targetId));
+  const settingsSchema = Array.isArray(plugin.manifest?.settings) ? plugin.manifest.settings : [];
+  const curPreset = existingGlobal?.presetSettings || plugin.assignments[0]?.presetSettings || {};
+
   openModal(`配置插件分发 · ${plugin.name}`, `
     <form id="plug-assign-form">
       <div class="form-row">
         <div class="field">
-          <label>下发范围</label>
+          <label>分发范围</label>
           <select name="scope" id="pa-scope">
-            <option value="global" ${!globalA || globalA.scope === 'global' ? 'selected' : ''}>全校所有设备</option>
-            <option value="class">指定班级</option>
+            <option value="none" ${plugin.assignments.length === 0 ? 'selected' : ''}>暂不分发（自动卸载）</option>
+            <option value="global" ${existingGlobal ? 'selected' : ''}>全校所有设备</option>
+            <option value="classes" ${!existingGlobal && existingClassIds.size ? 'selected' : ''}>指定班级</option>
           </select>
         </div>
-        <div class="field" id="pa-cls-wrap" style="display:none">
-          <label>目标班级</label>
-          <select name="targetId">${state.classes.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select>
+        <div class="field">
+          <label>安装模式</label>
+          <select name="mode">
+            <option value="required" ${(existingGlobal?.mode || 'required') === 'required' ? 'selected' : ''}>强制静默安装并启用</option>
+            <option value="optional" ${existingGlobal?.mode === 'optional' ? 'selected' : ''}>推荐安装（教室可选）</option>
+            <option value="blocked" ${existingGlobal?.mode === 'blocked' ? 'selected' : ''}>禁止运行</option>
+          </select>
         </div>
       </div>
-      <div class="field">
-        <label>安装模式</label>
-        <select name="mode">
-          <option value="required" ${globalA?.mode === 'required' ? 'selected' : ''}>强制安装并锁定启用（不可卸载/关闭）</option>
-          <option value="optional" ${globalA?.mode === 'optional' ? 'selected' : ''}>自动下发（允许教室手动开关）</option>
-          <option value="blocked" ${globalA?.mode === 'blocked' ? 'selected' : ''}>强制禁用/卸载</option>
-        </select>
+      <div class="field" id="pa-classes-wrap" style="${!existingGlobal && existingClassIds.size ? '' : 'display:none'}">
+        <label>勾选目标班级</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          ${state.classes.map((c) => `<label style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" name="classIds" value="${esc(c.id)}" ${existingClassIds.has(c.id) ? 'checked' : ''} />${esc(c.name)}</label>`).join('')}
+        </div>
       </div>
-      <div class="field">
-        <label>统一下发插件设置项预设（JSON 对象）</label>
-        <textarea name="presetSettings" rows="5">${esc(JSON.stringify(globalA?.presetSettings || {}, null, 2))}</textarea>
-      </div>
-      <div class="switch-row">
-        <div><div class="switch-title">锁定插件设置项</div><div class="switch-sub">禁止教室端自行覆盖上述预设参数</div></div>
-        <label class="md-switch"><input type="checkbox" name="lockSettings" ${globalA?.lockSettings ? 'checked' : ''} /><span class="md-switch-track"></span></label>
-      </div>
-      <div class="modal-actions"><button type="submit" class="btn filled">保存并推送到教室</button></div>
+      ${settingsSchema.length > 0 ? `
+        <div class="card tonal" style="margin-top:12px">
+          <div style="font-weight:700;margin-bottom:8px">统一下发插件预设参数</div>
+          ${settingsSchema.map((s) => `
+            <div class="field">
+              <label>${esc(s.label || s.key)}</label>
+              <input type="text" name="preset_${esc(s.key)}" value="${esc(curPreset[s.key] ?? s.defaultValue ?? '')}" />
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
+      <div class="modal-actions"><button type="submit" class="btn filled">保存并下发</button></div>
     </form>
   `, {
     onMount: (close) => {
-      const sel = document.getElementById('pa-scope');
-      sel.onchange = () => { document.getElementById('pa-cls-wrap').style.display = sel.value === 'class' ? '' : 'none'; };
+      document.getElementById('pa-scope').onchange = (e) => {
+        document.getElementById('pa-classes-wrap').style.display = e.target.value === 'classes' ? '' : 'none';
+      };
       document.getElementById('plug-assign-form').onsubmit = async (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
-        try {
-          const presetSettings = JSON.parse(String(fd.get('presetSettings') || '{}'));
-          await api(`/api/v1/admin/plugins/${encodeURIComponent(plugin.id)}/assignments`, {
-            method: 'PUT',
-            body: {
-              assignments: [{
-                scope: fd.get('scope'),
-                targetId: fd.get('scope') === 'class' ? fd.get('targetId') : '',
-                mode: fd.get('mode'),
-                presetSettings,
-                lockSettings: fd.get('lockSettings') === 'on',
-              }],
-            },
-          });
-          toast('插件远程分发策略已生效');
-          close();
-          loadTabData('plugins');
-        } catch (err) { toast(err.message, true); }
+        const scope = fd.get('scope');
+        const mode = fd.get('mode');
+        const presetSettings = {};
+        for (const s of settingsSchema) {
+          const val = fd.get(`preset_${s.key}`);
+          if (val !== null) presetSettings[s.key] = s.type === 'slider' ? Number(val) : val;
+        }
+        const assignments = [];
+        if (scope === 'global') assignments.push({ scope: 'global', targetId: '', mode, presetSettings, lockSettings: mode === 'required' });
+        else if (scope === 'classes') {
+          for (const cid of fd.getAll('classIds')) assignments.push({ scope: 'class', targetId: String(cid), mode, presetSettings, lockSettings: mode === 'required' });
+        }
+        await api(`/api/v1/admin/plugins/${encodeURIComponent(plugin.id)}/assignments`, { method: 'PUT', body: { assignments } });
+        close();
+        toast('插件分发策略已更新');
+        loadTabData('plugins');
       };
     },
   });
 }
 
 function openUploadPackageModal() {
-  openModal('手动上传安装包到集控镜像缓存', `
+  openModal('流式上传本地安装包（Windows / Linux / Android）', `
     <form id="pkg-up-form">
       <div class="form-row">
-        <div class="field"><label>版本号 *</label><input type="text" name="version" required placeholder="例如 2.0.0" /></div>
+        <div class="field"><label>版本号 *</label><input type="text" name="version" required placeholder="例如：2.0.0" /></div>
         <div class="field">
-          <label>目标平台 *</label>
+          <label>适用平台</label>
           <select name="platform">
             <option value="windows">Windows (.exe / .zip)</option>
-            <option value="linux">Linux (.deb / .tar.gz)</option>
+            <option value="linux">Linux / UOS (.deb / .tar.gz)</option>
+            <option value="android">Android (.apk)</option>
           </select>
         </div>
       </div>
-      <div class="field"><label>选择本地安装包文件 *</label><input type="file" name="file" required /></div>
-      <div class="field"><label>更新说明</label><textarea name="notes" rows="3" placeholder="本版本更新内容…"></textarea></div>
-      <div class="modal-actions"><button type="submit" class="btn filled">上传并缓存</button></div>
+      <div class="field"><label>选择安装包文件 *</label><input type="file" id="pkg-file-in" required /></div>
+      <div class="field"><label>更新说明</label><input type="text" name="notes" placeholder="例如：2.0.0 全校集控升级版" /></div>
+      <div class="modal-actions"><button type="submit" class="btn filled" id="pkg-up-submit">开始流式上传</button></div>
     </form>
   `, {
     onMount: (close) => {
       document.getElementById('pkg-up-form').onsubmit = async (e) => {
         e.preventDefault();
+        const file = document.getElementById('pkg-file-in').files?.[0];
+        if (!file) return;
         const fd = new FormData(e.target);
-        const file = fd.get('file');
-        if (!file || !file.size) return toast('请选择安装包文件', true);
+        const btn = document.getElementById('pkg-up-submit');
+        btn.disabled = true;
+        btn.textContent = '上传中…';
         try {
-          const buf = await file.arrayBuffer();
           const qs = new URLSearchParams({
             version: fd.get('version'),
             platform: fd.get('platform'),
             fileName: file.name,
             notes: fd.get('notes') || '',
           });
+          const buf = await file.arrayBuffer();
           await api(`/api/v1/admin/updates/upload?${qs}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/octet-stream' },
-            body: new Uint8Array(buf),
+            body: buf,
           });
-          toast('安装包已上传并完成 SHA-256 校验缓存');
           close();
+          toast('安装包已流式缓存并完成 SHA-256 计算');
           loadTabData('updates');
-        } catch (err) { toast(err.message, true); }
+        } catch (err) {
+          toast(err.message, true);
+          btn.disabled = false;
+          btn.textContent = '开始流式上传';
+        }
       };
     },
   });
@@ -1989,27 +2678,21 @@ function openUploadPackageModal() {
 function render() {
   const root = document.getElementById('app');
   if (!state.status) return;
-  if (!state.status.initialized) {
-    root.innerHTML = renderSetupWizard();
-  } else if (!state.status.authenticated) {
-    root.innerHTML = renderLogin();
-  } else {
-    root.innerHTML = renderShell();
-  }
+  if (!state.status.initialized) root.innerHTML = renderSetupWizard();
+  else if (!state.status.authenticated) root.innerHTML = renderLogin();
+  else root.innerHTML = renderShell();
   bindEvents();
 }
 
 async function bootstrap() {
   try {
     state.status = await api('/api/v1/admin/status');
-    document.title = state.status.orgName ? `${state.status.orgName} · 集控管理后台` : '作业帖 · 集控管理后台';
+    render();
     if (state.status.initialized && state.status.authenticated) {
       await loadTabData(state.tab);
-    } else {
-      render();
     }
   } catch (err) {
-    toast(`无法连接服务器：${err.message}`, true);
+    document.getElementById('app').innerHTML = `<div class="center-shell"><div class="auth-card"><h3>无法连接集控服务器</h3><p class="muted">${esc(err.message)}</p></div></div>`;
   }
 }
 

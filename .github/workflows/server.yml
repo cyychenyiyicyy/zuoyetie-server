@@ -1,7 +1,7 @@
 name: Server
 on: [push, pull_request, workflow_dispatch]
 permissions:
-  contents: read
+  contents: write
 jobs:
   integration:
     runs-on: ubuntu-latest
@@ -10,21 +10,27 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - run: node --test test.mjs
-      - name: Verify Docker Compose deployment and export image
+      - name: Run unit & integration test suite
+        run: node --test test.mjs
+      - name: Verify Docker Compose deployment, browser E2E, and export image
         run: |
           set -euo pipefail
           cat > .env <<EOF
           ORG_NAME=CI测试中学集控中心
           ADMIN_USERNAME=admin
-          ADMIN_PASSWORD=ci-password-123
+          ADMIN_PASSWORD=ci-password-1234
           AUTH_CODE=$(openssl rand -hex 32)
           PUBLIC_READ=1
           EOF
-          docker compose up --build --wait --wait-timeout 90
+          docker compose up --build --wait --wait-timeout 100
           curl -fsS http://127.0.0.1:8080/health | grep -q '"mode":"central-control"'
-          curl -fsS http://127.0.0.1:8080/admin/ | grep -q '作业帖'
           curl -fsS http://127.0.0.1:8080/ | grep -q '作业帖'
+          curl -fsS http://127.0.0.1:8080/m/ | grep -q '作业帖'
+          curl -fsS http://127.0.0.1:8080/admin/ | grep -q '作业帖'
+          curl -fsS http://127.0.0.1:8080/install.sh | grep -q 'enrollment.json'
+          curl -fsS http://127.0.0.1:8080/install.ps1 | grep -q 'enrollment.json'
+          npm install --no-save --ignore-scripts playwright-core@1.55.0
+          node --env-file=.env web-e2e.mjs
           image="$(docker inspect --format '{{.Config.Image}}' "$(docker compose ps -q central)")"
           docker tag "$image" zuoyetie-server:2.0.0
           docker image save --output "$RUNNER_TEMP/server.tar" zuoyetie-server:2.0.0
@@ -34,6 +40,12 @@ jobs:
           sha256sum zuoyetie-server.tar.gz > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: browser-screens
+          path: '*.png'
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v6
         with:
           name: zuoyetie-server
           if-no-files-found: error
@@ -41,3 +53,24 @@ jobs:
           path: |
             zuoyetie-server.tar.gz
             SHA256SUMS
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          ver="${tag#v}"
+          grep -Fq "SERVER_VERSION = '$ver'" src/db.mjs
+          sha256sum -c SHA256SUMS
+          cat > release-notes.md <<'EOF'
+          ## 作业帖集控服务器 v2.0.0
+
+          - **AGPL-3.0 开源协议**：自 v2.0.0 起本仓库采用 GNU AGPL-3.0 协议（v1.x 历史版本永久保持 MIT 协议）。
+          - **单一服务端 + 双端自适应网页看板**：内置标准 MD3 桌面端作业看板（`/`）、由原版手机优先 PWA 完整升级的多班移动看板（`/m/`），以及分层中文 MD3 集控管理后台（`/admin/`）。
+          - **零接触与安全强化**：支持 MAC/IP/主机名自动分班规则、一键用户目录部署脚本（`/install.sh` / `/install.ps1`）、Ed25519 内网指令/插件/更新签名、班级只读/编辑/绑定三码分离与即时吊销、班级默认私有与家长链接隐私脱敏、SQLite WAL 一致性全量备份与在线恢复。
+          - **v1.x 无缝升级**：保留原 Docker 命名卷 `homework:/data` 与旧版 `homework.json` 自动迁移（含脏数据清洗与显式导入接口）。
+          EOF
+          gh release create "$tag" --verify-tag --latest --title "作业帖集控服务器 $tag" \
+            --notes-file release-notes.md \
+            zuoyetie-server.tar.gz SHA256SUMS

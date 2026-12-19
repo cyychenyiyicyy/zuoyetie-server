@@ -1,19 +1,27 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
 
 function httpError(status, message) {
   return Object.assign(new Error(message), { status });
 }
 
-function safePluginDir(id) {
-  const clean = String(id || '')
-    .trim()
-    .replace(/[^a-zA-Z0-9._-]/g, '_')
-    .replace(/^[._]+/, '');
-  if (!clean || clean === '.' || clean === '..') return '';
-  return clean;
-}
+// H6: Strict plugin ID — lowercase/alphanumeric, no path traversal or '..'
+const VALID_PLUGIN_ID = /^[a-z0-9][a-z0-9._-]{2,64}$/i;
+
+// Section 6: Permitted permissions (homework:write & checkin:write are strictly disallowed in v2.0!)
+export const ALLOWED_PLUGIN_PERMISSIONS = new Set([
+  'homework:read',
+  'checkin:read',
+  'dock:page',
+  'dock:capsule',
+  'settings:register',
+  'ui:notify',
+  'ui:dialog',
+  'storage:kv',
+  'scheduler:timer',
+  'network:fetch',
+]);
 
 export const OFFICIAL_STARTER_PLUGINS = [
   {
@@ -124,7 +132,16 @@ export const OFFICIAL_STARTER_PLUGINS = [
         },
       ],
       settings: [
-        { key: 'seasonLabel', type: 'select', label: '季节作息', defaultValue: '冬季', options: [{ value: '冬季', label: '冬季作息' }, { value: '夏季', label: '夏季作息' }] },
+        {
+          key: 'seasonLabel',
+          type: 'select',
+          label: '季节作息',
+          defaultValue: '冬季',
+          options: [
+            { value: '冬季', label: '冬季作息' },
+            { value: '夏季', label: '夏季作息' },
+          ],
+        },
         { key: 'eveningTime', type: 'text', label: '晚自习开始时间', defaultValue: '18:30' },
       ],
       defaultEnabled: true,
@@ -134,61 +151,98 @@ export const OFFICIAL_STARTER_PLUGINS = [
 ];
 
 export function createPluginService(store, events) {
-  const { db, dataDir } = store;
-  const storeDir = join(dataDir, 'plugins-store');
+  const { db, dataDir, signing } = store;
+  const storeDir = resolve(dataDir, 'plugins-store');
   mkdirSync(storeDir, { recursive: true });
+  const realStoreDir = realpathSync(storeDir);
 
-  function savePlugin({ manifest, files = {}, isOfficial = false }) {
+  function assertSafePluginDir(id) {
+    const clean = String(id || '').trim();
+    if (!VALID_PLUGIN_ID.test(clean) || clean.includes('..') || clean.includes('/') || clean.includes('\\')) {
+      throw httpError(400, '插件 ID 格式非法（需为 3-65 位字母/数字/点/下划线/短横线，禁止包含 ..）');
+    }
+    const dir = resolve(realStoreDir, clean);
+    if (!dir.startsWith(realStoreDir + sep)) {
+      throw httpError(400, '插件目录路径越界');
+    }
+    return { clean, dir };
+  }
+
+  function savePlugin({ manifest, files = {}, isOfficial = false, allowNode = false }) {
     if (!manifest || typeof manifest !== 'object') throw httpError(400, 'Invalid plugin manifest');
-    const id = String(manifest.id || '').trim();
     const name = String(manifest.name || '').trim();
     const version = String(manifest.version || '1.0.0').trim();
-    if (!id || !name || !/^[a-zA-Z0-9._-]{2,80}$/.test(id)) {
-      throw httpError(400, '插件 ID 必须为 2-80 位字母/数字/点/短横线，且需提供名称');
-    }
+    if (!name) throw httpError(400, '插件缺少名称');
+    const { clean: id, dir: pluginDir } = assertSafePluginDir(manifest.id);
 
-    const safeDir = safePluginDir(id);
-    const pluginDir = join(storeDir, safeDir);
+    // Section 6: Validate & filter permissions — disallow homework:write / checkin:write
+    const rawPerms = Array.isArray(manifest.permissions) ? manifest.permissions.map(String) : [];
+    const forbidden = rawPerms.filter((p) => p === 'homework:write' || p === 'checkin:write');
+    if (forbidden.length > 0) {
+      throw httpError(400, `出于安全限制，插件不允许申请写作业/写登记权限：${forbidden.join(', ')}`);
+    }
+    const cleanPerms = [...new Set(rawPerms.filter((p) => ALLOWED_PLUGIN_PERMISSIONS.has(p)))];
+    const sanitizedManifest = { ...manifest, id, name, version, permissions: cleanPerms };
+
     mkdirSync(pluginDir, { recursive: true });
 
-    // Normalize bundle files map (always includes manifest.json)
-    const cleanFiles = { 'manifest.json': JSON.stringify(manifest, null, 2) };
+    const cleanFiles = { 'manifest.json': JSON.stringify(sanitizedManifest, null, 2) };
+    let hasNodeRuntime = Boolean(
+      typeof sanitizedManifest.runtimeScript === 'string' && sanitizedManifest.runtimeScript.trim()
+    );
     if (files && typeof files === 'object') {
       for (const [relPath, content] of Object.entries(files)) {
         const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
         if (!cleanRel || cleanRel.includes('..') || cleanRel.startsWith('.')) continue;
         if (typeof content !== 'string') continue;
-        if (Buffer.byteLength(content) > 2 * 1024 * 1024) throw httpError(413, `插件文件 ${cleanRel} 超过 2 MiB 限制`);
+        if (Buffer.byteLength(content) > 2 * 1024 * 1024) {
+          throw httpError(413, `插件文件 ${cleanRel} 超过 2 MiB 限制`);
+        }
+        if (/\.(?:m?js|cjs)$/i.test(cleanRel)) hasNodeRuntime = true;
         cleanFiles[cleanRel] = content;
       }
     }
 
-    const bundleObj = { id, version, manifest, files: cleanFiles };
+    const bundleObj = { id, version, hasNodeRuntime, manifest: sanitizedManifest, files: cleanFiles };
     const bundleJson = JSON.stringify(bundleObj);
     const bundleSha = createHash('sha256').update(bundleJson).digest('hex');
-    writeFileSync(join(pluginDir, 'bundle.json'), bundleJson, 'utf8');
+    const bundleSig = signing ? signing.sign(`plugin:${id}:${version}:${bundleSha}`) : '';
+    const signedBundleJson = JSON.stringify({
+      ...bundleObj,
+      sha256: bundleSha,
+      signature: bundleSig,
+      signingPublicKey: signing ? signing.publicKeyBase64 : '',
+    });
+    writeFileSync(resolve(pluginDir, 'bundle.json'), signedBundleJson, 'utf8');
 
     const now = Date.now();
+    // Preserve previous explicit allow_node approval if updating an existing plugin without overriding
+    const existing = db.prepare('SELECT allow_node FROM plugins WHERE id = ?').get(id);
+    const finalAllowNode = existing ? (allowNode ? 1 : existing.allow_node) : allowNode ? 1 : 0;
+
     db.prepare(
-      `INSERT INTO plugins (id, name, version, author, description, icon, permissions_json, manifest_json, bundle_sha256, bundle_size, is_official, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO plugins (id, name, version, author, description, icon, permissions_json, manifest_json, bundle_sha256, bundle_size, has_node_runtime, allow_node, is_official, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          name = excluded.name, version = excluded.version, author = excluded.author,
          description = excluded.description, icon = excluded.icon,
          permissions_json = excluded.permissions_json, manifest_json = excluded.manifest_json,
          bundle_sha256 = excluded.bundle_sha256, bundle_size = excluded.bundle_size,
+         has_node_runtime = excluded.has_node_runtime, allow_node = excluded.allow_node,
          updated_at = excluded.updated_at`
     ).run(
       id,
       name,
       version,
-      String(manifest.author || '社区开发者'),
-      String(manifest.description || ''),
-      String(manifest.icon || 'extension'),
-      JSON.stringify(Array.isArray(manifest.permissions) ? manifest.permissions : []),
-      JSON.stringify(manifest),
+      String(sanitizedManifest.author || '社区开发者'),
+      String(sanitizedManifest.description || ''),
+      String(sanitizedManifest.icon || 'extension'),
+      JSON.stringify(cleanPerms),
+      JSON.stringify(sanitizedManifest),
       bundleSha,
-      Buffer.byteLength(bundleJson),
+      Buffer.byteLength(signedBundleJson),
+      hasNodeRuntime ? 1 : 0,
+      finalAllowNode,
       isOfficial ? 1 : 0,
       now,
       now
@@ -196,6 +250,14 @@ export function createPluginService(store, events) {
 
     events.notifyPluginsChanged('global', '');
     return getPluginById(id);
+  }
+
+  function setAllowNode(pluginId, allowNode) {
+    const row = db.prepare('SELECT id FROM plugins WHERE id = ?').get(pluginId);
+    if (!row) throw httpError(404, 'Plugin not found');
+    db.prepare('UPDATE plugins SET allow_node = ?, updated_at = ? WHERE id = ?').run(allowNode ? 1 : 0, Date.now(), pluginId);
+    events.notifyPluginsChanged('global', '');
+    return getPluginById(pluginId);
   }
 
   function getPluginById(id) {
@@ -213,6 +275,8 @@ export function createPluginService(store, events) {
       manifest: JSON.parse(row.manifest_json || '{}'),
       sha256: row.bundle_sha256,
       bundleSize: row.bundle_size,
+      hasNodeRuntime: Boolean(row.has_node_runtime),
+      allowNode: Boolean(row.allow_node),
       isOfficial: Boolean(row.is_official),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -232,12 +296,11 @@ export function createPluginService(store, events) {
   }
 
   function deletePlugin(id) {
-    const row = db.prepare('SELECT id FROM plugins WHERE id = ?').get(id);
+    const { clean, dir } = assertSafePluginDir(id);
+    const row = db.prepare('SELECT id FROM plugins WHERE id = ?').get(clean);
     if (!row) throw httpError(404, 'Plugin not found');
-    db.prepare('DELETE FROM plugins WHERE id = ?').run(id);
-    const safeDir = safePluginDir(id);
-    const pluginDir = join(storeDir, safeDir);
-    if (existsSync(pluginDir)) rmSync(pluginDir, { recursive: true, force: true });
+    db.prepare('DELETE FROM plugins WHERE id = ?').run(clean);
+    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
     events.notifyPluginsChanged('global', '');
     return { ok: true };
   }
@@ -273,15 +336,14 @@ export function createPluginService(store, events) {
   }
 
   function getBundleJson(pluginId) {
-    const safeDir = safePluginDir(pluginId);
-    const bundlePath = join(storeDir, safeDir, 'bundle.json');
-    if (!existsSync(bundlePath)) throw httpError(404, 'Plugin bundle not found');
+    const { dir } = assertSafePluginDir(pluginId);
+    const bundlePath = resolve(dir, 'bundle.json');
+    if (!bundlePath.startsWith(realStoreDir + sep) || !existsSync(bundlePath)) {
+      throw httpError(404, 'Plugin bundle not found');
+    }
     return readFileSync(bundlePath, 'utf8');
   }
 
-  /**
-   * Resolves effective managed plugins for a device (Global -> Class -> Device precedence).
-   */
   function resolveForDevice({ classId = '', deviceId = '' } = {}) {
     const all = listPlugins();
     const out = [];
@@ -291,11 +353,15 @@ export function createPluginService(store, events) {
       const deviceA = deviceId ? p.assignments.find((a) => a.scope === 'device' && a.targetId === deviceId) : null;
       const effective = deviceA || classA || globalA;
       if (!effective) continue;
+      const signature = signing ? signing.sign(`plugin:${p.id}:${p.version}:${p.sha256}`) : '';
       out.push({
         id: p.id,
         name: p.name,
         version: p.version,
         sha256: p.sha256,
+        signature,
+        hasNodeRuntime: p.hasNodeRuntime,
+        allowNode: p.allowNode,
         mode: effective.mode,
         presetSettings: {
           ...(globalA?.presetSettings || {}),
@@ -311,6 +377,7 @@ export function createPluginService(store, events) {
 
   return {
     savePlugin,
+    setAllowNode,
     getPluginById,
     listPlugins,
     deletePlugin,

@@ -1,7 +1,16 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
-import { basename, join } from 'node:path';
-import { Readable } from 'node:stream';
+import {
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+} from 'node:fs';
+import { basename, join, resolve, sep } from 'node:path';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 function httpError(status, message) {
@@ -20,7 +29,9 @@ export function compareVersions(a, b) {
     const plus = s.indexOf('+');
     if (plus >= 0) s = s.slice(0, plus);
     const dash = s.indexOf('-');
-    const core = (dash >= 0 ? s.slice(0, dash) : s).split('.').map((n) => parseInt(n.replace(/\D/g, ''), 10) || 0);
+    const core = (dash >= 0 ? s.slice(0, dash) : s)
+      .split('.')
+      .map((n) => parseInt(n.replace(/\D/g, ''), 10) || 0);
     const pre = dash >= 0 ? s.slice(dash + 1).split('.') : [];
     return [core, pre];
   };
@@ -52,20 +63,38 @@ export function compareVersions(a, b) {
 
 function detectPlatform(name) {
   const lower = String(name || '').toLowerCase();
-  if (lower.includes('screenshot') || lower.includes('-ui-') || lower.endsWith('.sha256')) return '';
+  if (lower.includes('screenshot') || lower.includes('-ui-') || lower.endsWith('.sha256') || lower.endsWith('.sig')) {
+    return '';
+  }
   if (lower.endsWith('.exe') || (lower.includes('windows') && lower.endsWith('.zip'))) return 'windows';
   if (lower.endsWith('.deb') || lower.endsWith('.tar.gz') || lower.endsWith('.appimage')) return 'linux';
+  if (lower.endsWith('.apk')) return 'android';
   return '';
 }
 
-function safeFileName(name) {
-  return basename(String(name || '')).replace(/[^a-zA-Z0-9._-]/g, '_');
+function safeSegment(name) {
+  const clean = basename(String(name || ''))
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/^[._]+/, '');
+  if (!clean || clean === '.' || clean === '..' || clean.includes('..')) return '';
+  return clean;
 }
 
 export function createUpdateService(store, events) {
-  const { db, dataDir, getKv, setKv } = store;
+  const { db, dataDir, getKv, setKv, signing } = store;
   const cacheDir = join(dataDir, 'updates-cache');
   mkdirSync(cacheDir, { recursive: true });
+  const realCacheDir = realpathSync(cacheDir);
+
+  function assertContainedPath(...segments) {
+    const cleanSegs = segments.map(safeSegment);
+    if (cleanSegs.some((s) => !s)) throw httpError(400, '非法的安装包路径名');
+    const target = resolve(realCacheDir, ...cleanSegs);
+    if (!target.startsWith(realCacheDir + sep)) {
+      throw httpError(400, '安装包路径越界');
+    }
+    return target;
+  }
 
   // Live download progress map: assetId -> { status, received, total, speed, error, startedAt }
   const activeDownloads = new Map();
@@ -77,6 +106,7 @@ export function createUpdateService(store, events) {
       targetTag: '',
       preferServerDownload: true,
       allowSkip: false,
+      allowRollback: true,
       includePreRelease: false,
       scope: 'global',
       targetClassIds: [],
@@ -91,14 +121,20 @@ export function createUpdateService(store, events) {
     const cur = getPolicy();
     const next = {
       ...cur,
-      mode: ['off', 'latest', 'pinned'].includes(patch.mode) ? patch.mode : cur.mode,
-      targetVersion: patch.targetVersion !== undefined ? String(patch.targetVersion).trim().replace(/^[vV]/, '') : cur.targetVersion,
+      mode: ['off', 'latest', 'pinned', 'rollback'].includes(patch.mode) ? patch.mode : cur.mode,
+      targetVersion:
+        patch.targetVersion !== undefined ? String(patch.targetVersion).trim().replace(/^[vV]/, '') : cur.targetVersion,
       targetTag: patch.targetTag !== undefined ? String(patch.targetTag).trim() : cur.targetTag,
-      preferServerDownload: patch.preferServerDownload !== undefined ? Boolean(patch.preferServerDownload) : cur.preferServerDownload,
+      preferServerDownload:
+        patch.preferServerDownload !== undefined ? Boolean(patch.preferServerDownload) : cur.preferServerDownload,
       allowSkip: patch.allowSkip !== undefined ? Boolean(patch.allowSkip) : cur.allowSkip,
-      includePreRelease: patch.includePreRelease !== undefined ? Boolean(patch.includePreRelease) : cur.includePreRelease,
+      allowRollback: patch.allowRollback !== undefined ? Boolean(patch.allowRollback) : cur.allowRollback !== false,
+      includePreRelease:
+        patch.includePreRelease !== undefined ? Boolean(patch.includePreRelease) : cur.includePreRelease,
       scope: patch.scope === 'classes' ? 'classes' : 'global',
-      targetClassIds: Array.isArray(patch.targetClassIds) ? patch.targetClassIds.map(String) : cur.targetClassIds,
+      targetClassIds: Array.isArray(patch.targetClassIds)
+        ? [...new Set(patch.targetClassIds.map(String).filter(Boolean))]
+        : cur.targetClassIds,
       message: patch.message !== undefined ? String(patch.message).trim().slice(0, 500) : cur.message,
       githubOwner: patch.githubOwner ? String(patch.githubOwner).trim() : cur.githubOwner,
       githubRepo: patch.githubRepo ? String(patch.githubRepo).trim() : cur.githubRepo,
@@ -139,7 +175,7 @@ export function createUpdateService(store, events) {
       arr.push(item);
     }
 
-    const sorted = releases
+    return releases
       .map((r) => ({
         tagName: r.tag_name,
         version: r.version,
@@ -151,7 +187,6 @@ export function createUpdateService(store, events) {
         assets: byTag.get(r.tag_name) || [],
       }))
       .sort((a, b) => compareVersions(b.version, a.version));
-    return sorted;
   }
 
   async function syncFromGithub() {
@@ -211,7 +246,7 @@ export function createUpdateService(store, events) {
     for (const rel of rawList) {
       if (rel.draft) continue;
       const tagName = String(rel.tag_name || '').trim();
-      if (!tagName) continue;
+      if (!tagName || !safeSegment(tagName)) continue;
       const assets = Array.isArray(rel.assets) ? rel.assets : [];
       const shaMap = new Map();
       for (const a of assets) {
@@ -226,7 +261,7 @@ export function createUpdateService(store, events) {
       for (const a of assets) {
         const name = String(a.name || '').trim();
         const platform = detectPlatform(name);
-        if (!platform || !a.browser_download_url) continue;
+        if (!platform || !a.browser_download_url || !safeSegment(name)) continue;
         usableAssets.push({
           name,
           platform,
@@ -252,7 +287,7 @@ export function createUpdateService(store, events) {
         now
       );
       for (const a of usableAssets) {
-        const id = `${tagName}__${safeFileName(a.name)}`;
+        const id = `${safeSegment(tagName)}__${safeSegment(a.name)}`;
         upsertAsset.run(id, tagName, version, a.platform, a.name, a.size, a.url, a.sha256Url);
       }
       syncedCount++;
@@ -260,11 +295,14 @@ export function createUpdateService(store, events) {
     return { syncedCount, releases: listReleases() };
   }
 
+  /**
+   * F3: Always attempt direct GitHub SHA-256 verification FIRST so a rogue mirror
+   * cannot tamper with both binary and checksum simultaneously!
+   */
   async function fetchExpectedSha256(shaUrl, mirrorPrefix) {
     if (!shaUrl) return '';
-    const urls = [];
+    const urls = [shaUrl];
     if (mirrorPrefix) urls.push(`${mirrorPrefix}${shaUrl}`);
-    urls.push(shaUrl);
     for (const u of urls) {
       try {
         const res = await fetch(u, { signal: AbortSignal.timeout(15000) });
@@ -274,7 +312,7 @@ export function createUpdateService(store, events) {
           if (m) return m[0].toLowerCase();
         }
       } catch {
-        // try next
+        // try fallback
       }
     }
     return '';
@@ -305,15 +343,25 @@ export function createUpdateService(store, events) {
     };
     activeDownloads.set(assetId, progress);
 
-    const targetDir = join(cacheDir, safeFileName(asset.tag_name));
+    const targetDir = assertContainedPath(asset.tag_name);
     mkdirSync(targetDir, { recursive: true });
-    const finalPath = join(targetDir, safeFileName(asset.name));
+    const finalPath = assertContainedPath(asset.tag_name, asset.name);
     const partPath = `${finalPath}.${Date.now()}.part`;
 
-    // Run download and await completion or errors cleanly
     const run = async () => {
       let downloaded = false;
       let lastErr = '';
+      // Fetch authoritative SHA-256 before/alongside download
+      const expectedSha = await fetchExpectedSha256(asset.sha256_url, mirror);
+      if (asset.sha256_url && !expectedSha) {
+        progress.status = 'error';
+        progress.error = '无法获取官方 SHA-256 校验文件，为确保安全已拒绝缓存';
+        setTimeout(() => {
+          if (activeDownloads.get(assetId) === progress) activeDownloads.delete(assetId);
+        }, 15000).unref?.();
+        return;
+      }
+
       for (const candidate of urls) {
         progress.source = candidate.label;
         progress.received = 0;
@@ -349,10 +397,9 @@ export function createUpdateService(store, events) {
           await pipeline(nodeStream, ws);
 
           const actualSha = hasher.digest('hex');
-          const expectedSha = await fetchExpectedSha256(asset.sha256_url, mirror);
           if (expectedSha && expectedSha !== actualSha) {
             unlinkSync(partPath);
-            lastErr = 'SHA-256 校验失败';
+            lastErr = 'SHA-256 校验不匹配（可能被篡改或下载损坏）';
             continue;
           }
 
@@ -384,52 +431,91 @@ export function createUpdateService(store, events) {
       }, 15000).unref?.();
     };
 
-    // Start in background and return immediately if called asynchronously, or await if test passes sync
     const promise = run();
     return { ok: true, status: 'downloading', progress, done: promise };
   }
 
-  function registerUploadedPackage({ version, tagName, platform, fileName, buffer, notes = '', isPreRelease = false }) {
+  /**
+   * L6: Streaming upload directly to disk + SHA-256 calculation (never buffers 260MiB in RAM).
+   */
+  async function registerUploadedStream(req, { version, tagName, platform, fileName, notes = '', isPreRelease = false, maxBytes = 260 * 1024 * 1024 }) {
     const cleanVer = String(version || '').trim().replace(/^[vV]/, '');
     const cleanTag = String(tagName || (cleanVer ? `v${cleanVer}` : '')).trim();
-    const safeName = safeFileName(fileName);
+    const safeName = safeSegment(fileName);
     const plat = platform || detectPlatform(safeName);
-    if (!cleanVer || !cleanTag || !plat || !safeName || !Buffer.isBuffer(buffer) || !buffer.length) {
-      throw httpError(400, '缺少有效的版本号、平台或安装包文件内容');
+    if (!cleanVer || !cleanTag || !plat || !safeName) {
+      throw httpError(400, '缺少有效的版本号、平台或安装包文件名');
     }
 
-    const targetDir = join(cacheDir, safeFileName(cleanTag));
+    const targetDir = assertContainedPath(cleanTag);
     mkdirSync(targetDir, { recursive: true });
-    const finalPath = join(targetDir, safeName);
+    const finalPath = assertContainedPath(cleanTag, safeName);
     const partPath = `${finalPath}.${Date.now()}.part`;
-    const ws = createWriteStream(partPath);
-    ws.end(buffer);
-    return new Promise((resolve, reject) => {
-      ws.on('finish', () => {
-        try {
-          if (existsSync(finalPath)) unlinkSync(finalPath);
-          renameSync(partPath, finalPath);
-          const sha256 = createHash('sha256').update(buffer).digest('hex');
-          const now = Date.now();
-          db.prepare(
-            `INSERT INTO update_releases (tag_name, version, is_prerelease, notes, html_url, published_at, synced_at)
-             VALUES (?, ?, ?, ?, '', ?, ?)
-             ON CONFLICT(tag_name) DO UPDATE SET notes = COALESCE(NULLIF(excluded.notes,''), update_releases.notes), synced_at = excluded.synced_at`
-          ).run(cleanTag, cleanVer, isPreRelease ? 1 : 0, String(notes || ''), new Date(now).toISOString(), now);
 
-          const id = `${cleanTag}__${safeName}`;
-          db.prepare(
-            `INSERT INTO update_assets (id, tag_name, version, platform, name, size, sha256, upstream_url, sha256_url, cached, local_path, cached_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, '', '', 1, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET size = excluded.size, sha256 = excluded.sha256, cached = 1, local_path = excluded.local_path, cached_at = excluded.cached_at`
-          ).run(id, cleanTag, cleanVer, plat, safeName, buffer.length, sha256, finalPath, now);
-          events.notifyUpdatePolicyChanged();
-          resolve({ id, tagName: cleanTag, version: cleanVer, platform: plat, name: safeName, size: buffer.length, sha256, cached: true });
-        } catch (err) {
-          reject(err);
+    const hasher = createHash('sha256');
+    let totalBytes = 0;
+    const limiter = new Transform({
+      transform(chunk, _enc, cb) {
+        totalBytes += chunk.length;
+        if (totalBytes > maxBytes) {
+          return cb(httpError(413, '安装包超过大小限制'));
         }
-      });
-      ws.on('error', reject);
+        hasher.update(chunk);
+        cb(null, chunk);
+      },
+    });
+
+    try {
+      await pipeline(req, limiter, createWriteStream(partPath));
+      if (totalBytes === 0) {
+        try { unlinkSync(partPath); } catch {}
+        throw httpError(400, '安装包文件内容为空');
+      }
+      if (existsSync(finalPath)) unlinkSync(finalPath);
+      renameSync(partPath, finalPath);
+    } catch (err) {
+      try { if (existsSync(partPath)) unlinkSync(partPath); } catch {}
+      throw err;
+    }
+
+    const sha256 = hasher.digest('hex');
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO update_releases (tag_name, version, is_prerelease, notes, html_url, published_at, synced_at)
+       VALUES (?, ?, ?, ?, '', ?, ?)
+       ON CONFLICT(tag_name) DO UPDATE SET notes = COALESCE(NULLIF(excluded.notes,''), update_releases.notes), synced_at = excluded.synced_at`
+    ).run(cleanTag, cleanVer, isPreRelease ? 1 : 0, String(notes || ''), new Date(now).toISOString(), now);
+
+    const id = `${safeSegment(cleanTag)}__${safeName}`;
+    db.prepare(
+      `INSERT INTO update_assets (id, tag_name, version, platform, name, size, sha256, upstream_url, sha256_url, cached, local_path, cached_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, '', '', 1, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET size = excluded.size, sha256 = excluded.sha256, cached = 1, local_path = excluded.local_path, cached_at = excluded.cached_at`
+    ).run(id, cleanTag, cleanVer, plat, safeName, totalBytes, sha256, finalPath, now);
+    events.notifyUpdatePolicyChanged();
+    return {
+      id,
+      tagName: cleanTag,
+      version: cleanVer,
+      platform: plat,
+      name: safeName,
+      size: totalBytes,
+      sha256,
+      cached: true,
+    };
+  }
+
+  function registerUploadedPackage({ version, tagName, platform, fileName, buffer, notes = '', isPreRelease = false }) {
+    if (!Buffer.isBuffer(buffer) || !buffer.length) {
+      throw httpError(400, '安装包文件内容为空');
+    }
+    return registerUploadedStream(Readable.from([buffer]), {
+      version,
+      tagName,
+      platform,
+      fileName,
+      notes,
+      isPreRelease,
     });
   }
 
@@ -437,7 +523,10 @@ export function createUpdateService(store, events) {
     const asset = db.prepare('SELECT * FROM update_assets WHERE id = ?').get(assetId);
     if (!asset) throw httpError(404, 'Asset not found');
     if (asset.local_path && existsSync(asset.local_path)) {
-      try { unlinkSync(asset.local_path); } catch {}
+      const resolved = resolve(asset.local_path);
+      if (resolved.startsWith(realCacheDir + sep)) {
+        try { unlinkSync(resolved); } catch {}
+      }
     }
     if (!asset.upstream_url) {
       db.prepare('DELETE FROM update_assets WHERE id = ?').run(assetId);
@@ -449,19 +538,57 @@ export function createUpdateService(store, events) {
   }
 
   /**
-   * Computes the update directive sent to a specific device / class.
+   * M22: Prune older cached installer packages while preserving active target version + latest `keepCount`.
+   */
+  function pruneCachedPackages(keepCount = 3) {
+    const policy = getPolicy();
+    const releases = listReleases();
+    const keepTags = new Set();
+    if (policy.targetTag) keepTags.add(policy.targetTag);
+    for (const r of releases) {
+      if (policy.targetVersion && r.version === policy.targetVersion) keepTags.add(r.tagName);
+    }
+    let kept = 0;
+    for (const r of releases) {
+      if (r.assets.some((a) => a.cached)) {
+        if (kept < keepCount) {
+          keepTags.add(r.tagName);
+          kept++;
+        }
+      }
+    }
+    let removed = 0;
+    let freedBytes = 0;
+    for (const r of releases) {
+      if (keepTags.has(r.tagName)) continue;
+      for (const a of r.assets) {
+        if (a.cached) {
+          freedBytes += a.size || 0;
+          removeCachedAsset(a.id);
+          removed++;
+        }
+      }
+    }
+    return { ok: true, removed, freedBytes };
+  }
+
+  /**
+   * F1 + F3: Computes the signed update directive sent to a specific device / class.
+   * - When `scope === 'classes'`, `targetClassIds` MUST be non-empty and contain `classId`
+   *   (empty `targetClassIds` = 0 classes, NEVER silently全校!).
+   * - Includes server Ed25519 signature over canonical update payload so clients on LAN HTTP
+   *   verify both directive integrity and installer SHA-256.
    */
   function resolveForDevice({ classId = '', platform = '' } = {}) {
     const policy = getPolicy();
     const releases = listReleases();
     const appliesToClass =
-      policy.scope === 'global' ||
-      !Array.isArray(policy.targetClassIds) ||
-      policy.targetClassIds.length === 0 ||
-      policy.targetClassIds.includes(classId);
+      policy.scope === 'global'
+        ? true
+        : Array.isArray(policy.targetClassIds) && policy.targetClassIds.length > 0 && policy.targetClassIds.includes(classId);
 
     let chosen = null;
-    if (policy.mode === 'pinned' && (policy.targetTag || policy.targetVersion)) {
+    if ((policy.mode === 'pinned' || policy.mode === 'rollback') && (policy.targetTag || policy.targetVersion)) {
       chosen =
         releases.find((r) => policy.targetTag && r.tagName === policy.targetTag) ||
         releases.find((r) => policy.targetVersion && r.version === policy.targetVersion) ||
@@ -476,18 +603,29 @@ export function createUpdateService(store, events) {
       const filtered = plat ? list.filter((a) => a.platform === plat) : list;
       return filtered.sort((a, b) => {
         if (a.cached !== b.cached) return a.cached ? -1 : 1;
-        const rank = (n) => (n.endsWith('.exe') || n.endsWith('.deb') ? 0 : 1);
+        const rank = (n) => (n.endsWith('.exe') || n.endsWith('.deb') || n.endsWith('.apk') ? 0 : 1);
         return rank(a.name.toLowerCase()) - rank(b.name.toLowerCase());
       });
     };
 
     const effectiveMode = appliesToClass ? policy.mode : 'off';
-    return {
+    const filteredAssets = chosen ? filterAssets(chosen.assets) : [];
+    const targetVersion =
+      policy.mode === 'pinned' || policy.mode === 'rollback'
+        ? policy.targetVersion || chosen?.version || ''
+        : chosen?.version || '';
+    const targetTag =
+      policy.mode === 'pinned' || policy.mode === 'rollback'
+        ? policy.targetTag || chosen?.tagName || ''
+        : chosen?.tagName || '';
+
+    const coreDirective = {
       mode: effectiveMode,
-      targetVersion: policy.mode === 'pinned' ? policy.targetVersion || chosen?.version || '' : chosen?.version || '',
-      targetTag: policy.mode === 'pinned' ? policy.targetTag || chosen?.tagName || '' : chosen?.tagName || '',
+      targetVersion,
+      targetTag,
       preferServerDownload: policy.preferServerDownload !== false,
       allowSkip: Boolean(policy.allowSkip),
+      allowRollback: policy.allowRollback !== false,
       message: policy.message || '',
       release: chosen
         ? {
@@ -497,30 +635,45 @@ export function createUpdateService(store, events) {
             notes: chosen.notes,
             htmlUrl: chosen.htmlUrl,
             publishedAt: chosen.publishedAt,
-            assets: filterAssets(chosen.assets),
+            assets: filteredAssets,
           }
         : null,
     };
+
+    const canonical = JSON.stringify({
+      mode: coreDirective.mode,
+      targetVersion: coreDirective.targetVersion,
+      targetTag: coreDirective.targetTag,
+      assets: filteredAssets.map((a) => ({ id: a.id, name: a.name, sha256: a.sha256, size: a.size })),
+    });
+
+    return {
+      ...coreDirective,
+      signature: signing ? signing.sign(canonical) : '',
+      signingPublicKey: signing ? signing.publicKeyBase64 : '',
+    };
   }
 
-  /**
-   * High-performance HTTP Range streaming download for cached installers.
-   */
   function streamAssetDownload(req, res, assetId) {
     const asset = db.prepare('SELECT * FROM update_assets WHERE id = ?').get(assetId);
     if (!asset || !asset.cached || !asset.local_path || !existsSync(asset.local_path)) {
       throw httpError(404, '集控服务器尚未缓存该安装包');
     }
-    const st = statSync(asset.local_path);
+    const resolved = resolve(asset.local_path);
+    if (!resolved.startsWith(realCacheDir + sep)) {
+      throw httpError(403, '安装包路径校验失败');
+    }
+    const st = statSync(resolved);
     const total = st.size;
     const etag = `"${asset.sha256 || `${st.size}-${st.mtimeMs}`}"`;
     const baseHeaders = {
       'content-type': 'application/octet-stream',
-      'content-disposition': `attachment; filename="${safeFileName(asset.name)}"`,
+      'content-disposition': `attachment; filename="${safeSegment(asset.name) || 'installer.bin'}"`,
       'accept-ranges': 'bytes',
       etag,
       'cache-control': 'public, max-age=3600',
       ...(asset.sha256 ? { 'x-checksum-sha256': asset.sha256 } : {}),
+      ...(asset.sha256 && signing ? { 'x-signature-ed25519': signing.sign(`asset:${asset.id}:${asset.sha256}`) } : {}),
     };
 
     if (req.headers['if-none-match'] === etag && !req.headers.range) {
@@ -551,13 +704,13 @@ export function createUpdateService(store, events) {
         'content-length': chunkLength,
       });
       if (req.method === 'HEAD') return res.end();
-      createReadStream(asset.local_path, { start, end }).on('error', () => res.destroy()).pipe(res);
+      createReadStream(resolved, { start, end }).on('error', () => res.destroy()).pipe(res);
       return;
     }
 
     res.writeHead(200, { ...baseHeaders, 'content-length': total });
     if (req.method === 'HEAD') return res.end();
-    createReadStream(asset.local_path).on('error', () => res.destroy()).pipe(res);
+    createReadStream(resolved).on('error', () => res.destroy()).pipe(res);
   }
 
   return {
@@ -567,7 +720,9 @@ export function createUpdateService(store, events) {
     syncFromGithub,
     cacheAssetToServer,
     registerUploadedPackage,
+    registerUploadedStream,
     removeCachedAsset,
+    pruneCachedPackages,
     resolveForDevice,
     streamAssetDownload,
   };

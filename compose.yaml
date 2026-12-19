@@ -3,16 +3,20 @@ services:
     build: .
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8080:8080"
+      - "${BIND_HOST:-0.0.0.0}:${PORT:-8080}:8080"
+    environment:
+      TZ: Asia/Shanghai
     env_file:
       - path: .env
         required: false
     volumes:
-      - central_data:/data
+      - homework:/data
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1))"]
       interval: 30s
       timeout: 5s
       retries: 3
+
+# F4: Keep original v1.x named volume `homework` so upgrading from v1.x preserves existing /data/homework.json!
 volumes:
-  central_data:
+  homework:

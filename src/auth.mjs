@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, pbkdf2Sync, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { sha256Hex } from './db.mjs';
 
 export function digestBytes(value) {
@@ -13,13 +13,25 @@ export function safeEqualStr(a, b) {
 export function verifyPassword(password, storedHash) {
   if (!storedHash || typeof storedHash !== 'string') return false;
   const parts = storedHash.split('$');
-  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
-  const [, salt, hex] = parts;
   try {
-    const derived = scryptSync(String(password), salt, 32);
-    const target = Buffer.from(hex, 'hex');
-    if (derived.length !== target.length) return false;
-    return timingSafeEqual(derived, target);
+    if (parts.length === 3 && parts[0] === 'scrypt') {
+      const [, salt, hex] = parts;
+      const derived = scryptSync(String(password), salt, 32);
+      const target = Buffer.from(hex, 'hex');
+      if (derived.length !== target.length) return false;
+      return timingSafeEqual(derived, target);
+    }
+    if (parts.length === 4 && parts[0] === 'pbkdf2') {
+      const iterations = Number(parts[1]);
+      const salt = parts[2];
+      const hex = parts[3];
+      if (!Number.isInteger(iterations) || iterations < 10000 || iterations > 600000) return false;
+      const derived = pbkdf2Sync(String(password), salt, iterations, 32, 'sha256');
+      const target = Buffer.from(hex, 'hex');
+      if (derived.length !== target.length) return false;
+      return timingSafeEqual(derived, target);
+    }
+    return false;
   } catch {
     return false;
   }
@@ -37,34 +49,75 @@ export function clientIp(req, env = {}) {
   return remote;
 }
 
-export function createRateLimiter({ windowMs = 600000, maxPerIp = 6, maxTotal = 80 } = {}) {
-  let windowStart = Date.now();
-  let total = 0;
-  const perIp = new Map();
+export function isHttpsRequest(req) {
+  return Boolean(
+    req.socket?.encrypted ||
+      String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https'
+  );
+}
 
-  function sweep(now) {
-    if (now - windowStart >= windowMs) {
-      windowStart = now;
-      total = 0;
-      perIp.clear();
+/**
+ * M6: Non-DoS sliding-window rate limiter.
+ * - Per-IP failure cap blocks brute-force from that specific IP.
+ * - Optional global cap ONLY blocks INVALID requests when `allowValidThrough` is used,
+ *   so an attacker flooding wrong passwords from another IP NEVER locks out legitimate users!
+ */
+export function createRateLimiter({ windowMs = 600000, maxPerIp = 10, maxTotal = 200 } = {}) {
+  const perIp = new Map(); // ip -> { count, resetAt }
+  let globalWindowStart = Date.now();
+  let globalFails = 0;
+
+  function cleanIp(ip, now) {
+    const rec = perIp.get(ip);
+    if (!rec || now >= rec.resetAt) {
+      perIp.delete(ip);
+      return null;
+    }
+    return rec;
+  }
+
+  function sweepGlobal(now) {
+    if (now - globalWindowStart >= windowMs) {
+      globalWindowStart = now;
+      globalFails = 0;
     }
   }
 
   return {
-    check(ip) {
+    checkIp(ip) {
       const now = Date.now();
-      sweep(now);
-      return total < maxTotal && (perIp.get(ip) || 0) < maxPerIp;
+      const rec = cleanIp(ip, now);
+      return !rec || rec.count < maxPerIp;
+    },
+    check(ip, { isValidCredential = false } = {}) {
+      const now = Date.now();
+      sweepGlobal(now);
+      const rec = cleanIp(ip, now);
+      // Even a valid credential is rejected if THIS exact IP already tripped brute-force lockout,
+      // unless global flood came from OTHER IPs (in which case valid credentials ALWAYS pass!).
+      if (rec && rec.count >= maxPerIp) return false;
+      if (!isValidCredential && globalFails >= maxTotal) return false;
+      return true;
     },
     recordFailure(ip) {
       const now = Date.now();
-      sweep(now);
-      total++;
-      perIp.set(ip, (perIp.get(ip) || 0) + 1);
+      sweepGlobal(now);
+      globalFails++;
+      const rec = cleanIp(ip, now);
+      if (rec) rec.count++;
+      else perIp.set(ip, { count: 1, resetAt: now + windowMs });
+      if (perIp.size > 4096) {
+        for (const [k, v] of perIp.entries()) {
+          if (now >= v.resetAt) perIp.delete(k);
+        }
+      }
+    },
+    recordSuccess(ip) {
+      perIp.delete(ip);
     },
     reset() {
-      windowStart = Date.now();
-      total = 0;
+      globalWindowStart = Date.now();
+      globalFails = 0;
       perIp.clear();
     },
   };
@@ -104,6 +157,10 @@ export function generateAdminToken() {
   return 'zt_adm_' + randomBytes(24).toString('base64url');
 }
 
+export function generateWebToken() {
+  return 'zt_web_' + randomBytes(24).toString('base64url');
+}
+
 export function generateInviteCode() {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const bytes = randomBytes(10);
@@ -127,56 +184,31 @@ export function formatPairingCode(code) {
 
 /**
  * Compact one-paste enrollment payload string: `ZYT1:<base64url(json)>`
+ * Includes server Ed25519 public key (`pk`) so clients pin signing trust on enrollment (F3).
  */
-export function encodeJoinBundle({ serverUrl, inviteCode, classId = '', orgName = '' }) {
+export function encodeJoinBundle({ serverUrl, inviteCode, classId = '', orgName = '', publicKey = '' }) {
   const payload = {
-    v: 1,
+    v: 2,
     s: String(serverUrl || '').replace(/\/+$/, ''),
     i: String(inviteCode || ''),
     ...(classId ? { c: classId } : {}),
     ...(orgName ? { o: orgName } : {}),
+    ...(publicKey ? { pk: publicKey } : {}),
   };
   return 'ZYT1:' + Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-}
-
-/**
- * Signs a short-lived web editor token scoped to a single classId (valid 12 hours).
- */
-export function signWebEditToken(secretKey, classId, ttlMs = 12 * 3600 * 1000) {
-  const exp = Date.now() + ttlMs;
-  const payload = `${classId}.${exp}.${randomBytes(8).toString('hex')}`;
-  const sig = createHmac('sha256', secretKey).update('web:' + payload).digest('base64url');
-  return `zt_web_${Buffer.from(payload, 'utf8').toString('base64url')}.${sig}`;
-}
-
-export function verifyWebEditToken(secretKey, token, expectedClassId) {
-  if (!token || typeof token !== 'string' || !token.startsWith('zt_web_')) return false;
-  const rest = token.slice(7);
-  const dot = rest.lastIndexOf('.');
-  if (dot <= 0) return false;
-  const b64 = rest.slice(0, dot);
-  const sig = rest.slice(dot + 1);
-  let payload;
-  try {
-    payload = Buffer.from(b64, 'base64url').toString('utf8');
-  } catch {
-    return false;
-  }
-  const expectedSig = createHmac('sha256', secretKey).update('web:' + payload).digest('base64url');
-  if (!safeEqualStr(sig, expectedSig)) return false;
-  const [classId, expStr] = payload.split('.');
-  const exp = Number(expStr);
-  if (!Number.isFinite(exp) || Date.now() > exp) return false;
-  if (expectedClassId && classId !== expectedClassId) return false;
-  return true;
 }
 
 export function legacyAiToken(secretKey, authCode) {
   return createHmac('sha256', secretKey).update('ai:' + authCode).digest('hex');
 }
 
+export function adminCookieHeader(token, req, maxAgeSec = 604800) {
+  const secure = isHttpsRequest(req) ? '; Secure' : '';
+  return `zyt_admin=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSec}${secure}`;
+}
+
 export function createAuthHelpers(store, env = {}) {
-  const { db, secretKey } = store;
+  const { db, legacyAiSecretKey } = store;
 
   function authenticateAdmin(req) {
     const rawToken = extractBearer(req) || parseCookies(req).zyt_admin || '';
@@ -207,9 +239,46 @@ export function createAuthHelpers(store, env = {}) {
       'INSERT INTO admin_sessions (token_hash, admin_id, created_at, expires_at, ip) VALUES (?, ?, ?, ?, ?)'
     ).run(sha256Hex(token), adminId, now, expiresAt, ip);
     db.prepare('UPDATE admins SET last_login_at = ? WHERE id = ?').run(now, adminId);
-    // Clean expired sessions lazily
     db.prepare('DELETE FROM admin_sessions WHERE expires_at < ?').run(now);
     return { token, expiresAt };
+  }
+
+  function revokeAllAdminSessions(adminId) {
+    db.prepare('DELETE FROM admin_sessions WHERE admin_id = ?').run(adminId);
+  }
+
+  // L5 / H5: Revocable class-scoped web sessions ('read' | 'edit') tied to class.token_version
+  function createWebSession(classId, role = 'read', classTokenVersion = 1, ttlMs = 7 * 24 * 3600 * 1000) {
+    const token = generateWebToken();
+    const now = Date.now();
+    const expiresAt = now + ttlMs;
+    db.prepare(
+      'INSERT INTO web_sessions (token_hash, class_id, role, class_token_version, created_at, expires_at, revoked) VALUES (?, ?, ?, ?, ?, ?, 0)'
+    ).run(sha256Hex(token), classId, role, classTokenVersion, now, expiresAt);
+    return { token, role, expiresAt };
+  }
+
+  function verifyWebSession(rawToken, expectedClassId = '') {
+    if (!rawToken || typeof rawToken !== 'string' || !rawToken.startsWith('zt_web_')) return null;
+    const hash = sha256Hex(rawToken);
+    const now = Date.now();
+    const row = db
+      .prepare(
+        `SELECT ws.class_id, ws.role, ws.class_token_version, ws.expires_at, ws.revoked, c.token_version, c.archived
+         FROM web_sessions ws
+         JOIN classes c ON c.id = ws.class_id
+         WHERE ws.token_hash = ?`
+      )
+      .get(hash);
+    if (!row || row.revoked || row.archived || row.expires_at < now) return null;
+    if (row.class_token_version !== row.token_version) return null;
+    if (expectedClassId && row.class_id !== expectedClassId) return null;
+    return { classId: row.class_id, role: row.role, tokenHash: hash };
+  }
+
+  function revokeWebSession(rawToken) {
+    if (!rawToken) return;
+    db.prepare('UPDATE web_sessions SET revoked = 1 WHERE token_hash = ?').run(sha256Hex(rawToken));
   }
 
   function authenticateDevice(req) {
@@ -219,7 +288,7 @@ export function createAuthHelpers(store, env = {}) {
     const device = db
       .prepare(
         `SELECT d.*, c.name AS class_name, c.slug AS class_slug, c.grade AS class_grade,
-                c.public_read AS class_public_read, c.revision AS class_revision
+                c.public_read AS class_public_read, c.revision AS class_revision, c.archived AS class_archived
          FROM devices d
          LEFT JOIN classes c ON c.id = d.class_id
          WHERE d.token_hash = ?`
@@ -232,6 +301,10 @@ export function createAuthHelpers(store, env = {}) {
   return {
     authenticateAdmin,
     createAdminSession,
+    revokeAllAdminSessions,
+    createWebSession,
+    verifyWebSession,
+    revokeWebSession,
     authenticateDevice,
     checkLegacyCode(candidate) {
       const code = env.AUTH_CODE || '';
@@ -241,7 +314,7 @@ export function createAuthHelpers(store, env = {}) {
     checkLegacyAiToken(candidate) {
       const code = env.AUTH_CODE || '';
       if (!code || typeof candidate !== 'string') return false;
-      return safeEqualStr(candidate, legacyAiToken(secretKey, code));
+      return safeEqualStr(candidate, legacyAiToken(legacyAiSecretKey, code));
     },
   };
 }

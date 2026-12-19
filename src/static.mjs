@@ -10,6 +10,7 @@ const MEDIA_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.wasm': 'application/wasm',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.webp': 'image/webp',
@@ -19,13 +20,17 @@ const MEDIA_TYPES = {
   '.ico': 'image/x-icon',
 };
 
-const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg']);
+const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.webmanifest', '.svg']);
 const MAX_CACHE_FILE_BYTES = 1024 * 1024;
+
+// H9: Content Security Policy restricting inline event vectors & framing while supporting local SPA assets
+const HTML_CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
 export function createStaticHandler(rootDir, { spaFallback = null } = {}) {
   if (!rootDir || !existsSync(rootDir)) return null;
   const realRoot = realpathSync(rootDir);
-  const memCache = new Map(); // realFilePath -> { mtimeMs, size, etag, contentType, raw, gz }
+  const memCache = new Map();
 
   function loadCached(filePath, st) {
     const cached = memCache.get(filePath);
@@ -94,14 +99,16 @@ export function createStaticHandler(rootDir, { spaFallback = null } = {}) {
     if (!filePath || !st) return false;
 
     const entry = loadCached(filePath, st);
+    const isHtml = filePath.endsWith('.html');
     const headers = {
       'content-type': entry.contentType,
       etag: entry.etag,
-      'cache-control': filePath.endsWith('.html') ? 'no-cache' : 'public, max-age=3600',
+      'cache-control': isHtml ? 'no-cache' : 'public, max-age=3600',
       'x-content-type-options': 'nosniff',
       'x-frame-options': 'DENY',
       'referrer-policy': 'no-referrer',
       'permissions-policy': 'camera=(), microphone=(self), geolocation=()',
+      ...(isHtml ? { 'content-security-policy': HTML_CSP } : {}),
     };
 
     if (req.headers['if-none-match'] === entry.etag) {

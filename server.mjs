@@ -2,8 +2,19 @@ import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { openDatabase, hashPassword, randomId, slugifyClass, generateJoinCode, sha256Hex } from './src/db.mjs';
 import {
+  SERVER_VERSION,
+  generateJoinCode,
+  hashClientPin,
+  hashPassword,
+  openDatabase,
+  randomId,
+  sha256Hex,
+  shanghaiTodayKey,
+  slugifyClass,
+} from './src/db.mjs';
+import {
+  adminCookieHeader,
   clientIp,
   createAuthHelpers,
   createRateLimiter,
@@ -13,23 +24,36 @@ import {
   generateDeviceToken,
   generateInviteCode,
   generatePairingCode,
+  isHttpsRequest,
   legacyAiToken,
+  parseCookies,
   safeEqualStr,
-  signWebEditToken,
   verifyPassword,
-  verifyWebEditToken,
 } from './src/auth.mjs';
-import { DEFAULT_POLICY, resolveEffectivePolicy, sanitizePolicyPatch } from './src/policy.mjs';
-import { createHomeworkService } from './src/homework.mjs';
+import {
+  DEFAULT_POLICY,
+  listPolicyHistory,
+  recordPolicyHistory,
+  resolveEffectivePolicy,
+  sanitizePolicyPatch,
+} from './src/policy.mjs';
+import {
+  createHomeworkService,
+  isValidDayKey,
+  projectPublicBoard,
+  sanitizeBoardForImport,
+} from './src/homework.mjs';
 import { createEventHub } from './src/sse.mjs';
 import { createAiProxyService } from './src/ai_proxy.mjs';
 import { createUpdateService } from './src/updates.mjs';
 import { createPluginService } from './src/plugins.mjs';
 import { createStaticHandler } from './src/static.mjs';
+import { buildLinuxInstallScript, buildWindowsInstallScript } from './src/installers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MAX_JSON_BYTES = 8 * 1024 * 1024;
-const MAX_UPLOAD_BYTES = 260 * 1024 * 1024; // 260 MiB for installer uploads
+const MAX_UPLOAD_BYTES = 260 * 1024 * 1024;
+const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
 const DEVICE_ONLINE_WINDOW_MS = 90 * 1000;
 
 function fail(status, message = 'Request failed') {
@@ -70,12 +94,52 @@ function sendJson(res, status, data, extraHeaders = {}) {
   res.end(body);
 }
 
-function todayKeyLocal() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+function normalizeMac(raw) {
+  const hex = String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^0-9A-F]/g, '');
+  if (hex.length !== 12) return '';
+  return hex.match(/.{2}/g).join(':');
+}
+
+function normalizeIpForMatch(raw) {
+  return String(raw || '').trim().replace(/^::ffff:/i, '');
+}
+
+function ipv4ToInt(ip) {
+  const parts = normalizeIpForMatch(ip).split('.');
+  if (parts.length !== 4) return null;
+  let out = 0;
+  for (const p of parts) {
+    if (!/^\d+$/.test(p)) return null;
+    const n = Number(p);
+    if (n < 0 || n > 255) return null;
+    out = (out << 8) | n;
+  }
+  return out >>> 0;
+}
+
+function matchCidr(ip, cidr) {
+  const [net, bitsStr] = String(cidr || '').split('/');
+  const bits = Number(bitsStr);
+  if (!Number.isInteger(bits) || bits < 0 || bits > 32) return false;
+  const ipInt = ipv4ToInt(ip);
+  const netInt = ipv4ToInt(net);
+  if (ipInt === null || netInt === null) return false;
+  if (bits === 0) return true;
+  const mask = (0xffffffff << (32 - bits)) >>> 0;
+  return (ipInt & mask) === (netInt & mask);
+}
+
+function isMobileUserAgent(ua) {
+  return /Android|iPhone|iPad|iPod|Mobile|HarmonyOS|MicroMessenger/i.test(String(ua || ''));
+}
+
+function requestOrigin(req) {
+  const proto = isHttpsRequest(req) ? 'https' : 'http';
+  const host = req.headers.host || '127.0.0.1:8080';
+  return `${proto}://${host}`;
 }
 
 export function createApp(env = {}) {
@@ -87,7 +151,7 @@ export function createApp(env = {}) {
 
   const dataDir = env.DATA_DIR || './data';
   const store = openDatabase(dataDir, env);
-  const { db, secretKey, getKv, setKv, addAudit } = store;
+  const { db, legacyAiSecretKey, signing, logger, getKv, setKv, nextPolicySeq, addAudit } = store;
 
   const events = createEventHub();
   const auth = createAuthHelpers(store, env);
@@ -96,13 +160,18 @@ export function createApp(env = {}) {
   const updates = createUpdateService(store, events);
   const plugins = createPluginService(store, events);
 
-  const legacyLimiter = createRateLimiter({ windowMs: 600000, maxPerIp: 6, maxTotal: 80 });
+  const legacyLimiter = createRateLimiter({ windowMs: 600000, maxPerIp: 8, maxTotal: 80 });
   const adminLoginLimiter = createRateLimiter({ windowMs: 600000, maxPerIp: 12, maxTotal: 120 });
   const enrollLimiter = createRateLimiter({ windowMs: 600000, maxPerIp: 30, maxTotal: 300 });
 
   const adminStatic = createStaticHandler(join(__dirname, 'public', 'admin'), { spaFallback: 'index.html' });
+  const mobileStatic = createStaticHandler(join(__dirname, 'public', 'mobile'), { spaFallback: 'index.html' });
   const boardRoot = env.WEB_ROOT || join(__dirname, 'public', 'board');
   const boardStatic = createStaticHandler(boardRoot, { spaFallback: 'index.html' });
+
+  // M22: Periodic retention cleanup every 6 hours
+  const cleanupTimer = setInterval(() => store.runRetentionCleanup(), 6 * 3600 * 1000);
+  cleanupTimer.unref?.();
 
   function getOrg() {
     return getKv('org', {
@@ -112,11 +181,28 @@ export function createApp(env = {}) {
       allowPairingCode: true,
       allowClassJoinCode: true,
       allowOpenRequest: true,
+      allowAutoProvision: true,
       autoApprove: false,
       unenrollCodeHash: '',
       publicWebBoard: true,
+      publicWindowDays: 7,
       defaultTheme: 'light',
     });
+  }
+
+  function signCommandObject(cmd) {
+    const canonical = JSON.stringify({
+      id: cmd.id,
+      scope: cmd.scope,
+      targetId: cmd.targetId || '',
+      type: cmd.type,
+      payload: cmd.payload || {},
+      createdAt: cmd.createdAt,
+    });
+    return {
+      ...cmd,
+      signature: signing ? signing.sign(canonical) : '',
+    };
   }
 
   function getActiveAnnouncements(classId = '', deviceId = '') {
@@ -149,13 +235,19 @@ export function createApp(env = {}) {
       }));
   }
 
+  /**
+   * H3: Only return commands created AFTER device enrollment (`c.created_at >= device.enrolled_at`)
+   * so newly joined classrooms never execute stale historical commands!
+   */
   function getPendingCommandsForDevice(device) {
     const now = Date.now();
+    const enrolledAt = Number(device.enrolled_at || 0);
     const rows = db
       .prepare(
         `SELECT c.* FROM commands c
          LEFT JOIN command_acks a ON a.command_id = c.id AND a.device_id = ?
          WHERE a.command_id IS NULL
+           AND c.created_at >= ?
            AND (c.expires_at = 0 OR c.expires_at > ?)
            AND (c.scope = 'global'
                 OR (c.scope = 'class' AND c.target_id = ?)
@@ -163,16 +255,18 @@ export function createApp(env = {}) {
          ORDER BY c.created_at ASC
          LIMIT 30`
       )
-      .all(device.id, now, device.class_id || '', device.id);
-    return rows.map((r) => ({
-      id: r.id,
-      scope: r.scope,
-      targetId: r.target_id,
-      type: r.type,
-      payload: JSON.parse(r.payload_json || '{}'),
-      createdAt: r.created_at,
-      expiresAt: r.expires_at,
-    }));
+      .all(device.id, enrolledAt, now, device.class_id || '', device.id);
+    return rows.map((r) =>
+      signCommandObject({
+        id: r.id,
+        scope: r.scope,
+        targetId: r.target_id,
+        type: r.type,
+        payload: JSON.parse(r.payload_json || '{}'),
+        createdAt: r.created_at,
+        expiresAt: r.expires_at,
+      })
+    );
   }
 
   function buildDeviceState(device) {
@@ -181,6 +275,14 @@ export function createApp(env = {}) {
       classId: device.class_id || '',
       deviceId: device.id,
     });
+    // H24: Provide effective local offline emergency exit PIN hash (layer override or org unenroll code)
+    const effectiveExitPinHash = policy.localExitPinHash || org.unenrollCodeHash || '';
+    const enrichedPolicy = {
+      ...policy,
+      localExitPinHash: effectiveExitPinHash,
+      hasLocalExitPin: Boolean(effectiveExitPinHash),
+    };
+
     const announcements = getActiveAnnouncements(device.class_id || '', device.id);
     const managedPlugins = plugins.resolveForDevice({ classId: device.class_id || '', deviceId: device.id });
     const updateDirective = updates.resolveForDevice({
@@ -191,6 +293,9 @@ export function createApp(env = {}) {
     const pendingCommands = getPendingCommandsForDevice(device);
 
     return {
+      serverVersion: SERVER_VERSION,
+      serverTime: Date.now(),
+      signingPublicKey: signing.publicKeyBase64,
       org: {
         name: org.name || '作业帖集控中心',
         subtitle: org.subtitle || '',
@@ -203,16 +308,19 @@ export function createApp(env = {}) {
             grade: device.class_grade || '',
             publicRead: Boolean(device.class_public_read),
             revision: device.class_revision || 0,
+            archived: Boolean(device.class_archived),
           }
         : null,
       device: {
         id: device.id,
         name: device.name,
         status: device.status,
+        machineId: device.machine_id || '',
+        macAddress: device.mac_address || '',
         enrolledAt: device.enrolled_at,
       },
       policyVersion,
-      policy,
+      policy: enrichedPolicy,
       announcements,
       plugins: managedPlugins,
       update: updateDirective,
@@ -222,8 +330,8 @@ export function createApp(env = {}) {
         asrReady: aiCfg.asrReady,
         llmModel: aiCfg.llmModel,
         asrModel: aiCfg.asrModel,
-        allowAiLab: aiCfg.allowAiLab && policy.allowAiLab !== false,
-        allowVoiceAi: aiCfg.allowVoiceAi && policy.allowVoiceAi !== false,
+        allowAiLab: aiCfg.allowAiLab && enrichedPolicy.allowAiLab !== false,
+        allowVoiceAi: aiCfg.allowVoiceAi && enrichedPolicy.allowVoiceAi !== false,
       },
       pendingCommands,
     };
@@ -233,7 +341,9 @@ export function createApp(env = {}) {
     const now = Date.now();
     const online = events.isDeviceConnected(d.id) || now - (d.last_seen_at || 0) <= DEVICE_ONLINE_WINDOW_MS;
     let meta = {};
+    let cloneAlert = null;
     try { meta = JSON.parse(d.meta_json || '{}'); } catch {}
+    try { cloneAlert = d.clone_alert ? JSON.parse(d.clone_alert) : null; } catch {}
     return {
       id: d.id,
       name: d.name,
@@ -243,6 +353,9 @@ export function createApp(env = {}) {
       osVersion: d.os_version,
       appVersion: d.app_version,
       hostname: d.hostname,
+      machineId: d.machine_id || '',
+      macAddress: d.mac_address || '',
+      cloneAlert,
       ip: d.ip,
       status: d.status === 'revoked' ? 'revoked' : online ? 'online' : 'offline',
       online,
@@ -252,43 +365,179 @@ export function createApp(env = {}) {
     };
   }
 
-  function createDeviceRecord({ name, classId, platform = '', osVersion = '', appVersion = '', machineId = '', ip = '' }) {
+  /**
+   * H2: Hardware-anchored device creation / deduplication.
+   * Re-enrolling the same physical classroom machine (matching machineId or macAddress)
+   * reuses its existing device ID instead of creating ghost duplicates!
+   */
+  function createOrReuseDeviceRecord({
+    name,
+    classId,
+    platform = '',
+    osVersion = '',
+    appVersion = '',
+    machineId = '',
+    macAddress = '',
+    hostname = '',
+    ip = '',
+  }) {
     const now = Date.now();
-    const id = randomId('dev');
+    const cleanMachine = String(machineId || '').trim().slice(0, 128);
+    const cleanMac = normalizeMac(macAddress);
+    const cleanName = String(name || '教室一体机').trim().slice(0, 64) || '教室一体机';
     const token = generateDeviceToken();
     const tokenHash = sha256Hex(token);
-    const cleanName = String(name || '教室一体机').trim().slice(0, 64) || '教室一体机';
-    db.prepare(
-      `INSERT INTO devices (id, name, class_id, token_hash, platform, os_version, app_version, machine_id, ip, status, meta_json, enrolled_at, last_seen_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', '{}', ?, ?)`
-    ).run(id, cleanName, classId || null, tokenHash, String(platform).slice(0, 32), String(osVersion).slice(0, 64), String(appVersion).slice(0, 32), String(machineId).slice(0, 128), ip, now, now);
+
+    let existing = null;
+    if (cleanMachine) {
+      existing = db.prepare('SELECT * FROM devices WHERE machine_id = ? ORDER BY last_seen_at DESC LIMIT 1').get(cleanMachine);
+    }
+    if (!existing && cleanMac) {
+      existing = db.prepare('SELECT * FROM devices WHERE mac_address = ? ORDER BY last_seen_at DESC LIMIT 1').get(cleanMac);
+    }
+
+    let id;
+    if (existing) {
+      id = existing.id;
+      db.prepare(
+        `UPDATE devices SET
+           name = ?, class_id = ?, token_hash = ?,
+           platform = COALESCE(NULLIF(?, ''), platform),
+           os_version = COALESCE(NULLIF(?, ''), os_version),
+           app_version = COALESCE(NULLIF(?, ''), app_version),
+           hostname = COALESCE(NULLIF(?, ''), hostname),
+           machine_id = COALESCE(NULLIF(?, ''), machine_id),
+           mac_address = COALESCE(NULLIF(?, ''), mac_address),
+           clone_alert = '',
+           ip = ?, status = 'active', enrolled_at = ?, last_seen_at = ?
+         WHERE id = ?`
+      ).run(
+        cleanName,
+        classId || existing.class_id || null,
+        tokenHash,
+        String(platform).slice(0, 32),
+        String(osVersion).slice(0, 64),
+        String(appVersion).slice(0, 32),
+        String(hostname).slice(0, 64),
+        cleanMachine,
+        cleanMac,
+        ip,
+        now,
+        now,
+        id
+      );
+    } else {
+      id = randomId('dev');
+      db.prepare(
+        `INSERT INTO devices (id, name, class_id, token_hash, platform, os_version, app_version, hostname, machine_id, mac_address, clone_alert, ip, status, meta_json, enrolled_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 'active', '{}', ?, ?)`
+      ).run(
+        id,
+        cleanName,
+        classId || null,
+        tokenHash,
+        String(platform).slice(0, 32),
+        String(osVersion).slice(0, 64),
+        String(appVersion).slice(0, 32),
+        String(hostname).slice(0, 64),
+        cleanMachine,
+        cleanMac,
+        ip,
+        now,
+        now
+      );
+    }
+
     const fullRow = db
       .prepare(
         `SELECT d.*, c.name AS class_name, c.slug AS class_slug, c.grade AS class_grade,
-                c.public_read AS class_public_read, c.revision AS class_revision
+                c.public_read AS class_public_read, c.revision AS class_revision, c.archived AS class_archived
          FROM devices d LEFT JOIN classes c ON c.id = d.class_id WHERE d.id = ?`
       )
       .get(id);
-    return { device: fullRow, token };
+    return { device: fullRow, token, reused: Boolean(existing) };
+  }
+
+  function detectDeviceClone(device, { machineId = '', macAddress = '', ip = '' }) {
+    const repMachine = String(machineId || '').trim().slice(0, 128);
+    const repMac = normalizeMac(macAddress);
+    const anchoredMachine = device.machine_id || '';
+    const anchoredMac = device.mac_address || '';
+
+    // Backfill hardware anchor if device enrolled before v2.0
+    if ((!anchoredMachine && repMachine) || (!anchoredMac && repMac)) {
+      db.prepare(
+        `UPDATE devices SET
+           machine_id = COALESCE(NULLIF(machine_id, ''), ?),
+           mac_address = COALESCE(NULLIF(mac_address, ''), ?)
+         WHERE id = ?`
+      ).run(repMachine, repMac, device.id);
+      return;
+    }
+
+    const machineMismatch = anchoredMachine && repMachine && anchoredMachine !== repMachine;
+    const macMismatch = anchoredMac && repMac && anchoredMac !== repMac;
+    if (machineMismatch || macMismatch) {
+      const alertObj = {
+        detectedAt: Date.now(),
+        anchoredMachineId: anchoredMachine,
+        reportedMachineId: repMachine,
+        anchoredMac,
+        reportedMac: repMac,
+        ip,
+      };
+      db.prepare('UPDATE devices SET clone_alert = ? WHERE id = ?').run(JSON.stringify(alertObj), device.id);
+      addAudit('security', 'device.clone_detected', device.id, alertObj, ip);
+      logger.warn('Cloned device token detected', { deviceId: device.id, ...alertObj });
+    }
+  }
+
+  function matchProvisioningRule({ macAddress = '', ip = '', hostname = '' }) {
+    const cleanMac = normalizeMac(macAddress);
+    const cleanIp = normalizeIpForMatch(ip);
+    const cleanHost = String(hostname || '').trim().toLowerCase();
+    const rules = db
+      .prepare(
+        `SELECT r.*, c.archived AS class_archived
+         FROM provisioning_rules r
+         JOIN classes c ON c.id = r.class_id
+         WHERE r.enabled = 1 AND c.archived = 0
+         ORDER BY CASE r.match_type WHEN 'mac' THEN 1 WHEN 'ip' THEN 2 WHEN 'hostname' THEN 3 ELSE 4 END, r.created_at ASC`
+      )
+      .all();
+
+    for (const r of rules) {
+      if (r.match_type === 'mac' && cleanMac && normalizeMac(r.pattern) === cleanMac) return r;
+      if (r.match_type === 'ip' && cleanIp && normalizeIpForMatch(r.pattern) === cleanIp) return r;
+      if (r.match_type === 'cidr' && cleanIp && matchCidr(cleanIp, r.pattern)) return r;
+      if (r.match_type === 'hostname' && cleanHost) {
+        const pat = String(r.pattern || '').trim().toLowerCase();
+        if (pat && (cleanHost === pat || (pat.endsWith('*') && cleanHost.startsWith(pat.slice(0, -1))))) return r;
+      }
+    }
+    return null;
   }
 
   function ensureClassExists(classIdOrSlug) {
     const row = homework.loadClassRow(classIdOrSlug);
-    if (!row) fail(404, '班级不存在');
+    if (!row) fail(404, '班级不存在或已归档');
     return row;
   }
 
+  /**
+   * H10 & H17: Legacy `AUTH_CODE` ONLY maps to explicit `id = 'default'` class!
+   * Never silently falls back to another class!
+   */
   function getLegacyDefaultClass() {
-    let row = db.prepare("SELECT * FROM classes WHERE id = 'default' AND archived = 0").get();
-    if (!row) {
-      row = db.prepare('SELECT * FROM classes WHERE archived = 0 ORDER BY sort_order ASC, created_at ASC LIMIT 1').get();
-    }
-    return row || null;
+    return db.prepare("SELECT * FROM classes WHERE id = 'default' AND archived = 0").get() || null;
   }
 
   function legacyAuthorize(req, valid) {
     const ip = clientIp(req, env);
-    if (!legacyLimiter.check(ip)) fail(429, 'Too many authentication attempts');
+    // M6: Valid credentials pass even if another IP caused global flood; only THIS IP's brute-force blocks it
+    if (!legacyLimiter.check(ip, { isValidCredential: valid })) {
+      fail(429, 'Too many authentication attempts');
+    }
     if (!valid) {
       legacyLimiter.recordFailure(ip);
       fail(401, 'Unauthorized');
@@ -307,6 +556,28 @@ export function createApp(env = {}) {
     return device;
   }
 
+  function resolveWebClassRole(req, urlObj, cls) {
+    if (auth.authenticateAdmin(req)) return 'edit';
+    const rawToken =
+      extractBearer(req) || urlObj.searchParams.get('token') || parseCookies(req).zyt_web || '';
+    const session = auth.verifyWebSession(rawToken, cls.id);
+    if (session) return session.role; // 'read' | 'edit'
+    // H10: Legacy AUTH_CODE ONLY controls `default` class
+    if (cls.id === 'default' && env.AUTH_CODE && rawToken && safeEqualStr(rawToken, env.AUTH_CODE)) {
+      return 'edit';
+    }
+    return null;
+  }
+
+  function resolveClassCodesForAdmin(r) {
+    return {
+      readCode: r.read_code || '',
+      editCode: r.edit_code || '',
+      enrollCode: r.enroll_code || r.join_code || '',
+      joinCode: r.enroll_code || r.join_code || '',
+    };
+  }
+
   const server = createServer(async (req, res) => {
     try {
       const urlObj = new URL(req.url || '/', 'http://localhost');
@@ -315,48 +586,98 @@ export function createApp(env = {}) {
       const ip = clientIp(req, env);
 
       // ============================================================
-      // 1. Health & Public Bootstrap
+      // 0. One-Line Classroom Installers (/install.sh & /install.ps1)
+      // ============================================================
+      if (method === 'GET' && (pathname === '/install.sh' || pathname === '/install.ps1')) {
+        const org = getOrg();
+        const origin = requestOrigin(req);
+        const inviteCode = String(urlObj.searchParams.get('invite') || '').trim();
+        const classId = String(urlObj.searchParams.get('class') || '').trim();
+        const autoProvision = urlObj.searchParams.get('auto') !== '0';
+        const plat = pathname === '/install.sh' ? 'linux' : 'windows';
+        const directive = updates.resolveForDevice({ platform: plat });
+        const cachedAsset = directive.release?.assets?.find((a) => a.cached) || null;
+        const assetUrl = cachedAsset ? `${origin}/api/v1/public/installer/${encodeURIComponent(cachedAsset.id)}` : '';
+        const script =
+          pathname === '/install.sh'
+            ? buildLinuxInstallScript({
+                origin,
+                orgName: org.name || '作业帖集控中心',
+                publicKey: signing.publicKeyBase64,
+                inviteCode,
+                classId,
+                autoProvision,
+                assetUrl,
+                assetSha256: cachedAsset?.sha256 || '',
+                version: directive.targetVersion || SERVER_VERSION,
+              })
+            : buildWindowsInstallScript({
+                origin,
+                orgName: org.name || '作业帖集控中心',
+                publicKey: signing.publicKeyBase64,
+                inviteCode,
+                classId,
+                autoProvision,
+                assetUrl,
+                assetSha256: cachedAsset?.sha256 || '',
+                version: directive.targetVersion || SERVER_VERSION,
+              });
+        res.writeHead(200, {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'content-length': Buffer.byteLength(script),
+        });
+        return res.end(script);
+      }
+
+      // Public cached installer download for one-line classroom bootstrap
+      if ((method === 'GET' || method === 'HEAD') && pathname.startsWith('/api/v1/public/installer/')) {
+        const assetId = decodeURIComponent(pathname.slice('/api/v1/public/installer/'.length));
+        return updates.streamAssetDownload(req, res, assetId);
+      }
+
+      // ============================================================
+      // 1. Health & Privacy-Respecting Bootstrap (M7 & H7)
       // ============================================================
       if (method === 'GET' && pathname === '/health') {
         const org = getOrg();
-        const aiCfg = aiProxy.getEffectiveConfig();
-        const classCount = db.prepare('SELECT COUNT(*) AS c FROM classes WHERE archived = 0').get().c;
         const legacyDefault = getLegacyDefaultClass();
-        const isPublic = env.PUBLIC_READ === '1' || Boolean(legacyDefault?.public_read);
         return sendJson(res, 200, {
           ok: true,
-          version: '2.0.0',
+          version: SERVER_VERSION,
           mode: 'central-control',
           initialized: Boolean(org.initialized),
-          orgName: org.name || '作业帖集控中心',
-          orgSubtitle: org.subtitle || '',
-          publicRead: isPublic,
-          classCount,
-          onlineDevices: events.onlineStreamCount(),
-          aiEnabled: aiCfg.enabled,
-          asrModel: aiCfg.asrModel || undefined,
-          llmModel: aiCfg.llmModel || undefined,
+          publicRead: env.PUBLIC_READ === '1' || Boolean(legacyDefault?.public_read),
+          serverTime: Date.now(),
         });
       }
 
       if (method === 'GET' && pathname === '/api/v1/bootstrap') {
         const org = getOrg();
-        const rows = db
-          .prepare(
-            `SELECT c.id, c.slug, c.name, c.grade, c.public_read,
-                    (SELECT COUNT(*) FROM devices d WHERE d.class_id = c.id AND d.status != 'revoked') AS device_count
-             FROM classes c WHERE c.archived = 0 ORDER BY c.sort_order ASC, c.grade ASC, c.name ASC`
-          )
-          .all();
+        // H7: Never expose deviceCount or private classes on unauthenticated bootstrap!
+        const rows =
+          org.publicWebBoard !== false
+            ? db
+                .prepare(
+                  `SELECT id, slug, name, grade, public_read
+                   FROM classes WHERE archived = 0 AND public_read = 1
+                   ORDER BY sort_order ASC, grade ASC, name ASC`
+                )
+                .all()
+            : [];
         return sendJson(res, 200, {
           initialized: Boolean(org.initialized),
-          serverVersion: '2.0.0',
+          serverVersion: SERVER_VERSION,
+          serverTime: Date.now(),
+          signingPublicKey: signing.publicKeyBase64,
           orgName: org.name || '作业帖集控中心',
           orgSubtitle: org.subtitle || '',
           enrollment: {
             allowPairingCode: org.allowPairingCode !== false,
             allowClassJoinCode: org.allowClassJoinCode !== false,
             allowOpenRequest: org.allowOpenRequest !== false,
+            allowAutoProvision: org.allowAutoProvision !== false,
             autoApprove: Boolean(org.autoApprove),
           },
           classes: rows.map((r) => ({
@@ -365,18 +686,52 @@ export function createApp(env = {}) {
             name: r.name,
             grade: r.grade,
             publicRead: Boolean(r.public_read),
-            deviceCount: r.device_count,
           })),
         });
       }
 
       // ============================================================
-      // 2. Modern 4-Way Enrollment APIs (/api/v1/enroll/*)
+      // 2. Enrollment APIs (/api/v1/enroll/*) — 5-Way incl. Zero-Touch MAC/IP
       // ============================================================
+      if (method === 'POST' && pathname === '/api/v1/enroll/auto') {
+        const org = getOrg();
+        if (org.allowAutoProvision === false) return sendJson(res, 200, { status: 'disabled' });
+        if (!enrollLimiter.checkIp(ip)) fail(429, '请求过于频繁，请稍后再试');
+        const body = await readJson(req, 16384);
+        const rule = matchProvisioningRule({
+          macAddress: body.macAddress || '',
+          ip,
+          hostname: body.hostname || '',
+        });
+        if (!rule) {
+          return sendJson(res, 200, { status: 'unmatched' });
+        }
+        const cls = ensureClassExists(rule.class_id);
+        const { device, token, reused } = createOrReuseDeviceRecord({
+          name: rule.device_name_template || body.deviceName || `${cls.name} 教室一体机`,
+          classId: cls.id,
+          platform: body.platform,
+          osVersion: body.osVersion,
+          appVersion: body.appVersion,
+          machineId: body.machineId,
+          macAddress: body.macAddress,
+          hostname: body.hostname,
+          ip,
+        });
+        addAudit('device', 'enroll.auto', device.id, { classId: cls.id, ruleId: rule.id, reused }, ip);
+        return sendJson(res, 200, {
+          status: 'approved',
+          deviceId: device.id,
+          deviceToken: token,
+          reused,
+          ...buildDeviceState(device),
+        });
+      }
+
       if (method === 'POST' && pathname === '/api/v1/enroll/pair/request') {
         const org = getOrg();
         if (org.allowPairingCode === false) fail(403, '服务器未启用配对码接入');
-        if (!enrollLimiter.check(ip)) fail(429, '请求过于频繁，请稍后再试');
+        if (!enrollLimiter.checkIp(ip)) fail(429, '请求过于频繁，请稍后再试');
         const body = await readJson(req, 16384);
         const now = Date.now();
         const pairingId = randomId('pair');
@@ -387,8 +742,8 @@ export function createApp(env = {}) {
           fail(400, '指定的班级不存在');
         }
         db.prepare(
-          `INSERT INTO pairings (id, code, status, device_name, platform, os_version, app_version, machine_id, ip, preferred_class_id, created_at, expires_at)
-           VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO pairings (id, code, status, device_name, platform, os_version, app_version, machine_id, mac_address, ip, preferred_class_id, created_at, expires_at, claimed_at)
+           VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
         ).run(
           pairingId,
           code,
@@ -397,6 +752,7 @@ export function createApp(env = {}) {
           String(body.osVersion || '').trim().slice(0, 64),
           String(body.appVersion || '').trim().slice(0, 32),
           String(body.machineId || '').trim().slice(0, 128),
+          normalizeMac(body.macAddress),
           ip,
           preferredClassId,
           now,
@@ -409,9 +765,11 @@ export function createApp(env = {}) {
           expiresAt,
           pollIntervalMs: 2500,
           orgName: org.name || '作业帖集控中心',
+          signingPublicKey: signing.publicKeyBase64,
         });
       }
 
+      // H25: Atomic one-time pairing credential claim (never leaks empty token on race!)
       if (method === 'GET' && pathname.startsWith('/api/v1/enroll/pair/poll/')) {
         const pairingId = decodeURIComponent(pathname.slice('/api/v1/enroll/pair/poll/'.length));
         const row = db.prepare('SELECT * FROM pairings WHERE id = ?').get(pairingId);
@@ -420,117 +778,185 @@ export function createApp(env = {}) {
           db.prepare("UPDATE pairings SET status = 'expired' WHERE id = ?").run(pairingId);
           return sendJson(res, 200, { status: 'expired' });
         }
-        if (row.status === 'approved' && row.issued_device_id && row.issued_token) {
+        if (row.status === 'approved') {
+          let claimedToken = '';
+          let deviceId = '';
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            const fresh = db.prepare('SELECT issued_device_id, issued_token, claimed_at FROM pairings WHERE id = ?').get(pairingId);
+            if (fresh && fresh.claimed_at === 0 && fresh.issued_token) {
+              const info = db
+                .prepare("UPDATE pairings SET claimed_at = ?, issued_token = '' WHERE id = ? AND claimed_at = 0")
+                .run(Date.now(), pairingId);
+              if (info.changes === 1) {
+                claimedToken = fresh.issued_token;
+                deviceId = fresh.issued_device_id;
+              }
+            }
+            db.exec('COMMIT');
+          } catch (err) {
+            try { db.exec('ROLLBACK'); } catch {}
+            throw err;
+          }
+
+          if (!claimedToken) {
+            return sendJson(res, 200, { status: 'claimed' });
+          }
+
           const device = db
             .prepare(
               `SELECT d.*, c.name AS class_name, c.slug AS class_slug, c.grade AS class_grade,
-                      c.public_read AS class_public_read, c.revision AS class_revision
+                      c.public_read AS class_public_read, c.revision AS class_revision, c.archived AS class_archived
                FROM devices d LEFT JOIN classes c ON c.id = d.class_id WHERE d.id = ?`
             )
-            .get(row.issued_device_id);
-          const token = row.issued_token;
-          // Clear plaintext token after pickup (one-time delivery)
-          db.prepare("UPDATE pairings SET issued_token = '' WHERE id = ?").run(pairingId);
+            .get(deviceId);
           if (!device) return sendJson(res, 200, { status: 'rejected' });
-          const state = buildDeviceState(device);
           return sendJson(res, 200, {
             status: 'approved',
             deviceId: device.id,
-            deviceToken: token,
-            ...state,
+            deviceToken: claimedToken,
+            ...buildDeviceState(device),
           });
         }
         return sendJson(res, 200, { status: row.status, expiresAt: row.expires_at });
       }
 
+      // Discover available classes using a valid Invite Code (when classes are private by default)
+      if (method === 'POST' && pathname === '/api/v1/enroll/discover') {
+        if (!enrollLimiter.checkIp(ip)) fail(429, '请求过于频繁，请稍后再试');
+        const body = await readJson(req, 8192);
+        const inviteCode = String(body.inviteCode || '').trim().toUpperCase();
+        if (!inviteCode) fail(400, '请提供邀请码');
+        const inv = db.prepare('SELECT * FROM invites WHERE UPPER(code) = ? AND revoked = 0').get(inviteCode);
+        if (!inv || (inv.expires_at > 0 && Date.now() > inv.expires_at) || (inv.max_uses > 0 && inv.used_count >= inv.max_uses)) {
+          enrollLimiter.recordFailure(ip);
+          fail(401, '邀请码无效或已过期');
+        }
+        const rows = inv.class_id
+          ? db.prepare('SELECT id, slug, name, grade FROM classes WHERE id = ? AND archived = 0').all(inv.class_id)
+          : db.prepare('SELECT id, slug, name, grade FROM classes WHERE archived = 0 ORDER BY sort_order ASC, grade ASC, name ASC').all();
+        return sendJson(res, 200, { ok: true, lockedClassId: inv.class_id || '', classes: rows });
+      }
+
       if (method === 'POST' && pathname === '/api/v1/enroll/invite') {
-        if (!enrollLimiter.check(ip)) fail(429, '请求过于频繁，请稍后再试');
         const body = await readJson(req, 16384);
         const inviteCode = String(body.inviteCode || '').trim().toUpperCase();
         if (!inviteCode) fail(400, '请提供接入邀请码');
         const inv = db.prepare('SELECT * FROM invites WHERE UPPER(code) = ? AND revoked = 0').get(inviteCode);
+        const isValid = Boolean(
+          inv &&
+            !(inv.expires_at > 0 && Date.now() > inv.expires_at) &&
+            !(inv.max_uses > 0 && inv.used_count >= inv.max_uses)
+        );
+        if (!enrollLimiter.check(ip, { isValidCredential: isValid })) fail(429, '请求过于频繁，请稍后再试');
         if (!inv) {
           enrollLimiter.recordFailure(ip);
           fail(401, '邀请码无效或已吊销');
         }
-        if (inv.expires_at > 0 && Date.now() > inv.expires_at) {
-          fail(401, '邀请码已过期');
-        }
-        if (inv.max_uses > 0 && inv.used_count >= inv.max_uses) {
-          fail(401, '邀请码已达到使用次数上限');
-        }
+        if (inv.expires_at > 0 && Date.now() > inv.expires_at) fail(401, '邀请码已过期');
+        if (inv.max_uses > 0 && inv.used_count >= inv.max_uses) fail(401, '邀请码已达到使用次数上限');
+
         const targetClassId = inv.class_id || String(body.classId || '').trim();
         if (!targetClassId) fail(400, '请选择要绑定的班级');
         const cls = ensureClassExists(targetClassId);
 
-        const { device, token } = createDeviceRecord({
+        const { device, token, reused } = createOrReuseDeviceRecord({
           name: body.deviceName || `${cls.name} 教室一体机`,
           classId: cls.id,
           platform: body.platform,
           osVersion: body.osVersion,
           appVersion: body.appVersion,
           machineId: body.machineId,
+          macAddress: body.macAddress,
+          hostname: body.hostname,
           ip,
         });
         db.prepare('UPDATE invites SET used_count = used_count + 1 WHERE id = ?').run(inv.id);
-        addAudit('device', 'enroll.invite', device.id, { classId: cls.id, inviteId: inv.id }, ip);
+        addAudit('device', 'enroll.invite', device.id, { classId: cls.id, inviteId: inv.id, reused }, ip);
 
         return sendJson(res, 200, {
           status: 'approved',
           deviceId: device.id,
           deviceToken: token,
+          reused,
           ...buildDeviceState(device),
         });
       }
 
       if (method === 'POST' && pathname === '/api/v1/enroll/class') {
-        if (!enrollLimiter.check(ip)) fail(429, '请求过于频繁，请稍后再试');
         const org = getOrg();
         const body = await readJson(req, 16384);
-        const cls = ensureClassExists(String(body.classId || '').trim());
-        const joinCode = String(body.joinCode || '').trim();
+        const rawCode = String(body.enrollCode || body.joinCode || '').trim();
+        const rawClassId = String(body.classId || '').trim();
+
+        // Allow finding a private class directly by its unique enrollCode without enumerating classes (H7/H8!)
+        let cls = null;
+        if (rawClassId) {
+          cls = ensureClassExists(rawClassId);
+        } else if (rawCode) {
+          const allActive = db.prepare('SELECT * FROM classes WHERE archived = 0').all();
+          cls = allActive.find(
+            (c) =>
+              (c.enroll_code && safeEqualStr(rawCode, c.enroll_code)) ||
+              (c.join_code && safeEqualStr(rawCode, c.join_code))
+          );
+          if (!cls) {
+            enrollLimiter.recordFailure(ip);
+            fail(401, '班级绑定码不正确');
+          }
+        } else {
+          fail(400, '请指定班级或输入班级绑定码');
+        }
 
         const codeMatched =
-          joinCode.length > 0 &&
+          rawCode.length > 0 &&
           org.allowClassJoinCode !== false &&
-          (safeEqualStr(joinCode, cls.join_code) || (env.AUTH_CODE && safeEqualStr(joinCode, env.AUTH_CODE)));
+          ((cls.enroll_code && safeEqualStr(rawCode, cls.enroll_code)) ||
+            (cls.join_code && safeEqualStr(rawCode, cls.join_code)) ||
+            (cls.id === 'default' && env.AUTH_CODE && safeEqualStr(rawCode, env.AUTH_CODE)));
 
-        if (codeMatched || (org.autoApprove && !joinCode)) {
-          const { device, token } = createDeviceRecord({
+        if (!enrollLimiter.check(ip, { isValidCredential: codeMatched })) {
+          fail(429, '请求过于频繁，请稍后再试');
+        }
+
+        if (codeMatched || (org.autoApprove && !rawCode)) {
+          const { device, token, reused } = createOrReuseDeviceRecord({
             name: body.deviceName || `${cls.name} 教室一体机`,
             classId: cls.id,
             platform: body.platform,
             osVersion: body.osVersion,
             appVersion: body.appVersion,
             machineId: body.machineId,
+            macAddress: body.macAddress,
+            hostname: body.hostname,
             ip,
           });
-          addAudit('device', 'enroll.class', device.id, { classId: cls.id, via: codeMatched ? 'joinCode' : 'autoApprove' }, ip);
+          addAudit('device', 'enroll.class', device.id, { classId: cls.id, via: codeMatched ? 'enrollCode' : 'autoApprove', reused }, ip);
           return sendJson(res, 200, {
             status: 'approved',
             deviceId: device.id,
             deviceToken: token,
+            reused,
             ...buildDeviceState(device),
           });
         }
 
-        if (joinCode.length > 0) {
+        if (rawCode.length > 0) {
           enrollLimiter.recordFailure(ip);
-          fail(401, '班级加入码不正确');
+          fail(401, '班级绑定码不正确');
         }
 
         if (org.allowOpenRequest === false) {
-          fail(403, '需要输入班级加入码或使用邀请码加入');
+          fail(403, '需要输入班级绑定码或使用邀请码加入');
         }
 
-        // Create a pending approval pairing bound to this preferred class
         const now = Date.now();
         const pairingId = randomId('pair');
         const code = generatePairingCode();
         const expiresAt = now + 10 * 60 * 1000;
         db.prepare(
-          `INSERT INTO pairings (id, code, status, device_name, platform, os_version, app_version, machine_id, ip, preferred_class_id, created_at, expires_at)
-           VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO pairings (id, code, status, device_name, platform, os_version, app_version, machine_id, mac_address, ip, preferred_class_id, created_at, expires_at, claimed_at)
+           VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
         ).run(
           pairingId,
           code,
@@ -539,6 +965,7 @@ export function createApp(env = {}) {
           String(body.osVersion || '').trim().slice(0, 64),
           String(body.appVersion || '').trim().slice(0, 32),
           String(body.machineId || '').trim().slice(0, 128),
+          normalizeMac(body.macAddress),
           ip,
           cls.id,
           now,
@@ -553,6 +980,7 @@ export function createApp(env = {}) {
           pollIntervalMs: 2500,
           orgName: org.name || '作业帖集控中心',
           className: cls.name,
+          signingPublicKey: signing.publicKeyBase64,
         });
       }
 
@@ -563,12 +991,22 @@ export function createApp(env = {}) {
         const device = requireDevice(req);
 
         if (method === 'GET' && pathname === '/api/v1/device/state') {
+          detectDeviceClone(device, {
+            machineId: req.headers['x-machine-id'] || '',
+            macAddress: req.headers['x-mac-address'] || '',
+            ip,
+          });
           db.prepare('UPDATE devices SET last_seen_at = ?, ip = ? WHERE id = ?').run(Date.now(), ip, device.id);
           return sendJson(res, 200, buildDeviceState(device));
         }
 
         if (method === 'POST' && pathname === '/api/v1/device/heartbeat') {
           const body = await readJson(req, 65536);
+          detectDeviceClone(device, {
+            machineId: body.machineId || req.headers['x-machine-id'] || '',
+            macAddress: body.macAddress || req.headers['x-mac-address'] || '',
+            ip,
+          });
           const now = Date.now();
           let meta = {};
           try { meta = JSON.parse(device.meta_json || '{}'); } catch {}
@@ -599,7 +1037,7 @@ export function createApp(env = {}) {
 
           const { policyVersion } = resolveEffectivePolicy(db, { classId: device.class_id || '', deviceId: device.id });
           const pending = getPendingCommandsForDevice(device);
-          const boardRev = device.class_id ? homework.getBoard(device.class_id).revision : 0;
+          const boardRev = device.class_id && !device.class_archived ? homework.getBoard(device.class_id).revision : 0;
           return sendJson(res, 200, {
             ok: true,
             serverTime: now,
@@ -633,13 +1071,14 @@ export function createApp(env = {}) {
           const org = getOrg();
           if (policy.lockUnenroll) {
             const code = String(body.unlockCode || '').trim();
+            const matchedPolicyPin = policy.localExitPinHash && verifyPassword(code, policy.localExitPinHash);
             const matchedOrg = org.unenrollCodeHash && verifyPassword(code, org.unenrollCodeHash);
             const matchedAdmin = db
               .prepare('SELECT password_hash FROM admins')
               .all()
               .some((a) => verifyPassword(code, a.password_hash));
-            if (!code || (!matchedOrg && !matchedAdmin)) {
-              fail(403, '集控已锁定退出权限，请输入正确的管理员解除口令');
+            if (!code || (!matchedPolicyPin && !matchedOrg && !matchedAdmin)) {
+              fail(403, '集控已锁定退出权限，请输入正确的管理员解除口令或应急退出 PIN');
             }
           }
           db.prepare("UPDATE devices SET status = 'revoked' WHERE id = ?").run(device.id);
@@ -647,12 +1086,20 @@ export function createApp(env = {}) {
           return sendJson(res, 200, { ok: true });
         }
 
-        // Class-scoped homework sync for managed device
         if (pathname === '/api/v1/device/homework') {
-          if (!device.class_id) fail(409, '设备尚未分配班级');
+          if (!device.class_id || device.class_archived) fail(409, '设备尚未分配有效班级或班级已归档');
           if (method === 'GET') {
-            const { serialized } = homework.getBoard(device.class_id);
-            res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+            const { serialized, revision } = homework.getBoard(device.class_id);
+            const etag = `"dev-${device.class_id}-${revision}"`;
+            if (req.headers['if-none-match'] === etag) {
+              res.writeHead(304, { etag, 'cache-control': 'no-cache' });
+              return res.end();
+            }
+            res.writeHead(200, {
+              'content-type': 'application/json; charset=utf-8',
+              'cache-control': 'no-store',
+              etag,
+            });
             return res.end(serialized);
           }
           if (method === 'PUT') {
@@ -666,14 +1113,15 @@ export function createApp(env = {}) {
         }
 
         if (method === 'POST' && pathname === '/api/v1/device/items') {
-          if (!device.class_id) fail(409, '设备尚未分配班级');
+          if (!device.class_id || device.class_archived) fail(409, '设备尚未分配有效班级或班级已归档');
+          const { policy } = resolveEffectivePolicy(db, { classId: device.class_id, deviceId: device.id });
+          if (policy.readOnlyMode) fail(403, '当前设备处于集控只读模式');
           const payload = await readJson(req, 65536);
           const { serialized } = homework.appendItem(device.class_id, payload);
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
           return res.end(serialized);
         }
 
-        // Centralized AI Proxy for managed device
         if (method === 'POST' && pathname === '/api/v1/device/ai/chat/completions') {
           const input = await readJson(req, 512 * 1024);
           const out = await aiProxy.proxyChat(input, { deviceId: device.id, classId: device.class_id || '' });
@@ -694,7 +1142,6 @@ export function createApp(env = {}) {
           return sendJson(res, 200, out);
         }
 
-        // Managed Plugin Bundle Download
         if (method === 'GET' && /^\/api\/v1\/device\/plugins\/[^/]+\/bundle$/.test(pathname)) {
           const pluginId = decodeURIComponent(pathname.split('/')[5]);
           const bundleJson = plugins.getBundleJson(pluginId);
@@ -702,7 +1149,6 @@ export function createApp(env = {}) {
           return res.end(bundleJson);
         }
 
-        // Managed Update Manifest & High-Speed Range Package Download
         if (method === 'GET' && pathname === '/api/v1/device/updates/manifest') {
           const os = urlObj.searchParams.get('os') || device.platform || '';
           return sendJson(res, 200, updates.resolveForDevice({ classId: device.class_id || '', platform: os }));
@@ -721,12 +1167,33 @@ export function createApp(env = {}) {
       // ============================================================
       if (pathname === '/api/v1/public/classes' && method === 'GET') {
         const org = getOrg();
-        const rows = db
-          .prepare('SELECT id, slug, name, grade, public_read, revision, updated_at FROM classes WHERE archived = 0 ORDER BY sort_order ASC, grade ASC, name ASC')
-          .all();
-        const today = todayKeyLocal();
+        const isAdmin = Boolean(auth.authenticateAdmin(req));
+        const token = extractBearer(req) || urlObj.searchParams.get('token') || parseCookies(req).zyt_web || '';
+        const session = auth.verifyWebSession(token);
+
+        // H7 & H8: Only return public_read=1 classes (plus the user's own unlocked class, or all for admin)
+        const rows = isAdmin
+          ? db.prepare('SELECT id, slug, name, grade, public_read, revision, updated_at FROM classes WHERE archived = 0 ORDER BY sort_order ASC, grade ASC, name ASC').all()
+          : org.publicWebBoard !== false
+            ? db
+                .prepare(
+                  `SELECT id, slug, name, grade, public_read, revision, updated_at
+                   FROM classes WHERE archived = 0 AND (public_read = 1 OR id = ?)
+                   ORDER BY sort_order ASC, grade ASC, name ASC`
+                )
+                .all(session?.classId || '')
+            : session?.classId
+              ? db.prepare('SELECT id, slug, name, grade, public_read, revision, updated_at FROM classes WHERE archived = 0 AND id = ?').all(session.classId)
+              : [];
+
+        const today = shanghaiTodayKey();
         return sendJson(res, 200, {
-          org: { name: org.name || '作业帖集控中心', subtitle: org.subtitle || '', defaultTheme: org.defaultTheme || 'light' },
+          serverTime: Date.now(),
+          org: {
+            name: org.name || '作业帖集控中心',
+            subtitle: org.subtitle || '',
+            defaultTheme: org.defaultTheme || 'light',
+          },
           classes: rows.map((r) => ({
             id: r.id,
             slug: r.slug,
@@ -734,9 +1201,53 @@ export function createApp(env = {}) {
             grade: r.grade,
             publicRead: Boolean(r.public_read),
             revision: r.revision,
-            todayCount: r.public_read ? homework.countTodayHomework(r.id, today) : null,
+            todayCount: r.public_read || isAdmin || session?.classId === r.id ? homework.countTodayHomework(r.id, today) : null,
             updatedAt: r.updated_at,
           })),
+        });
+      }
+
+      // Direct class lookup & unlock by code (for private classes when class list is hidden)
+      if (pathname === '/api/v1/public/unlock-by-code' && method === 'POST') {
+        const body = await readJson(req, 4096);
+        const code = String(body.code || '').trim();
+        if (!code) fail(400, '请输入班级只读码或编辑码');
+        const all = db.prepare('SELECT * FROM classes WHERE archived = 0').all();
+        let matched = null;
+        let role = null;
+        for (const c of all) {
+          if (c.edit_code && safeEqualStr(code, c.edit_code)) {
+            matched = c;
+            role = 'edit';
+            break;
+          }
+          if (c.read_code && safeEqualStr(code, c.read_code)) {
+            matched = c;
+            role = 'read';
+            break;
+          }
+          if (c.id === 'default' && env.AUTH_CODE && safeEqualStr(code, env.AUTH_CODE)) {
+            matched = c;
+            role = 'edit';
+            break;
+          }
+        }
+        if (!enrollLimiter.check(ip, { isValidCredential: Boolean(matched) })) {
+          fail(429, '尝试次数过多，请稍后再试');
+        }
+        if (!matched || !role) {
+          enrollLimiter.recordFailure(ip);
+          fail(401, '班级码无效，请核对只读码或编辑码');
+        }
+        const sess = auth.createWebSession(matched.id, role, matched.token_version || 1);
+        return sendJson(res, 200, {
+          ok: true,
+          token: sess.token,
+          role,
+          editable: role === 'edit',
+          classId: matched.id,
+          classSlug: matched.slug,
+          className: matched.name,
         });
       }
 
@@ -744,65 +1255,111 @@ export function createApp(env = {}) {
       if (pubClassMatch) {
         const cls = ensureClassExists(decodeURIComponent(pubClassMatch[1]));
         const action = pubClassMatch[2];
-        const bearer = extractBearer(req);
-        const isWebEditor =
-          verifyWebEditToken(secretKey, bearer, cls.id) ||
-          Boolean(auth.authenticateAdmin(req)) ||
-          (env.AUTH_CODE && safeEqualStr(bearer, env.AUTH_CODE));
+        const role = resolveWebClassRole(req, urlObj, cls);
+        const isEditor = role === 'edit';
+        const isAuthorizedReader = role === 'read' || role === 'edit';
 
         if (action === 'unlock' && method === 'POST') {
-          if (!enrollLimiter.check(ip)) fail(429, '尝试次数过多，请稍后再试');
           const body = await readJson(req, 4096);
           const code = String(body.code || '').trim();
-          const valid =
-            (code && safeEqualStr(code, cls.join_code)) ||
-            (env.AUTH_CODE && safeEqualStr(code, env.AUTH_CODE)) ||
-            Boolean(auth.authenticateAdmin(req));
-          if (!valid) {
-            enrollLimiter.recordFailure(ip);
-            fail(401, '班级授权码无效');
+          let grantedRole = null;
+          if (auth.authenticateAdmin(req)) {
+            grantedRole = 'edit';
+          } else if (code && cls.edit_code && safeEqualStr(code, cls.edit_code)) {
+            grantedRole = 'edit';
+          } else if (code && cls.id === 'default' && env.AUTH_CODE && safeEqualStr(code, env.AUTH_CODE)) {
+            grantedRole = 'edit';
+          } else if (code && cls.read_code && safeEqualStr(code, cls.read_code)) {
+            grantedRole = 'read';
           }
-          const token = signWebEditToken(secretKey, cls.id);
-          return sendJson(res, 200, { ok: true, token, classId: cls.id, className: cls.name });
-        }
 
-        if (action === 'board' && method === 'GET') {
-          if (!cls.public_read && !isWebEditor) fail(403, '该班级未开启公开只读，请先输入授权码');
-          const org = getOrg();
-          const { board } = homework.getBoard(cls.id);
-          const { policy } = resolveEffectivePolicy(db, { classId: cls.id });
-          const announcements = getActiveAnnouncements(cls.id);
+          if (!enrollLimiter.check(ip, { isValidCredential: Boolean(grantedRole) })) {
+            fail(429, '尝试次数过多，请稍后再试');
+          }
+          if (!grantedRole) {
+            enrollLimiter.recordFailure(ip);
+            fail(401, '班级授权码无效（请输入本班只读码或编辑码）');
+          }
+          const sess = auth.createWebSession(cls.id, grantedRole, cls.token_version || 1);
           return sendJson(res, 200, {
-            org: { name: org.name || '作业帖集控中心', subtitle: org.subtitle || '' },
-            class: { id: cls.id, slug: cls.slug, name: cls.name, grade: cls.grade, publicRead: Boolean(cls.public_read) },
-            board,
-            announcements,
-            policy: {
-              theme: policy.theme || org.defaultTheme || 'light',
-              scale: policy.scale,
-              customTitleBadge: policy.customTitleBadge || '',
-            },
-            editable: isWebEditor,
+            ok: true,
+            token: sess.token,
+            role: grantedRole,
+            editable: grantedRole === 'edit',
+            classId: cls.id,
+            className: cls.name,
           });
         }
 
+        if (action === 'board' && method === 'GET') {
+          const org = getOrg();
+          const allowPublic = Boolean(cls.public_read) && org.publicWebBoard !== false;
+          if (!allowPublic && !isAuthorizedReader) {
+            fail(403, '该班级未开启公开只读，请先输入只读码或编辑码');
+          }
+          const { board } = homework.getBoard(cls.id);
+          const { policy } = resolveEffectivePolicy(db, { classId: cls.id });
+          const announcements = getActiveAnnouncements(cls.id);
+          const effectiveRole = isEditor ? 'edit' : isAuthorizedReader ? 'read' : 'public';
+
+          // H8: Public unauthenticated links only get recent N days, NO checkin seats, NO private notes!
+          const visibleBoard =
+            effectiveRole === 'public'
+              ? projectPublicBoard(board, { recentDays: org.publicWindowDays || 7 })
+              : board;
+
+          const etag = `"pub-${cls.id}-${board.revision}-${effectiveRole}-${announcements.length}-${policy.theme || ''}"`;
+          if (req.headers['if-none-match'] === etag) {
+            res.writeHead(304, { etag, 'cache-control': 'no-cache' });
+            return res.end();
+          }
+
+          return sendJson(
+            res,
+            200,
+            {
+              serverTime: Date.now(),
+              org: { name: org.name || '作业帖集控中心', subtitle: org.subtitle || '' },
+              class: {
+                id: cls.id,
+                slug: cls.slug,
+                name: cls.name,
+                grade: cls.grade,
+                publicRead: Boolean(cls.public_read),
+              },
+              board: visibleBoard,
+              announcements,
+              policy: {
+                theme: policy.theme || org.defaultTheme || 'light',
+                scale: policy.scale,
+                customTitleBadge: policy.customTitleBadge || '',
+              },
+              role: effectiveRole,
+              editable: isEditor,
+            },
+            { etag }
+          );
+        }
+
         if (action === 'board' && method === 'PUT') {
-          if (!isWebEditor) fail(401, '请先解锁班级编辑权限');
+          if (!isEditor) fail(401, '请先使用班级编辑码解锁编辑权限');
           const next = await readJson(req, MAX_JSON_BYTES);
           const { board } = homework.commitBoard(cls.id, next, { expectRevision: next?.revision });
           return sendJson(res, 200, board);
         }
 
         if (action === 'items' && method === 'POST') {
-          if (!isWebEditor) fail(401, '请先解锁班级编辑权限');
+          if (!isEditor) fail(401, '请先使用班级编辑码解锁编辑权限');
           const payload = await readJson(req, 65536);
           const { board } = homework.appendItem(cls.id, payload);
           return sendJson(res, 200, board);
         }
 
         if (action === 'events' && method === 'GET') {
-          if (!cls.public_read && !isWebEditor) fail(403, '需要授权');
-          return events.attachPublicClassStream(req, res, cls.id);
+          const org = getOrg();
+          const allowPublic = Boolean(cls.public_read) && org.publicWebBoard !== false;
+          if (!allowPublic && !isAuthorizedReader) fail(403, '需要班级授权码');
+          return events.attachPublicClassStream(req, res, cls.id, ip);
         }
       }
 
@@ -815,18 +1372,22 @@ export function createApp(env = {}) {
           const adminCount = db.prepare('SELECT COUNT(*) AS c FROM admins').get().c;
           const session = auth.authenticateAdmin(req);
           return sendJson(res, 200, {
-            initialized: Boolean(org.initialized && adminCount > 0),
+            initialized: Boolean(org.initialized || adminCount > 0),
             authenticated: Boolean(session),
             username: session?.username || '',
-            orgName: org.name || '',
-            orgSubtitle: org.subtitle || '',
+            orgName: session ? org.name || '' : '',
+            orgSubtitle: session ? org.subtitle || '' : '',
+            serverVersion: SERVER_VERSION,
           });
         }
 
+        // F2: Setup wizard permanently locked once ANY admin exists OR org.initialized is true!
         if (method === 'POST' && pathname === '/api/v1/admin/setup') {
           const org = getOrg();
           const adminCount = db.prepare('SELECT COUNT(*) AS c FROM admins').get().c;
-          if (org.initialized && adminCount > 0) fail(409, '集控服务器已完成初始化');
+          if (adminCount > 0 || org.initialized) {
+            fail(409, '集控服务器已完成初始化，向导已永久关闭');
+          }
 
           const body = await readJson(req, 32768);
           const orgName = String(body.orgName || '').trim().slice(0, 60);
@@ -834,7 +1395,7 @@ export function createApp(env = {}) {
           const username = String(body.username || 'admin').trim().slice(0, 32);
           const password = String(body.password || '');
           if (!orgName) fail(400, '请填写学校名称或服务名称');
-          if (!username || password.length < 6) fail(400, '管理员密码至少需要 6 位');
+          if (!username || password.length < 8) fail(400, '管理员密码至少需要 8 位');
 
           const now = Date.now();
           const adminId = randomId('adm');
@@ -854,12 +1415,14 @@ export function createApp(env = {}) {
             allowPairingCode: body.allowPairingCode !== false,
             allowClassJoinCode: body.allowClassJoinCode !== false,
             allowOpenRequest: body.allowOpenRequest !== false,
+            allowAutoProvision: body.allowAutoProvision !== false,
             autoApprove: Boolean(body.autoApprove),
             unenrollCodeHash:
               typeof body.unenrollCode === 'string' && body.unenrollCode.trim()
-                ? hashPassword(body.unenrollCode.trim())
+                ? hashClientPin(body.unenrollCode.trim())
                 : org.unenrollCodeHash || '',
             publicWebBoard: body.publicWebBoard !== false,
+            publicWindowDays: Math.max(1, Math.min(30, parseInt(body.publicWindowDays || 7, 10) || 7)),
             defaultTheme: ['light', 'dark', 'christmas'].includes(body.defaultTheme) ? body.defaultTheme : 'light',
           });
 
@@ -869,18 +1432,21 @@ export function createApp(env = {}) {
           for (const rawCls of rawClasses) {
             const name = typeof rawCls === 'string' ? rawCls.trim() : String(rawCls?.name || '').trim();
             const grade = typeof rawCls === 'object' ? String(rawCls?.grade || '').trim() : '';
-            const customJoin =
-              typeof rawCls === 'object' && typeof rawCls?.joinCode === 'string' && rawCls.joinCode.trim().length >= 4
-                ? rawCls.joinCode.trim().slice(0, 32)
-                : generateJoinCode();
-            const pubRead = typeof rawCls === 'object' && rawCls?.publicRead === false ? 0 : 1;
             if (!name) continue;
+            const enrollCode =
+              typeof rawCls === 'object' && typeof rawCls?.enrollCode === 'string' && rawCls.enrollCode.trim().length >= 6
+                ? rawCls.enrollCode.trim().slice(0, 32)
+                : generateJoinCode(8);
+            const readCode = generateJoinCode(8);
+            const editCode = generateJoinCode(8);
+            // H8: Classes are PRIVATE by default (`public_read = 0`) unless explicitly opted in!
+            const pubRead = typeof rawCls === 'object' && rawCls?.publicRead === true ? 1 : 0;
             const cid = randomId('cls');
             const slug = slugifyClass(name, `class-${idx + 1}-${cid.slice(-4)}`);
             db.prepare(
-              `INSERT INTO classes (id, slug, name, grade, join_code, public_read, sort_order, archived, revision, board_json, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)`
-            ).run(cid, slug, name.slice(0, 40), grade.slice(0, 24), customJoin, pubRead, idx++, emptyBoard, now, now);
+              `INSERT INTO classes (id, slug, name, grade, join_code, read_code, edit_code, enroll_code, token_version, public_read, sort_order, archived, revision, board_json, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 0, 0, ?, ?, ?)`
+            ).run(cid, slug, name.slice(0, 40), grade.slice(0, 24), enrollCode, readCode, editCode, enrollCode, pubRead, idx++, emptyBoard, now, now);
           }
 
           const session = auth.createAdminSession(adminId, ip);
@@ -889,27 +1455,31 @@ export function createApp(env = {}) {
             res,
             200,
             { ok: true, token: session.token, username, orgName, orgSubtitle },
-            { 'set-cookie': `zyt_admin=${encodeURIComponent(session.token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800` }
+            { 'set-cookie': adminCookieHeader(session.token, req) }
           );
         }
 
         if (method === 'POST' && pathname === '/api/v1/admin/login') {
-          if (!adminLoginLimiter.check(ip)) fail(429, '登录尝试过多，请稍后再试');
           const body = await readJson(req, 8192);
           const username = String(body.username || '').trim();
           const password = String(body.password || '');
           const admin = db.prepare('SELECT * FROM admins WHERE username = ?').get(username);
-          if (!admin || !verifyPassword(password, admin.password_hash)) {
+          const valid = Boolean(admin && verifyPassword(password, admin.password_hash));
+          if (!adminLoginLimiter.check(ip, { isValidCredential: valid })) {
+            fail(429, '登录尝试过多，请稍后再试');
+          }
+          if (!valid) {
             adminLoginLimiter.recordFailure(ip);
             fail(401, '用户名或密码错误');
           }
+          adminLoginLimiter.recordSuccess(ip);
           const session = auth.createAdminSession(admin.id, ip);
           addAudit(admin.username, 'admin.login', admin.id, {}, ip);
           return sendJson(
             res,
             200,
             { ok: true, token: session.token, username: admin.username, orgName: getOrg().name },
-            { 'set-cookie': `zyt_admin=${encodeURIComponent(session.token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800` }
+            { 'set-cookie': adminCookieHeader(session.token, req) }
           );
         }
 
@@ -918,11 +1488,32 @@ export function createApp(env = {}) {
           if (session) {
             db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(session.tokenHash);
           }
-          return sendJson(res, 200, { ok: true }, { 'set-cookie': 'zyt_admin=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' });
+          return sendJson(res, 200, { ok: true }, { 'set-cookie': adminCookieHeader('', req, 0) });
         }
 
-        // All subsequent admin routes require admin authentication
         const admin = requireAdmin(req);
+
+        // L5: Dedicated password change endpoint revoking ALL old admin sessions immediately
+        if (method === 'POST' && pathname === '/api/v1/admin/password') {
+          const body = await readJson(req, 8192);
+          const currentPassword = String(body.currentPassword || '');
+          const newPassword = String(body.newPassword || '');
+          if (newPassword.length < 8) fail(400, '新密码至少需要 8 位');
+          const row = db.prepare('SELECT * FROM admins WHERE id = ?').get(admin.adminId);
+          if (!row || !verifyPassword(currentPassword, row.password_hash)) {
+            fail(401, '当前密码不正确');
+          }
+          db.prepare('UPDATE admins SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), admin.adminId);
+          auth.revokeAllAdminSessions(admin.adminId);
+          const fresh = auth.createAdminSession(admin.adminId, ip);
+          addAudit(admin.username, 'admin.password_change', admin.username, { revokedOldSessions: true }, ip);
+          return sendJson(
+            res,
+            200,
+            { ok: true, token: fresh.token },
+            { 'set-cookie': adminCookieHeader(fresh.token, req) }
+          );
+        }
 
         if (method === 'GET' && pathname === '/api/v1/admin/dashboard') {
           const org = getOrg();
@@ -940,7 +1531,7 @@ export function createApp(env = {}) {
             .prepare("SELECT COUNT(*) AS c FROM pairings WHERE status = 'pending' AND expires_at > ?")
             .get(Date.now()).c;
           const activeAnnouncements = getActiveAnnouncements().length;
-          const today = todayKeyLocal();
+          const today = shanghaiTodayKey();
           let todayHomeworkTotal = 0;
           const classSummaries = classes.map((c) => {
             const cnt = homework.countTodayHomework(c.id, today);
@@ -960,20 +1551,26 @@ export function createApp(env = {}) {
           });
 
           const versionDist = {};
+          let cloneAlertCount = 0;
           for (const d of devices) {
             const v = d.appVersion || '未知';
             versionDist[v] = (versionDist[v] || 0) + 1;
+            if (d.cloneAlert) cloneAlertCount++;
           }
 
           const recentAudits = db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 12').all();
           const cachedAssets = db.prepare('SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS bytes FROM update_assets WHERE cached = 1').get();
 
           return sendJson(res, 200, {
+            serverVersion: SERVER_VERSION,
+            serverTime: Date.now(),
+            signingPublicKey: signing.publicKeyBase64,
             org: { name: org.name, subtitle: org.subtitle, defaultTheme: org.defaultTheme },
             metrics: {
               totalClasses: classes.length,
               totalDevices: devices.length,
               onlineDevices: devices.filter((d) => d.online).length,
+              cloneAlertCount,
               pendingPairings,
               todayHomeworkTotal,
               activeAnnouncements,
@@ -981,6 +1578,7 @@ export function createApp(env = {}) {
               cachedPackages: cachedAssets.c,
               cachedPackageBytes: cachedAssets.bytes,
             },
+            disk: store.getDiskStats(),
             updatePolicy: updates.getPolicy(),
             aiStats: aiProxy.getUsageStats(7),
             versionDistribution: versionDist,
@@ -1006,10 +1604,13 @@ export function createApp(env = {}) {
               allowPairingCode: org.allowPairingCode !== false,
               allowClassJoinCode: org.allowClassJoinCode !== false,
               allowOpenRequest: org.allowOpenRequest !== false,
+              allowAutoProvision: org.allowAutoProvision !== false,
               autoApprove: Boolean(org.autoApprove),
               publicWebBoard: org.publicWebBoard !== false,
+              publicWindowDays: org.publicWindowDays || 7,
               defaultTheme: org.defaultTheme || 'light',
               hasUnenrollCode: Boolean(org.unenrollCodeHash),
+              signingPublicKey: signing.publicKeyBase64,
             });
           }
           if (method === 'PUT') {
@@ -1022,27 +1623,37 @@ export function createApp(env = {}) {
               allowPairingCode: body.allowPairingCode !== undefined ? Boolean(body.allowPairingCode) : cur.allowPairingCode,
               allowClassJoinCode: body.allowClassJoinCode !== undefined ? Boolean(body.allowClassJoinCode) : cur.allowClassJoinCode,
               allowOpenRequest: body.allowOpenRequest !== undefined ? Boolean(body.allowOpenRequest) : cur.allowOpenRequest,
+              allowAutoProvision: body.allowAutoProvision !== undefined ? Boolean(body.allowAutoProvision) : cur.allowAutoProvision,
               autoApprove: body.autoApprove !== undefined ? Boolean(body.autoApprove) : cur.autoApprove,
               publicWebBoard: body.publicWebBoard !== undefined ? Boolean(body.publicWebBoard) : cur.publicWebBoard,
+              publicWindowDays:
+                body.publicWindowDays !== undefined
+                  ? Math.max(1, Math.min(30, parseInt(body.publicWindowDays, 10) || 7))
+                  : cur.publicWindowDays || 7,
               defaultTheme: ['light', 'dark', 'christmas'].includes(body.defaultTheme) ? body.defaultTheme : cur.defaultTheme,
             };
             if (typeof body.unenrollCode === 'string') {
-              next.unenrollCodeHash = body.unenrollCode.trim() ? hashPassword(body.unenrollCode.trim()) : '';
+              next.unenrollCodeHash = body.unenrollCode.trim() ? hashClientPin(body.unenrollCode.trim()) : '';
             }
-            if (typeof body.newPassword === 'string' && body.newPassword.length >= 6) {
+            let extraHeaders = {};
+            if (typeof body.newPassword === 'string' && body.newPassword.length >= 8) {
               db.prepare('UPDATE admins SET password_hash = ? WHERE id = ?').run(hashPassword(body.newPassword), admin.adminId);
+              auth.revokeAllAdminSessions(admin.adminId);
+              const fresh = auth.createAdminSession(admin.adminId, ip);
+              extraHeaders = { 'set-cookie': adminCookieHeader(fresh.token, req) };
             }
             setKv('org', next);
-            events.notifyPolicyChanged('global', '', Date.now());
-            addAudit(admin.username, 'org.update', next.name, {}, ip);
-            return sendJson(res, 200, { ok: true, org: next });
+            const seq = nextPolicySeq();
+            events.notifyPolicyChanged('global', '', seq);
+            addAudit(admin.username, 'org.update', next.name, { beforeName: cur.name, afterName: next.name }, ip);
+            return sendJson(res, 200, { ok: true, org: next }, extraHeaders);
           }
         }
 
-        // Classes CRUD
+        // Classes CRUD + Split Credentials + Legacy Import + Semester Archive
         if (pathname === '/api/v1/admin/classes') {
           if (method === 'GET') {
-            const today = todayKeyLocal();
+            const today = shanghaiTodayKey();
             const rows = db
               .prepare(
                 `SELECT c.*,
@@ -1058,12 +1669,13 @@ export function createApp(env = {}) {
                 slug: r.slug,
                 name: r.name,
                 grade: r.grade,
-                joinCode: r.join_code,
+                ...resolveClassCodesForAdmin(r),
                 publicRead: Boolean(r.public_read),
                 sortOrder: r.sort_order,
                 revision: r.revision,
                 deviceCount: r.device_count,
                 todayCount: homework.countTodayHomework(r.id, today),
+                boardBytes: Buffer.byteLength(r.board_json || '{}'),
                 createdAt: r.created_at,
                 updatedAt: r.updated_at,
               }))
@@ -1078,67 +1690,211 @@ export function createApp(env = {}) {
             const baseSlug = slugifyClass(body.slug || name, `c-${id.slice(-5)}`);
             const existsSlug = db.prepare('SELECT 1 FROM classes WHERE slug = ?').get(baseSlug);
             const slug = existsSlug ? `${baseSlug}-${id.slice(-4)}` : baseSlug;
-            const joinCode =
-              typeof body.joinCode === 'string' && /^\d{6}$/.test(body.joinCode.trim())
-                ? body.joinCode.trim()
-                : generateJoinCode();
-            const publicRead = body.publicRead === false ? 0 : 1;
+
+            const validateCode = (val, label) => {
+              if (val === undefined || val === '') return generateJoinCode(8);
+              const s = String(val).trim();
+              if (s.length < 6 || s.length > 32) fail(400, `${label}长度需为 6-32 位`);
+              return s;
+            };
+            const enrollCode = validateCode(body.enrollCode ?? body.joinCode, '教室绑定码');
+            const readCode = validateCode(body.readCode, '家长/只读码');
+            const editCode = validateCode(body.editCode, '教师编辑码');
+            // H8: Private by default unless admin explicitly enables publicRead: true
+            const publicRead = body.publicRead === true ? 1 : 0;
             const now = Date.now();
             const emptyBoard = JSON.stringify({ revision: 0, subjects: [], archivedSubjects: [], days: {} });
             db.prepare(
-              `INSERT INTO classes (id, slug, name, grade, join_code, public_read, sort_order, archived, revision, board_json, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)`
-            ).run(id, slug, name, grade, joinCode, publicRead, Number(body.sortOrder || 0), emptyBoard, now, now);
-            addAudit(admin.username, 'class.create', id, { name, grade }, ip);
-            return sendJson(res, 201, { id, slug, name, grade, joinCode, publicRead: Boolean(publicRead), revision: 0 });
+              `INSERT INTO classes (id, slug, name, grade, join_code, read_code, edit_code, enroll_code, token_version, public_read, sort_order, archived, revision, board_json, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 0, 0, ?, ?, ?)`
+            ).run(
+              id,
+              slug,
+              name,
+              grade,
+              enrollCode,
+              readCode,
+              editCode,
+              enrollCode,
+              publicRead,
+              Number(body.sortOrder || 0),
+              emptyBoard,
+              now,
+              now
+            );
+            addAudit(admin.username, 'class.create', id, { name, grade, publicRead: Boolean(publicRead) }, ip);
+            return sendJson(res, 201, {
+              id,
+              slug,
+              name,
+              grade,
+              readCode,
+              editCode,
+              enrollCode,
+              joinCode: enrollCode,
+              publicRead: Boolean(publicRead),
+              revision: 0,
+            });
           }
         }
 
-        const clsMatch = pathname.match(/^\/api\/v1\/admin\/classes\/([^/]+)(\/homework)?$/);
-        if (clsMatch) {
-          const cid = decodeURIComponent(clsMatch[1]);
-          const isHw = Boolean(clsMatch[2]);
+        const clsSubMatch = pathname.match(
+          /^\/api\/v1\/admin\/classes\/([^/]+)(\/homework|\/import-legacy|\/archive-old|\/archives)?$/
+        );
+        if (clsSubMatch) {
+          const cid = decodeURIComponent(clsSubMatch[1]);
+          const sub = clsSubMatch[2] || '';
           const cls = ensureClassExists(cid);
-          if (isHw) {
-            if (method === 'GET') {
-              return sendJson(res, 200, homework.getBoard(cls.id).board);
-            }
+
+          if (sub === '/homework') {
+            if (method === 'GET') return sendJson(res, 200, homework.getBoard(cls.id).board);
             if (method === 'PUT') {
               const next = await readJson(req, MAX_JSON_BYTES);
               const { board } = homework.commitBoard(cls.id, next);
               addAudit(admin.username, 'class.homework.update', cls.id, { revision: board.revision }, ip);
               return sendJson(res, 200, board);
             }
-          } else {
+          } else if (sub === '/import-legacy' && method === 'POST') {
+            // H19 & M25: Explicit homework.json import with dirty-data sanitizer & report
+            const raw = await readJson(req, MAX_JSON_BYTES);
+            const { board: sanitized, warnings } = sanitizeBoardForImport(raw);
+            const { board } = homework.commitBoard(cls.id, sanitized);
+            addAudit(admin.username, 'class.import_legacy', cls.id, { className: cls.name, warnings: warnings.length }, ip);
+            return sendJson(res, 200, { ok: true, revision: board.revision, daysCount: Object.keys(board.days).length, warnings });
+          } else if (sub === '/archive-old' && method === 'POST') {
+            const body = await readJson(req, 4096);
+            const result = homework.archiveOldDays(cls.id, {
+              beforeDate: String(body.beforeDate || '').trim(),
+              label: String(body.label || '').trim(),
+            });
+            addAudit(admin.username, 'class.archive_old', cls.id, result, ip);
+            return sendJson(res, 200, result);
+          } else if (sub === '/archives' && method === 'GET') {
+            return sendJson(res, 200, homework.listArchives(cls.id));
+          } else if (!sub) {
             if (method === 'PATCH') {
               const body = await readJson(req, 16384);
               const name = body.name !== undefined ? String(body.name).trim().slice(0, 40) : cls.name;
               const grade = body.grade !== undefined ? String(body.grade).trim().slice(0, 24) : cls.grade;
               const publicRead = body.publicRead !== undefined ? (body.publicRead ? 1 : 0) : cls.public_read;
-              const joinCode = body.rotateJoinCode
-                ? generateJoinCode()
-                : typeof body.joinCode === 'string' && body.joinCode.trim().length >= 4
-                  ? body.joinCode.trim().slice(0, 32)
-                  : cls.join_code;
-              db.prepare('UPDATE classes SET name = ?, grade = ?, public_read = ?, join_code = ?, updated_at = ? WHERE id = ?').run(
-                name || cls.name,
-                grade,
-                publicRead,
-                joinCode,
-                Date.now(),
-                cls.id
+
+              const nextCode = (rotateFlag, incoming, current, label) => {
+                if (rotateFlag) return generateJoinCode(8);
+                if (typeof incoming === 'string' && incoming.trim()) {
+                  const s = incoming.trim();
+                  if (s.length < 6 || s.length > 32) fail(400, `${label}长度需为 6-32 位`);
+                  return s;
+                }
+                return current;
+              };
+
+              const readCode = nextCode(body.rotateReadCode || body.rotateCodes, body.readCode, cls.read_code, '只读码');
+              const editCode = nextCode(body.rotateEditCode || body.rotateCodes, body.editCode, cls.edit_code, '编辑码');
+              const enrollCode = nextCode(
+                body.rotateEnrollCode || body.rotateJoinCode || body.rotateCodes,
+                body.enrollCode ?? body.joinCode,
+                cls.enroll_code || cls.join_code,
+                '教室绑定码'
               );
-              events.notifyPolicyChanged('class', cls.id, Date.now());
-              addAudit(admin.username, 'class.update', cls.id, { name, grade, publicRead: Boolean(publicRead) }, ip);
-              return sendJson(res, 200, { id: cls.id, slug: cls.slug, name, grade, joinCode, publicRead: Boolean(publicRead) });
+              const rotated =
+                readCode !== cls.read_code || editCode !== cls.edit_code || enrollCode !== (cls.enroll_code || cls.join_code);
+              const nextTokenVer = (cls.token_version || 1) + (rotated ? 1 : 0);
+
+              db.prepare(
+                `UPDATE classes SET
+                   name = ?, grade = ?, public_read = ?,
+                   join_code = ?, enroll_code = ?, read_code = ?, edit_code = ?,
+                   token_version = ?, updated_at = ?
+                 WHERE id = ?`
+              ).run(name || cls.name, grade, publicRead, enrollCode, enrollCode, readCode, editCode, nextTokenVer, Date.now(), cls.id);
+
+              if (rotated) {
+                db.prepare('UPDATE web_sessions SET revoked = 1 WHERE class_id = ?').run(cls.id);
+              }
+              events.notifyPolicyChanged('class', cls.id, nextPolicySeq());
+              addAudit(
+                admin.username,
+                'class.update',
+                cls.id,
+                {
+                  before: { name: cls.name, grade: cls.grade, publicRead: Boolean(cls.public_read) },
+                  after: { name: name || cls.name, grade, publicRead: Boolean(publicRead), rotated },
+                },
+                ip
+              );
+              return sendJson(res, 200, {
+                id: cls.id,
+                slug: cls.slug,
+                name: name || cls.name,
+                grade,
+                readCode,
+                editCode,
+                enrollCode,
+                joinCode: enrollCode,
+                publicRead: Boolean(publicRead),
+              });
             }
             if (method === 'DELETE') {
               db.prepare('UPDATE classes SET archived = 1, updated_at = ? WHERE id = ?').run(Date.now(), cls.id);
+              db.prepare('UPDATE web_sessions SET revoked = 1 WHERE class_id = ?').run(cls.id);
               homework.invalidate(cls.id);
               addAudit(admin.username, 'class.archive', cls.id, { name: cls.name }, ip);
               return sendJson(res, 200, { ok: true });
             }
           }
+        }
+
+        // Zero-Touch MAC/IP Provisioning Rules
+        if (pathname === '/api/v1/admin/provisioning-rules') {
+          if (method === 'GET') {
+            const rows = db
+              .prepare(
+                `SELECT r.*, c.name AS class_name FROM provisioning_rules r
+                 LEFT JOIN classes c ON c.id = r.class_id
+                 ORDER BY r.created_at DESC`
+              )
+              .all();
+            return sendJson(
+              res,
+              200,
+              rows.map((r) => ({
+                id: r.id,
+                classId: r.class_id,
+                className: r.class_name || '',
+                matchType: r.match_type,
+                pattern: r.pattern,
+                deviceNameTemplate: r.device_name_template,
+                enabled: Boolean(r.enabled),
+                createdAt: r.created_at,
+              }))
+            );
+          }
+          if (method === 'POST') {
+            const body = await readJson(req, 8192);
+            const cls = ensureClassExists(String(body.classId || '').trim());
+            const matchType = ['mac', 'ip', 'cidr', 'hostname'].includes(body.matchType) ? body.matchType : 'mac';
+            let pattern = String(body.pattern || '').trim();
+            if (matchType === 'mac') {
+              pattern = normalizeMac(pattern);
+              if (!pattern) fail(400, '请填写合法的 MAC 地址（如 AA:BB:CC:DD:EE:FF）');
+            } else if (!pattern) {
+              fail(400, '请填写匹配规则值');
+            }
+            const id = randomId('rule');
+            const template = String(body.deviceNameTemplate || '').trim().slice(0, 64);
+            db.prepare(
+              'INSERT INTO provisioning_rules (id, class_id, match_type, pattern, device_name_template, enabled, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)'
+            ).run(id, cls.id, matchType, pattern, template, Date.now());
+            addAudit(admin.username, 'provisioning.create', id, { classId: cls.id, matchType, pattern }, ip);
+            return sendJson(res, 201, { id, classId: cls.id, className: cls.name, matchType, pattern, deviceNameTemplate: template, enabled: true });
+          }
+        }
+
+        if (method === 'DELETE' && pathname.startsWith('/api/v1/admin/provisioning-rules/')) {
+          const id = decodeURIComponent(pathname.slice('/api/v1/admin/provisioning-rules/'.length));
+          db.prepare('DELETE FROM provisioning_rules WHERE id = ?').run(id);
+          addAudit(admin.username, 'provisioning.delete', id, {}, ip);
+          return sendJson(res, 200, { ok: true });
         }
 
         // Pairings approval queue
@@ -1164,6 +1920,8 @@ export function createApp(env = {}) {
               platform: r.platform,
               osVersion: r.os_version,
               appVersion: r.app_version,
+              machineId: r.machine_id || '',
+              macAddress: r.mac_address || '',
               ip: r.ip,
               preferredClassId: r.preferred_class_id || '',
               preferredClassName: r.preferred_class_name || '',
@@ -1189,19 +1947,20 @@ export function createApp(env = {}) {
           const classId = String(body.classId || pair.preferred_class_id || '').trim();
           const cls = ensureClassExists(classId);
           const deviceName = String(body.deviceName || pair.device_name || `${cls.name} 教室电脑`).trim();
-          const { device, token } = createDeviceRecord({
+          const { device, token } = createOrReuseDeviceRecord({
             name: deviceName,
             classId: cls.id,
             platform: pair.platform,
             osVersion: pair.os_version,
             appVersion: pair.app_version,
             machineId: pair.machine_id,
+            macAddress: pair.mac_address,
             ip: pair.ip,
           });
           db.prepare(
-            "UPDATE pairings SET status = 'approved', assigned_class_id = ?, issued_device_id = ?, issued_token = ? WHERE id = ?"
+            "UPDATE pairings SET status = 'approved', assigned_class_id = ?, issued_device_id = ?, issued_token = ?, claimed_at = 0 WHERE id = ?"
           ).run(cls.id, device.id, token, pairId);
-          addAudit(admin.username, 'pairing.approve', device.id, { classId: cls.id, code: pair.code }, ip);
+          addAudit(admin.username, 'pairing.approve', device.id, { classId: cls.id, className: cls.name, code: pair.code }, ip);
           return sendJson(res, 200, { ok: true, device: formatDeviceRow(device) });
         }
 
@@ -1209,7 +1968,7 @@ export function createApp(env = {}) {
         if (pathname === '/api/v1/admin/invites') {
           if (method === 'GET') {
             const org = getOrg();
-            const origin = `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host || '127.0.0.1:8080'}`;
+            const origin = requestOrigin(req);
             const rows = db
               .prepare(
                 `SELECT i.*, c.name AS class_name FROM invites i
@@ -1230,7 +1989,13 @@ export function createApp(env = {}) {
                 usedCount: r.used_count,
                 expiresAt: r.expires_at,
                 createdAt: r.created_at,
-                joinBundle: encodeJoinBundle({ serverUrl: origin, inviteCode: r.code, classId: r.class_id || '', orgName: org.name }),
+                joinBundle: encodeJoinBundle({
+                  serverUrl: origin,
+                  inviteCode: r.code,
+                  classId: r.class_id || '',
+                  orgName: org.name,
+                  publicKey: signing.publicKeyBase64,
+                }),
               }))
             );
           }
@@ -1247,7 +2012,7 @@ export function createApp(env = {}) {
             db.prepare(
               'INSERT INTO invites (id, code, label, class_id, max_uses, used_count, expires_at, created_at, revoked) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 0)'
             ).run(id, code, label, classId, maxUses, expiresAt, Date.now());
-            const origin = String(body.serverUrl || `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host || '127.0.0.1:8080'}`).replace(/\/+$/, '');
+            const origin = String(body.serverUrl || requestOrigin(req)).replace(/\/+$/, '');
             addAudit(admin.username, 'invite.create', id, { classId, maxUses }, ip);
             return sendJson(res, 201, {
               id,
@@ -1256,11 +2021,18 @@ export function createApp(env = {}) {
               classId: classId || '',
               maxUses,
               expiresAt,
-              joinBundle: encodeJoinBundle({ serverUrl: origin, inviteCode: code, classId: classId || '', orgName: org.name }),
-              provisioning: {
-                version: 1,
+              joinBundle: encodeJoinBundle({
                 serverUrl: origin,
                 inviteCode: code,
+                classId: classId || '',
+                orgName: org.name,
+                publicKey: signing.publicKeyBase64,
+              }),
+              provisioning: {
+                version: 2,
+                serverUrl: origin,
+                inviteCode: code,
+                signingPublicKey: signing.publicKeyBase64,
                 ...(classId ? { classId } : {}),
                 orgName: org.name,
               },
@@ -1296,15 +2068,28 @@ export function createApp(env = {}) {
           if (method === 'PATCH') {
             const body = await readJson(req, 8192);
             const name = body.name !== undefined ? String(body.name).trim().slice(0, 64) : existing.name;
-            const classId = body.classId !== undefined ? (body.classId ? ensureClassExists(String(body.classId)).id : null) : existing.class_id;
-            db.prepare('UPDATE devices SET name = ?, class_id = ? WHERE id = ?').run(name || existing.name, classId, devId);
-            events.notifyPolicyChanged('device', devId, Date.now());
-            addAudit(admin.username, 'device.update', devId, { name, classId }, ip);
+            const classId =
+              body.classId !== undefined ? (body.classId ? ensureClassExists(String(body.classId)).id : null) : existing.class_id;
+            const clearAlert = body.clearCloneAlert === true;
+            db.prepare('UPDATE devices SET name = ?, class_id = ?, clone_alert = CASE WHEN ? THEN "" ELSE clone_alert END WHERE id = ?').run(
+              name || existing.name,
+              classId,
+              clearAlert ? 1 : 0,
+              devId
+            );
+            events.notifyPolicyChanged('device', devId, nextPolicySeq());
+            addAudit(
+              admin.username,
+              'device.update',
+              devId,
+              { before: { name: existing.name, classId: existing.class_id }, after: { name: name || existing.name, classId } },
+              ip
+            );
             return sendJson(res, 200, { ok: true });
           }
           if (method === 'DELETE') {
             db.prepare("UPDATE devices SET status = 'revoked' WHERE id = ?").run(devId);
-            events.pushCommand({
+            const cmdObj = signCommandObject({
               id: randomId('cmd'),
               scope: 'device',
               targetId: devId,
@@ -1312,12 +2097,45 @@ export function createApp(env = {}) {
               payload: { reason: '管理员已从集控中心解绑该设备' },
               createdAt: Date.now(),
             });
+            events.pushCommand(cmdObj);
             addAudit(admin.username, 'device.revoke', devId, { name: existing.name }, ip);
             return sendJson(res, 200, { ok: true });
           }
         }
 
-        // 3-Layer Policy Management
+        // 3-Layer Policy Management + History + 1-Click Rollback (M1 & U3)
+        if (pathname === '/api/v1/admin/policies/history' && method === 'GET') {
+          const scope = urlObj.searchParams.get('scope') || 'global';
+          const targetId = scope === 'global' ? '' : urlObj.searchParams.get('targetId') || '';
+          return sendJson(res, 200, listPolicyHistory(db, scope, targetId));
+        }
+
+        if (pathname === '/api/v1/admin/policies/rollback' && method === 'POST') {
+          const body = await readJson(req, 8192);
+          const historyId = String(body.historyId || '').trim();
+          const snap = db.prepare('SELECT * FROM policy_history WHERE id = ?').get(historyId);
+          if (!snap) fail(404, '未找到该历史策略版本');
+          const nextVer = nextPolicySeq();
+          const now = Date.now();
+          const restoredPatch = JSON.parse(snap.policy_json || '{}');
+          db.prepare(
+            `INSERT INTO policies (scope, target_id, policy_json, version, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(scope, target_id) DO UPDATE SET policy_json = excluded.policy_json, version = excluded.version, updated_at = excluded.updated_at`
+          ).run(snap.scope, snap.target_id, JSON.stringify(restoredPatch), nextVer, now);
+          recordPolicyHistory(db, {
+            scope: snap.scope,
+            targetId: snap.target_id,
+            policyObj: restoredPatch,
+            version: nextVer,
+            actor: admin.username,
+            note: `回滚至版本 v${snap.version}`,
+          });
+          events.notifyPolicyChanged(snap.scope, snap.target_id, nextVer);
+          addAudit(admin.username, 'policy.rollback', `${snap.scope}:${snap.target_id || 'all'}`, { toVersion: snap.version, newVersion: nextVer }, ip);
+          return sendJson(res, 200, { ok: true, version: nextVer, patch: restoredPatch });
+        }
+
         if (pathname === '/api/v1/admin/policies') {
           const scope = urlObj.searchParams.get('scope') || 'global';
           const targetId = scope === 'global' ? '' : urlObj.searchParams.get('targetId') || '';
@@ -1326,8 +2144,14 @@ export function createApp(env = {}) {
             const row = db
               .prepare('SELECT policy_json, version, updated_at FROM policies WHERE scope = ? AND target_id = ?')
               .get(scope, targetId);
+            const devClassId =
+              scope === 'device'
+                ? db.prepare('SELECT class_id FROM devices WHERE id = ?').get(targetId)?.class_id || ''
+                : scope === 'class'
+                  ? targetId
+                  : '';
             const effective = resolveEffectivePolicy(db, {
-              classId: scope === 'class' ? targetId : '',
+              classId: devClassId,
               deviceId: scope === 'device' ? targetId : '',
             });
             return sendJson(res, 200, {
@@ -1338,28 +2162,45 @@ export function createApp(env = {}) {
               version: row?.version || 0,
               updatedAt: row?.updated_at || 0,
               effective: effective.policy,
+              layerSources: effective.layerSources,
             });
           }
           if (method === 'PUT') {
             const body = await readJson(req, 65536);
             const cleanPatch = sanitizePolicyPatch(body, { isGlobal: scope === 'global' });
             const cur = db.prepare('SELECT policy_json, version FROM policies WHERE scope = ? AND target_id = ?').get(scope, targetId);
-            const mergedPatch = { ...(cur ? JSON.parse(cur.policy_json || '{}') : {}), ...cleanPatch };
-            // Strip null keys on non-global layers so they inherit cleanly
+            const beforePatch = cur ? JSON.parse(cur.policy_json || '{}') : {};
+            const mergedPatch = { ...beforePatch, ...cleanPatch };
             if (scope !== 'global') {
               for (const [k, v] of Object.entries(mergedPatch)) {
                 if (v === null) delete mergedPatch[k];
               }
             }
-            const nextVer = (cur?.version || 0) + 1;
+            const nextVer = nextPolicySeq();
             const now = Date.now();
             db.prepare(
               `INSERT INTO policies (scope, target_id, policy_json, version, updated_at)
                VALUES (?, ?, ?, ?, ?)
                ON CONFLICT(scope, target_id) DO UPDATE SET policy_json = excluded.policy_json, version = excluded.version, updated_at = excluded.updated_at`
             ).run(scope, targetId, JSON.stringify(mergedPatch), nextVer, now);
+            recordPolicyHistory(db, {
+              scope,
+              targetId,
+              policyObj: mergedPatch,
+              version: nextVer,
+              actor: admin.username,
+              note: String(body._note || '').trim().slice(0, 120),
+            });
             events.notifyPolicyChanged(scope, targetId, nextVer);
-            addAudit(admin.username, 'policy.update', `${scope}:${targetId || 'all'}`, { keys: Object.keys(cleanPatch) }, ip);
+            const changedDiff = {};
+            for (const k of Object.keys(cleanPatch)) {
+              if (k === 'settingsPinHash' || k === 'localExitPinHash') {
+                changedDiff[k] = { before: beforePatch[k] ? '已设置' : '未设置', after: mergedPatch[k] ? '已更新' : '已清除' };
+              } else if (JSON.stringify(beforePatch[k]) !== JSON.stringify(mergedPatch[k])) {
+                changedDiff[k] = { before: beforePatch[k] ?? '(继承)', after: mergedPatch[k] ?? '(继承)' };
+              }
+            }
+            addAudit(admin.username, 'policy.update', `${scope}:${targetId || 'all'}`, { diff: changedDiff, version: nextVer }, ip);
             return sendJson(res, 200, { ok: true, version: nextVer, patch: mergedPatch });
           }
         }
@@ -1448,17 +2289,18 @@ export function createApp(env = {}) {
               id
             );
             events.notifyAnnouncementsChanged(row.scope, row.target_id);
+            addAudit(admin.username, 'announcement.update', id, { text: body.text || row.text }, ip);
             return sendJson(res, 200, { ok: true });
           }
           if (method === 'DELETE') {
             db.prepare('DELETE FROM announcements WHERE id = ?').run(id);
             events.notifyAnnouncementsChanged(row.scope, row.target_id);
-            addAudit(admin.username, 'announcement.delete', id, {}, ip);
+            addAudit(admin.username, 'announcement.delete', id, { text: row.text }, ip);
             return sendJson(res, 200, { ok: true });
           }
         }
 
-        // Instant Remote Commands & Popup Broadcasts
+        // Instant Remote Commands & Popup Broadcasts (H3 + F3 Signed)
         if (pathname === '/api/v1/admin/commands') {
           if (method === 'GET') {
             const cmds = db.prepare('SELECT * FROM commands ORDER BY created_at DESC LIMIT 50').all();
@@ -1505,26 +2347,34 @@ export function createApp(env = {}) {
             const scope = ['global', 'class', 'device'].includes(body.scope) ? body.scope : 'global';
             const targetId = scope === 'global' ? '' : String(body.targetId || '').trim();
             if (scope !== 'global' && !targetId) fail(400, '请指定目标班级或设备');
-            const payload = body.payload && typeof body.payload === 'object' ? body.payload : {};
+            const payload = body.payload && typeof body.payload === 'object' ? { ...body.payload } : {};
             if (type === 'popup' && !String(payload.title || payload.message || '').trim()) {
               fail(400, '弹窗通知需填写标题或正文内容');
             }
+            // H3: clear_day MUST carry explicit YYYY-MM-DD date so offline devices never wipe next day's homework!
+            if (type === 'clear_day') {
+              const date = String(payload.date || '').trim();
+              if (!isValidDayKey(date)) {
+                fail(400, '清空作业指令必须明确指定日期（YYYY-MM-DD）');
+              }
+              payload.date = date;
+            }
             const id = randomId('cmd');
             const now = Date.now();
-            const ttlSec = Number(body.ttlSec || 86400);
+            const ttlSec = Number(body.ttlSec || (type === 'clear_day' ? 14400 : 86400));
             const expiresAt = ttlSec > 0 ? now + ttlSec * 1000 : 0;
             db.prepare(
               'INSERT INTO commands (id, scope, target_id, type, payload_json, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
             ).run(id, scope, targetId, type, JSON.stringify(payload), admin.username, now, expiresAt);
 
-            const cmdObj = { id, scope, targetId, type, payload, createdAt: now, expiresAt };
+            const cmdObj = signCommandObject({ id, scope, targetId, type, payload, createdAt: now, expiresAt });
             events.pushCommand(cmdObj);
-            addAudit(admin.username, `command.${type}`, `${scope}:${targetId || 'all'}`, { id }, ip);
+            addAudit(admin.username, `command.${type}`, `${scope}:${targetId || 'all'}`, { id, payload }, ip);
             return sendJson(res, 201, cmdObj);
           }
         }
 
-        // Remote Plugin Repository & Distribution
+        // Remote Plugin Repository & Distribution (Section 6 + H6 + F3)
         if (pathname === '/api/v1/admin/plugins') {
           if (method === 'GET') return sendJson(res, 200, plugins.listPlugins());
           if (method === 'POST') {
@@ -1534,11 +2384,11 @@ export function createApp(env = {}) {
             if (typeof body.runtimeSource === 'string' && body.runtimeSource && manifest?.runtimeScript) {
               files[manifest.runtimeScript] = body.runtimeSource;
             }
-            const saved = plugins.savePlugin({ manifest, files });
+            const saved = plugins.savePlugin({ manifest, files, allowNode: Boolean(body.allowNode) });
             if (Array.isArray(body.assignments)) {
               plugins.setAssignments(saved.id, body.assignments);
             }
-            addAudit(admin.username, 'plugin.upload', saved.id, { version: saved.version }, ip);
+            addAudit(admin.username, 'plugin.upload', saved.id, { version: saved.version, hasNodeRuntime: saved.hasNodeRuntime }, ip);
             return sendJson(res, 201, plugins.getPluginById(saved.id));
           }
         }
@@ -1547,6 +2397,15 @@ export function createApp(env = {}) {
           const installed = plugins.installOfficialStarters();
           addAudit(admin.username, 'plugin.install_official', 'starters', { count: installed.length }, ip);
           return sendJson(res, 200, { ok: true, plugins: installed });
+        }
+
+        const plugNodeMatch = pathname.match(/^\/api\/v1\/admin\/plugins\/([^/]+)\/node-policy$/);
+        if (plugNodeMatch && method === 'PUT') {
+          const pluginId = decodeURIComponent(plugNodeMatch[1]);
+          const body = await readJson(req, 4096);
+          const updated = plugins.setAllowNode(pluginId, Boolean(body.allowNode));
+          addAudit(admin.username, 'plugin.node_policy', pluginId, { allowNode: updated.allowNode }, ip);
+          return sendJson(res, 200, updated);
         }
 
         const plugAssignMatch = pathname.match(/^\/api\/v1\/admin\/plugins\/([^/]+)\/assignments$/);
@@ -1566,15 +2425,22 @@ export function createApp(env = {}) {
           return sendJson(res, 200, { ok: true });
         }
 
-        // Updates, Forced/Pinned Policy & Server Package Mirror Cache
+        // Updates, Forced/Pinned/Rollback Policy & Streaming Upload (F1, F3, L6, M22)
         if (pathname === '/api/v1/admin/updates/policy') {
           if (method === 'GET') {
             return sendJson(res, 200, { policy: updates.getPolicy(), releases: updates.listReleases() });
           }
           if (method === 'PUT') {
             const body = await readJson(req, 16384);
+            const before = updates.getPolicy();
             const next = updates.updatePolicy(body);
-            addAudit(admin.username, 'updates.policy', next.mode, { targetVersion: next.targetVersion }, ip);
+            addAudit(
+              admin.username,
+              'updates.policy',
+              next.mode,
+              { beforeMode: before.mode, afterMode: next.mode, targetVersion: next.targetVersion, scope: next.scope },
+              ip
+            );
             return sendJson(res, 200, { ok: true, policy: next });
           }
         }
@@ -1590,22 +2456,27 @@ export function createApp(env = {}) {
           const assetId = String(body.assetId || '').trim();
           if (!assetId) fail(400, '缺少 assetId');
           const task = await updates.cacheAssetToServer(assetId);
-          if (body.wait === true && task.done) {
-            await task.done;
-          }
+          if (body.wait === true && task.done) await task.done;
           addAudit(admin.username, 'updates.cache', assetId, {}, ip);
           return sendJson(res, 200, { ok: true, status: task.progress?.status || task.status, progress: task.progress });
         }
 
+        // L6: Streaming upload directly to disk without RAM spike!
         if (method === 'POST' && pathname === '/api/v1/admin/updates/upload') {
           const version = urlObj.searchParams.get('version') || req.headers['x-package-version'] || '';
           const tagName = urlObj.searchParams.get('tagName') || '';
           const platform = urlObj.searchParams.get('platform') || '';
           const fileName = urlObj.searchParams.get('fileName') || req.headers['x-package-filename'] || '';
           const notes = urlObj.searchParams.get('notes') || '';
-          const buf = await readBody(req, MAX_UPLOAD_BYTES);
-          const created = await updates.registerUploadedPackage({ version, tagName, platform, fileName, buffer: buf, notes });
-          addAudit(admin.username, 'updates.upload', created.id, { size: created.size }, ip);
+          const created = await updates.registerUploadedStream(req, {
+            version,
+            tagName,
+            platform,
+            fileName,
+            notes,
+            maxBytes: MAX_UPLOAD_BYTES,
+          });
+          addAudit(admin.username, 'updates.upload', created.id, { size: created.size, version: created.version }, ip);
           return sendJson(res, 201, created);
         }
 
@@ -1616,19 +2487,10 @@ export function createApp(env = {}) {
           return sendJson(res, 200, { ok: true });
         }
 
-        // Centralized AI Config & Stats
+        // Centralized AI Config & Stats (H4: NEVER returns plaintext API keys!)
         if (pathname === '/api/v1/admin/ai/config') {
           if (method === 'GET') {
-            const cfg = getKv('ai_config', {});
-            const eff = aiProxy.getEffectiveConfig();
-            return sendJson(res, 200, {
-              ...cfg,
-              hasGlmKey: Boolean(cfg.glmKey),
-              glmKey: cfg.glmKey ? '••••••••' : '',
-              llmProviders: (cfg.llmProviders || []).map((p) => ({ ...p, apiKeyMasked: p.apiKey ? '••••' + p.apiKey.slice(-4) : '' })),
-              asrProviders: (cfg.asrProviders || []).map((p) => ({ ...p, apiKeyMasked: p.apiKey ? '••••' + p.apiKey.slice(-4) : '' })),
-              effective: { enabled: eff.enabled, llmReady: eff.llmReady, asrReady: eff.asrReady, llmModel: eff.llmModel, asrModel: eff.asrModel },
-            });
+            return sendJson(res, 200, aiProxy.getAdminSafeConfig());
           }
           if (method === 'PUT') {
             const body = await readJson(req, 65536);
@@ -1639,6 +2501,8 @@ export function createApp(env = {}) {
                 const prev = (existing || []).find((e) => e.id === p.id);
                 const rawKey = String(p.apiKey || '').trim();
                 const keepPrevKey = (!rawKey || rawKey.startsWith('••••')) && prev?.apiKey;
+                const rawSess = String(p.session || '').trim();
+                const keepPrevSess = !rawSess && prev?.session;
                 return {
                   id: String(p.id || randomId('prov')),
                   name: String(p.name || `线路 ${idx + 1}`).trim(),
@@ -1647,26 +2511,46 @@ export function createApp(env = {}) {
                   model: String(p.model || '').trim(),
                   endpointPath: String(p.endpointPath || '').trim(),
                   format: String(p.format || 'openai').trim(),
-                  session: String(p.session || '').trim(),
+                  session: keepPrevSess ? prev.session : rawSess,
                   enabled: p.enabled !== false,
                 };
               });
             };
             const rawGlm = body.glmKey;
-            const glmKey = rawGlm === undefined || rawGlm === '••••••••' ? cur.glmKey || '' : String(rawGlm).trim();
+            const glmKey =
+              rawGlm === undefined || (typeof rawGlm === 'string' && rawGlm.startsWith('••••'))
+                ? cur.glmKey || ''
+                : String(rawGlm).trim();
             const next = {
               enabled: body.enabled !== undefined ? Boolean(body.enabled) : cur.enabled !== false,
               glmKey,
               useGlmFree: body.useGlmFree !== undefined ? Boolean(body.useGlmFree) : Boolean(cur.useGlmFree),
               llmProviders: mergeProviders(body.llmProviders, cur.llmProviders),
               asrProviders: mergeProviders(body.asrProviders, cur.asrProviders),
-              dailyQuotaPerClass: body.dailyQuotaPerClass !== undefined ? Math.max(0, parseInt(body.dailyQuotaPerClass, 10) || 0) : cur.dailyQuotaPerClass || 0,
+              dailyQuotaPerClass:
+                body.dailyQuotaPerClass !== undefined
+                  ? Math.max(0, parseInt(body.dailyQuotaPerClass, 10) || 0)
+                  : cur.dailyQuotaPerClass || 0,
+              maxPerDevicePerMin:
+                body.maxPerDevicePerMin !== undefined
+                  ? Math.max(1, parseInt(body.maxPerDevicePerMin, 10) || 20)
+                  : cur.maxPerDevicePerMin || 20,
+              maxPerClassPerMin:
+                body.maxPerClassPerMin !== undefined
+                  ? Math.max(1, parseInt(body.maxPerClassPerMin, 10) || 45)
+                  : cur.maxPerClassPerMin || 45,
               allowAiLab: body.allowAiLab !== undefined ? Boolean(body.allowAiLab) : cur.allowAiLab !== false,
               allowVoiceAi: body.allowVoiceAi !== undefined ? Boolean(body.allowVoiceAi) : cur.allowVoiceAi !== false,
             };
             setKv('ai_config', next);
-            events.notifyPolicyChanged('global', '', Date.now());
-            addAudit(admin.username, 'ai.config.update', 'global', { llmCount: next.llmProviders.length, asrCount: next.asrProviders.length }, ip);
+            events.notifyPolicyChanged('global', '', nextPolicySeq());
+            addAudit(
+              admin.username,
+              'ai.config.update',
+              'global',
+              { llmCount: next.llmProviders.length, asrCount: next.asrProviders.length, dailyQuota: next.dailyQuotaPerClass },
+              ip
+            );
             return sendJson(res, 200, { ok: true });
           }
         }
@@ -1690,7 +2574,7 @@ export function createApp(env = {}) {
           return sendJson(res, 200, aiProxy.getUsageStats(days));
         }
 
-        // Audit Logs & Backup
+        // Audit Logs, Structured Server Logs & Maintenance (H22, M22)
         if (method === 'GET' && pathname === '/api/v1/admin/audit') {
           const limit = Math.max(1, Math.min(200, parseInt(urlObj.searchParams.get('limit') || '50', 10) || 50));
           const rows = db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?').all(limit);
@@ -1709,39 +2593,83 @@ export function createApp(env = {}) {
           );
         }
 
-        if (method === 'GET' && pathname === '/api/v1/admin/backup') {
-          const classes = db.prepare('SELECT id, slug, name, grade, public_read, revision, board_json FROM classes WHERE archived = 0').all();
-          const policies = db.prepare('SELECT * FROM policies').all();
-          const announcements = db.prepare('SELECT * FROM announcements').all();
+        if (method === 'GET' && pathname === '/api/v1/admin/logs') {
+          const limit = Math.max(1, Math.min(200, parseInt(urlObj.searchParams.get('limit') || '100', 10) || 100));
           return sendJson(res, 200, {
-            exportedAt: new Date().toISOString(),
-            serverVersion: '2.0.0',
-            org: { name: getOrg().name, subtitle: getOrg().subtitle },
-            classes: classes.map((c) => ({ ...c, board: JSON.parse(c.board_json) })),
-            policies: policies.map((p) => ({ ...p, policy: JSON.parse(p.policy_json) })),
-            announcements,
-            updatePolicy: updates.getPolicy(),
+            logs: logger.getRecent(limit),
+            disk: store.getDiskStats(),
           });
+        }
+
+        if (method === 'POST' && pathname === '/api/v1/admin/maintenance/cleanup') {
+          const body = await readJson(req, 4096);
+          store.runRetentionCleanup();
+          const pruned = body.pruneUpdates ? updates.pruneCachedPackages(Math.max(1, parseInt(body.keepVersions || 3, 10) || 3)) : null;
+          addAudit(admin.username, 'system.cleanup', 'maintenance', { pruned }, ip);
+          return sendJson(res, 200, { ok: true, pruned, disk: store.getDiskStats() });
+        }
+
+        // H20: Full Consistent WAL-Safe Backup & Online Atomic Restore
+        if (method === 'GET' && pathname === '/api/v1/admin/backup') {
+          if (urlObj.searchParams.get('format') === 'json') {
+            // Optional lightweight human-readable JSON export
+            const classes = db.prepare('SELECT id, slug, name, grade, public_read, revision, board_json FROM classes WHERE archived = 0').all();
+            const policies = db.prepare('SELECT * FROM policies').all();
+            const announcements = db.prepare('SELECT * FROM announcements').all();
+            return sendJson(res, 200, {
+              exportedAt: new Date().toISOString(),
+              serverVersion: SERVER_VERSION,
+              org: { name: getOrg().name, subtitle: getOrg().subtitle },
+              classes: classes.map((c) => ({ ...c, board: JSON.parse(c.board_json) })),
+              policies: policies.map((p) => ({ ...p, policy: JSON.parse(p.policy_json) })),
+              announcements,
+              updatePolicy: updates.getPolicy(),
+            });
+          }
+          const gz = store.createFullBackupBuffer();
+          const fname = `zuoyetie-central-backup-${shanghaiTodayKey()}.zytbak.gz`;
+          addAudit(admin.username, 'system.backup', fname, { bytes: gz.length }, ip);
+          res.writeHead(200, {
+            'content-type': 'application/gzip',
+            'content-disposition': `attachment; filename="${fname}"`,
+            'content-length': gz.length,
+            'cache-control': 'no-store',
+          });
+          return res.end(gz);
+        }
+
+        if (method === 'POST' && pathname === '/api/v1/admin/restore') {
+          const raw = await readBody(req, MAX_BACKUP_BYTES);
+          const result = store.restoreFullBackupBuffer(raw);
+          homework.invalidate();
+          events.notifyPolicyChanged('global', '', nextPolicySeq());
+          events.notifyAnnouncementsChanged('global', '');
+          events.notifyPluginsChanged('global', '');
+          addAudit(admin.username, 'system.restore', 'full-backup', result, ip);
+          return sendJson(res, 200, result);
         }
 
         fail(404, 'Unknown admin endpoint');
       }
 
       // ============================================================
-      // 6. Legacy v1 Compatibility Endpoints (/v1/* — Android & v1.x)
+      // 6. Legacy v1 Compatibility Endpoints (/v1/* — strictly scoped to `default` class!)
       // ============================================================
       if (pathname.startsWith('/v1/')) {
         const defaultCls = getLegacyDefaultClass();
 
         if (method === 'GET' && pathname === '/v1/public') {
-          if (!defaultCls || (!defaultCls.public_read && env.PUBLIC_READ !== '1')) fail(403);
-          const { serialized } = homework.getBoard(defaultCls.id);
-          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-          return res.end(serialized);
+          if (!defaultCls) fail(404, '默认班级不存在或已归档');
+          if (!defaultCls.public_read && env.PUBLIC_READ !== '1') fail(403, '默认班级未开启公开只读');
+          const { board } = homework.getBoard(defaultCls.id);
+          const org = getOrg();
+          const safeBoard = projectPublicBoard(board, { recentDays: org.publicWindowDays || 7 });
+          return sendJson(res, 200, safeBoard);
         }
 
         if (method === 'GET' && pathname === '/v1/changes') {
-          if (!defaultCls || (!defaultCls.public_read && env.PUBLIC_READ !== '1')) fail(404);
+          if (!defaultCls) fail(404, '默认班级不存在或已归档');
+          if (!defaultCls.public_read && env.PUBLIC_READ !== '1') fail(404);
           const currentRev = homework.getBoard(defaultCls.id).revision;
           const after = urlObj.searchParams.get('after');
           if (after !== String(currentRev)) return sendJson(res, 200, { revision: currentRev });
@@ -1769,22 +2697,21 @@ export function createApp(env = {}) {
           const data = await readJson(req, 4096);
           const valid = typeof data?.code === 'string' && auth.checkLegacyCode(data.code);
           legacyAuthorize(req, valid);
-          return sendJson(res, 200, { token: legacyAiToken(secretKey, env.AUTH_CODE) });
+          return sendJson(res, 200, { token: legacyAiToken(legacyAiSecretKey, env.AUTH_CODE) });
         }
 
-        // Match Bearer against legacy AUTH_CODE, legacy AI token, OR a device token, OR a class join code
         const bearer = extractBearer(req);
         if (!bearer) fail(401);
 
         const dev = auth.authenticateDevice(req);
         const isLegacyFull = auth.checkLegacyCode(bearer);
         const isLegacyAi = auth.checkLegacyAiToken(bearer);
-        const matchedClassByCode =
+        const matchedClassByEditCode =
           !isLegacyFull && !isLegacyAi && !dev
-            ? db.prepare('SELECT * FROM classes WHERE join_code = ? AND archived = 0').get(bearer)
+            ? db.prepare('SELECT * FROM classes WHERE edit_code = ? AND archived = 0').get(bearer)
             : null;
 
-        legacyAuthorize(req, Boolean(isLegacyFull || isLegacyAi || dev || matchedClassByCode));
+        legacyAuthorize(req, Boolean(isLegacyFull || isLegacyAi || dev || matchedClassByEditCode));
 
         if (method === 'GET' && pathname === '/v1/activation') {
           return sendJson(res, 200, { ok: true });
@@ -1792,7 +2719,10 @@ export function createApp(env = {}) {
 
         if (method === 'POST' && pathname === '/v1/chat/completions') {
           const input = await readJson(req, 256 * 1024);
-          const out = await aiProxy.proxyChat(input, { deviceId: dev?.id || 'legacy', classId: dev?.class_id || defaultCls?.id || '' });
+          const out = await aiProxy.proxyChat(input, {
+            deviceId: dev?.id || 'legacy',
+            classId: dev?.class_id || matchedClassByEditCode?.id || defaultCls?.id || '',
+          });
           return sendJson(res, 200, out);
         }
 
@@ -1800,15 +2730,16 @@ export function createApp(env = {}) {
           const bytes = await readBody(req, 8 * 1024 * 1024 + 65536);
           const out = await aiProxy.proxyAudio(bytes, req.headers['content-type'], {
             deviceId: dev?.id || 'legacy',
-            classId: dev?.class_id || defaultCls?.id || '',
+            classId: dev?.class_id || matchedClassByEditCode?.id || defaultCls?.id || '',
           });
           return sendJson(res, 200, out);
         }
 
-        if (isLegacyAi && !isLegacyFull && !dev && !matchedClassByCode) fail(403);
+        if (isLegacyAi && !isLegacyFull && !dev && !matchedClassByEditCode) fail(403);
 
-        const targetClassId = dev?.class_id || matchedClassByCode?.id || defaultCls?.id;
-        if (!targetClassId) fail(404, 'No class configured');
+        // H10 & H17: AUTH_CODE maps STRICTLY to `default` class; explicit 404 if missing/archived!
+        const targetClassId = dev?.class_id || matchedClassByEditCode?.id || (isLegacyFull ? defaultCls?.id : null);
+        if (!targetClassId) fail(404, '默认班级不存在或已归档，请升级客户端或联系管理员');
 
         if (method === 'GET' && pathname === '/v1/homework') {
           const { serialized } = homework.getBoard(targetClassId);
@@ -1834,7 +2765,7 @@ export function createApp(env = {}) {
       }
 
       // ============================================================
-      // 7. Static Frontends: /admin (MD3 Console) & / (MD3 Web Board)
+      // 7. Static Frontends: /admin (MD3 Console), /m (Mobile PWA), / (Desktop Board)
       // ============================================================
       if (method === 'GET' || method === 'HEAD') {
         if (pathname === '/admin') {
@@ -1845,8 +2776,27 @@ export function createApp(env = {}) {
           const sub = pathname.slice('/admin'.length) || '/';
           if (adminStatic(req, res, sub)) return;
         }
+        if (pathname === '/m') {
+          res.writeHead(302, { location: '/m/' });
+          return res.end();
+        }
+        if (pathname.startsWith('/m/') && mobileStatic) {
+          const sub = pathname.slice('/m'.length) || '/';
+          if (mobileStatic(req, res, sub)) return;
+        }
+        // Smart mobile redirect on `/` and `/c/:slug` unless `?desktop=1` is passed
+        if (
+          mobileStatic &&
+          (pathname === '/' || pathname.startsWith('/c/')) &&
+          urlObj.searchParams.get('desktop') !== '1' &&
+          (urlObj.searchParams.get('mobile') === '1' || isMobileUserAgent(req.headers['user-agent']))
+        ) {
+          const slug = pathname.startsWith('/c/') ? decodeURIComponent(pathname.slice(3)) : '';
+          const loc = slug ? `/m/?class=${encodeURIComponent(slug)}` : '/m/';
+          res.writeHead(302, { location: loc, vary: 'User-Agent' });
+          return res.end();
+        }
         if (boardStatic) {
-          // Support direct class routes `/c/:slug` -> serve SPA index.html
           const target = pathname.startsWith('/c/') ? '/' : pathname;
           if (boardStatic(req, res, target)) return;
         }
@@ -1854,11 +2804,15 @@ export function createApp(env = {}) {
 
       fail(404, 'Not found');
     } catch (e) {
+      if ((e.status || 500) >= 500) {
+        logger.error('HTTP 500 error', { url: req.url, method: req.method, error: e.message });
+      }
       sendJson(res, e.status || 500, { error: e.message || 'Request failed' });
     }
   });
 
   server.on('close', () => {
+    clearInterval(cleanupTimer);
     events.closeAll();
     store.close();
   });
@@ -1871,8 +2825,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const host = process.env.HOST || '127.0.0.1';
   const app = createApp(process.env);
   app.listen(port, host, () => {
-    console.log(`Zuoyetie Central Control Server v2.0.0 listening on http://${host}:${port}`);
-    console.log(`  Web Homework Board: http://${host}:${port}/`);
+    console.log(`Zuoyetie Central Control Server v${SERVER_VERSION} listening on http://${host}:${port}`);
+    console.log(`  Desktop MD3 Board:  http://${host}:${port}/`);
+    console.log(`  Mobile PWA Board:   http://${host}:${port}/m/`);
     console.log(`  MD3 Admin Console:  http://${host}:${port}/admin/`);
   });
+
+  // L6: Graceful shutdown flushing SQLite WAL & closing SSE streams cleanly
+  const shutdown = (sig) => {
+    console.log(`Received ${sig}, shutting down cleanly...`);
+    app.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref?.();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }

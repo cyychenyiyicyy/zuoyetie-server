@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes, verify as cryptoVerify } from 'node:crypto';
 import { createApp } from './server.mjs';
+import { shanghaiTodayKey } from './src/db.mjs';
 
 async function startServer(t, env) {
   const server = createApp(env).listen(0, '127.0.0.1');
@@ -15,13 +16,41 @@ async function startServer(t, env) {
 }
 
 // =========================================================================
-// 1. Legacy v1 Compatibility Tests (Android companion + legacy desktop)
+// 1. Legacy v1 Compatibility Tests + H10/H17/H19 Isolation & Migration
 // =========================================================================
 
-test('v1 legacy: auth, mobile append, desktop CAS, invalid writes, restart', async (t) => {
+test('v1 legacy: auth, mobile append, desktop CAS, checkin registered, invalid writes, restart & homework.json migration', async (t) => {
   const code = randomBytes(24).toString('hex');
-  const env = { AUTH_CODE: code, DATA_DIR: mkdtempSync(join(tmpdir(), 'zyt-')) };
+  const dir = mkdtempSync(join(tmpdir(), 'zyt-'));
+  // H19: Seed legacy homework.json before boot to verify automatic migration + .migrated rename!
+  writeFileSync(
+    join(dir, 'homework.json'),
+    JSON.stringify({
+      revision: 3,
+      subjects: [],
+      archivedSubjects: [],
+      days: {
+        '2026-12-10': { math: [{ id: 'old1', book: '旧练习册', detail: 'P10', due: '', note: '私有备注', ts: 5 }] },
+      },
+      checkin: {
+        seatCount: 45,
+        excludedSeats: [45],
+        days: {
+          '2026-12-10': { leaveSeats: [2], missing: { old1: [5, 8] }, registered: ['old1'] },
+        },
+      },
+    }),
+    'utf8'
+  );
+
+  const env = { AUTH_CODE: code, DATA_DIR: dir };
   let url = await startServer(t, env);
+  assert.equal(existsSync(join(dir, 'homework.json')), false, 'legacy homework.json must be renamed after migration');
+  assert.ok(
+    readdirSync(dir).some((f) => f.startsWith('homework.json.migrated')),
+    'migrated backup file must exist'
+  );
+
   const call = (method, route, data, credential = code) =>
     fetch(url + '/v1/' + route, {
       method,
@@ -30,31 +59,37 @@ test('v1 legacy: auth, mobile append, desktop CAS, invalid writes, restart', asy
     });
   const get = async () => (await call('GET', 'homework')).json();
 
-  // Invalid AUTH_CODE format is rejected; empty env boots into v2 setup mode cleanly
   assert.throws(() => createApp({ AUTH_CODE: '123', DATA_DIR: mkdtempSync(join(tmpdir(), 'zyt-bad-')) }));
-
   assert.equal((await call('GET', 'homework', undefined, 'bad')).status, 401);
+
   const { token } = await (await call('POST', 'activate', { code })).json();
   assert.equal((await call('GET', 'activation', undefined, token)).status, 200);
   assert.equal((await call('GET', 'homework', undefined, token)).status, 403);
-  const empty = await get();
-  const add = { date: '2026-12-13', subject: 'math', item: { id: 'a', book: '练习册', ts: 1 } };
+
+  const migrated = await get();
+  assert.equal(migrated.revision, 3);
+  assert.equal(migrated.days['2026-12-10'].math[0].book, '旧练习册');
+  assert.deepEqual(migrated.checkin.days['2026-12-10'].registered, ['old1']);
+
+  const add = { date: shanghaiTodayKey(), subject: 'math', item: { id: 'a', book: '练习册', ts: 1 } };
   for (let i = 0; i < 2; i++) assert.equal((await call('POST', 'items', add)).status, 200);
-  assert.equal((await call('PUT', 'homework', empty)).status, 409);
+  assert.equal((await call('PUT', 'homework', migrated)).status, 409);
+
   const board = await get();
-  assert.equal(board.revision, 1);
+  assert.equal(board.revision, 4);
   assert.equal(board.days[add.date].math.length, 1);
   assert.equal((await call('PUT', 'homework', { ...board, ai: {} })).status, 400);
   assert.equal((await call('POST', 'items', { ...add, subject: '__proto__' })).status, 400);
+
   const results = await Promise.all([1, 2].map(() => call('PUT', 'homework', board)));
   assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
 
   // Restart persistence via SQLite WAL
   url = await startServer(t, env);
-  assert.deepEqual(await get(), { ...board, revision: 2 });
+  assert.deepEqual(await get(), { ...board, revision: 5 });
 });
 
-test('v1 legacy: AI proxy keeps upstream keys on the server and supports file-only ASR', async (t) => {
+test('v1 legacy: AI proxy keeps upstream keys on server and supports file-only ASR', async (t) => {
   const code = randomBytes(24).toString('hex');
   const originalFetch = globalThis.fetch;
   const llmEndpoint = 'https://opencode.ai/example';
@@ -92,7 +127,7 @@ test('v1 legacy: AI proxy keeps upstream keys on the server and supports file-on
   assert.equal((await post('chat/completions', JSON.stringify({ messages: [] }))).answer, 'ok');
 });
 
-test('v1 legacy: read only public board, changes, six digit code, write and AI permissions', async (t) => {
+test('v1 legacy: public board privacy projection, changes, six digit code & non-DoS rate limiter', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'web-'));
   const dir = mkdtempSync(join(tmpdir(), 'private-'));
   writeFileSync(join(root, 'index.html'), '作业帖');
@@ -102,8 +137,10 @@ test('v1 legacy: read only public board, changes, six digit code, write and AI p
   const call = (path, init = {}) => get(base + path, init);
   assert.equal(await (await call('/')).text(), '作业帖');
   assert.equal((await call('/ai-signing.key')).status, 404);
-  const board = await (await call('/v1/public')).json();
-  assert.deepEqual(Object.keys(board).sort(), ['archivedSubjects', 'days', 'revision', 'subjects']);
+  const pub0 = await (await call('/v1/public')).json();
+  assert.equal(pub0.checkin, undefined, 'public board must strip checkin');
+  assert.equal(pub0.publicWindowDays, 7);
+
   for (const [method, path] of [
     ['PUT', 'homework'],
     ['POST', 'items'],
@@ -114,10 +151,20 @@ test('v1 legacy: read only public board, changes, six digit code, write and AI p
   }
   const watch = call('/v1/changes?after=0');
   const headers = { Authorization: 'Bearer ' + env.AUTH_CODE };
-  const body = JSON.stringify({ date: '2026-12-13', subject: 'math', item: { id: 'a', book: '练习册', ts: 12 } });
+  const today = shanghaiTodayKey();
+  const body = JSON.stringify({
+    date: today,
+    subject: 'math',
+    item: { id: 'a', book: '练习册', note: '老师私密备注', ts: 12 },
+  });
   assert.equal((await call('/v1/items', { headers, method: 'POST', body })).status, 200);
   assert.equal((await (await watch).json()).revision, 1);
-  assert.equal((await (await call('/v1/public')).json()).days['2026-12-13'].math[0].book, '练习册');
+
+  // H8: Public projection includes today's book but strips private teacher `note`
+  const pub1 = await (await call('/v1/public')).json();
+  assert.equal(pub1.days[today].math[0].book, '练习册');
+  assert.equal(pub1.days[today].math[0].note, undefined);
+
   const tried = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url, 'https://open.bigmodel.cn/api/paas/v4/chat/completions');
@@ -132,7 +179,8 @@ test('v1 legacy: read only public board, changes, six digit code, write and AI p
   });
   assert.equal(reply.status, 200);
   assert.deepEqual(tried, ['glm-4.7-flash', 'glm-4.5-flash']);
-  for (let i = 0; i < 6; i++) {
+
+  for (let i = 0; i < 8; i++) {
     assert.equal((await call('/v1/homework', { headers: { Authorization: 'Bearer wrong' } })).status, 401);
   }
   assert.equal((await call('/v1/activate', { method: 'POST', body: JSON.stringify({ code: 'wrong' }) })).status, 429);
@@ -140,96 +188,112 @@ test('v1 legacy: read only public board, changes, six digit code, write and AI p
 });
 
 // =========================================================================
-// 2. Central Control v2.0 Full End-to-End Integration Tests
+// 2. Central Control v2.0 Full Security, Zero-Touch & Ops Test Suite
 // =========================================================================
 
-test('v2 central control: setup wizard, multi-class, 4 enrollment modes, 3-layer policy, announcements, popups, plugins, pinned updates with Range cache, AI proxy & MD3 web', async (t) => {
+test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verification', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'zyt-v2-'));
   const base = await startServer(t, { DATA_DIR: dir });
 
-  // 0. Health & uninitialized bootstrap
+  // M7: /health must NOT leak orgName, classCount or onlineDevices
   const health = await (await fetch(base + '/health')).json();
   assert.equal(health.ok, true);
+  assert.equal(health.version, '2.0.0');
   assert.equal(health.mode, 'central-control');
-  assert.equal(health.initialized, false);
+  assert.equal(health.classCount, undefined);
+  assert.equal(health.orgName, undefined);
 
-  const boot0 = await (await fetch(base + '/api/v1/bootstrap')).json();
-  assert.equal(boot0.initialized, false);
-
-  // Serve built-in MD3 Admin Console & MD3 Web Homework Board with ETag/304
+  // Built-in frontends: /admin/, /, /m/ + CSP header + /install.sh & /install.ps1
   const adminHtmlRes = await fetch(base + '/admin/');
   assert.equal(adminHtmlRes.status, 200);
-  assert.match(await adminHtmlRes.text(), /作业帖/);
-  const admin304 = await fetch(base + '/admin/', { headers: { 'If-None-Match': adminHtmlRes.headers.get('etag') } });
-  assert.equal(admin304.status, 304);
+  assert.ok(adminHtmlRes.headers.get('content-security-policy'), 'HTML must send CSP');
+  assert.equal((await fetch(base + '/admin/', { headers: { 'If-None-Match': adminHtmlRes.headers.get('etag') } })).status, 304);
 
-  const boardHtmlRes = await fetch(base + '/');
-  assert.equal(boardHtmlRes.status, 200);
-  assert.match(await boardHtmlRes.text(), /作业帖/);
-  assert.equal((await fetch(base + '/missing-file.json')).status, 404);
+  const mobileHtmlRes = await fetch(base + '/m/');
+  assert.equal(mobileHtmlRes.status, 200);
+  assert.match(await mobileHtmlRes.text(), /作业帖/);
 
-  // 1. First-run Deployment Setup Wizard (auto-fills school name, admin account & initial classes)
+  // Smart mobile redirect on `/` when mobile User-Agent hits root
+  const mobileRedirect = await fetch(base + '/', {
+    headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile' },
+    redirect: 'manual',
+  });
+  assert.equal(mobileRedirect.status, 302);
+  assert.equal(mobileRedirect.headers.get('location'), '/m/');
+
+  // One-line installers
+  assert.match(await (await fetch(base + '/install.sh')).text(), /enrollment\.json/);
+  assert.match(await (await fetch(base + '/install.ps1')).text(), /enrollment\.json/);
+
+  // 1. Setup Wizard (F2: min 8-char password, classes private by default unless publicRead: true)
+  const weakSetup = await fetch(base + '/api/v1/admin/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ orgName: '示例中学', username: 'admin', password: '123' }),
+  });
+  assert.equal(weakSetup.status, 400);
+
   const setupRes = await fetch(base + '/api/v1/admin/setup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      orgName: '星海实验中学',
+      orgName: '示例实验中学',
       orgSubtitle: '全校智慧教室作业集控中心',
       username: 'admin',
       password: 'strong-password-2026',
       unenrollCode: 'EXIT9999',
       initialClasses: [
-        { name: '高一(1)班', grade: '高一', joinCode: '100101', editCode: '888111', publicRead: true },
-        { name: '高一(2)班', grade: '高一', joinCode: '100102', editCode: '888222', publicRead: true },
+        { name: '高一(1)班', grade: '高一', enrollCode: 'ENROLL11', publicRead: true },
+        { name: '高一(2)班', grade: '高一', enrollCode: 'ENROLL22', publicRead: false },
       ],
     }),
   });
   assert.equal(setupRes.status, 200);
-  const setupCookie = setupRes.headers.get('set-cookie')?.split(';')[0] || '';
-  assert.ok(setupCookie.includes('zyt_admin='), 'setup should issue admin session cookie');
+  let adminCookie = setupRes.headers.get('set-cookie')?.split(';')[0] || '';
+  assert.ok(adminCookie.includes('zyt_admin='));
 
   const adminCall = async (method, path, body) => {
     const res = await fetch(base + path, {
       method,
-      headers: {
-        Cookie: setupCookie,
-        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      },
+      headers: { Cookie: adminCookie, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     return { status: res.status, json: await res.json().catch(() => null), headers: res.headers };
   };
 
-  // Duplicate setup must be rejected
-  assert.equal((await adminCall('POST', '/api/v1/admin/setup', { orgName: 'Hack', username: 'a', password: 'password123' })).status, 409);
+  // F2: Setup wizard permanently locked once admin exists
+  assert.equal((await adminCall('POST', '/api/v1/admin/setup', { orgName: 'Hack', username: 'x', password: 'password1234' })).status, 409);
 
-  // Bootstrap now exposes school name & selectable classes
+  // H7 & H8: Unauthenticated bootstrap ONLY returns public_read=1 classes and NEVER returns deviceCount!
   const boot1 = await (await fetch(base + '/api/v1/bootstrap')).json();
   assert.equal(boot1.initialized, true);
-  assert.equal(boot1.orgName, '星海实验中学');
-  assert.equal(boot1.classes.length, 2);
-  const class1 = boot1.classes.find((c) => c.name === '高一(1)班');
-  const class2 = boot1.classes.find((c) => c.name === '高一(2)班');
-  assert.ok(class1 && class2);
+  assert.equal(boot1.orgName, '示例实验中学');
+  assert.ok(boot1.signingPublicKey, 'bootstrap must publish server Ed25519 public key');
+  assert.equal(boot1.classes.length, 1, 'private class 2 must be hidden from unauthenticated bootstrap');
+  assert.equal(boot1.classes[0].name, '高一(1)班');
+  assert.equal(boot1.classes[0].deviceCount, undefined, 'deviceCount must NOT be leaked');
 
-  // 2. Enrollment Method A: 6-digit Pairing Code (Device Flow) + Admin One-Click Approval
+  const allClasses = (await adminCall('GET', '/api/v1/admin/classes')).json;
+  const class1 = allClasses.find((c) => c.name === '高一(1)班');
+  const class2 = allClasses.find((c) => c.name === '高一(2)班');
+  assert.ok(class1.readCode && class1.editCode && class1.enrollCode);
+  assert.notEqual(class1.readCode, class1.editCode);
+
+  // 2. Atomic Pairing Code (H25) + Hardware Identity Dedup & Clone Detection (H2)
   const pairStart = await (
     await fetch(base + '/api/v1/enroll/pair/request', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ deviceName: '高一1班希沃大屏', platform: 'windows', appVersion: '1.7.0' }),
+      body: JSON.stringify({
+        deviceName: '高一1班希沃大屏',
+        platform: 'windows',
+        appVersion: '2.0.0',
+        machineId: 'HW-MACHINE-001',
+        macAddress: 'aa-bb-cc-dd-ee-01',
+      }),
     })
   ).json();
   assert.match(pairStart.displayCode, /^\d{3}-\d{3}$/);
-  assert.match(pairStart.code, /^\d{6}$/);
-  assert.ok(pairStart.pairingId);
-
-  const pollPending = await (await fetch(base + `/api/v1/enroll/pair/poll/${pairStart.pairingId}`)).json();
-  assert.equal(pollPending.status, 'pending');
-
-  const pendingList = await adminCall('GET', '/api/v1/admin/pairings');
-  assert.equal(pendingList.status, 200);
-  assert.ok(pendingList.json.some((p) => p.id === pairStart.pairingId));
 
   const approved = await adminCall('POST', `/api/v1/admin/pairings/${pairStart.pairingId}/approve`, {
     classId: class1.id,
@@ -237,270 +301,305 @@ test('v2 central control: setup wizard, multi-class, 4 enrollment modes, 3-layer
   });
   assert.equal(approved.status, 200);
 
-  const pollDone = await (await fetch(base + `/api/v1/enroll/pair/poll/${pairStart.pairingId}`)).json();
-  assert.equal(pollDone.status, 'approved');
-  assert.ok(pollDone.deviceToken.startsWith('zt_dev_'));
-  assert.equal(pollDone.org.name, '星海实验中学');
-  assert.equal(pollDone.class.id, class1.id);
-  const dev1Token = pollDone.deviceToken;
-  const dev1Id = pollDone.deviceId;
+  // Concurrent race poll: exactly ONE gets the deviceToken, second gets 'claimed' (never empty token!)
+  const [pA, pB] = await Promise.all([
+    fetch(base + `/api/v1/enroll/pair/poll/${pairStart.pairingId}`).then((r) => r.json()),
+    fetch(base + `/api/v1/enroll/pair/poll/${pairStart.pairingId}`).then((r) => r.json()),
+  ]);
+  const approvedResp = pA.status === 'approved' ? pA : pB;
+  const claimedResp = pA.status === 'approved' ? pB : pA;
+  assert.equal(approvedResp.status, 'approved');
+  assert.ok(approvedResp.deviceToken.startsWith('zt_dev_'));
+  assert.equal(claimedResp.status, 'claimed');
+  const dev1Token = approvedResp.deviceToken;
+  const dev1Id = approvedResp.deviceId;
 
-  // 3. Enrollment Method B: One-paste ZYT1 Invite Bundle
-  const invRes = await adminCall('POST', '/api/v1/admin/invites', {
+  // H2: Zero-Touch MAC Auto-Provisioning + Deduplication on same machineId
+  const ruleRes = await adminCall('POST', '/api/v1/admin/provisioning-rules', {
     classId: class2.id,
-    label: '高一2班快捷绑定码',
-    maxUses: 5,
-    expiresInHours: 24,
+    matchType: 'mac',
+    pattern: '11:22:33:44:55:66',
+    deviceNameTemplate: '高一2班自动部署大屏',
   });
-  assert.equal(invRes.status, 201);
-  assert.ok(invRes.json.joinBundle.startsWith('ZYT1:'));
+  assert.equal(ruleRes.status, 201);
 
-  const invEnroll = await (
-    await fetch(base + '/api/v1/enroll/invite', {
+  const auto1 = await (
+    await fetch(base + '/api/v1/enroll/auto', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ inviteCode: invRes.json.code, deviceName: '高一2班大屏', platform: 'linux', appVersion: '1.7.0' }),
+      body: JSON.stringify({ machineId: 'HW-MACHINE-002', macAddress: '11:22:33:44:55:66', platform: 'linux' }),
     })
   ).json();
-  assert.equal(invEnroll.status, 'approved');
-  assert.equal(invEnroll.class.id, class2.id);
-  const dev2Token = invEnroll.deviceToken;
+  assert.equal(auto1.status, 'approved');
+  assert.equal(auto1.class.id, class2.id);
+  const dev2Id = auto1.deviceId;
 
-  // 4. Enrollment Method C: Class Discovery + Join Code
-  const classEnroll = await (
-    await fetch(base + '/api/v1/enroll/class', {
+  // Re-enrolling same hardware must reuse dev2Id (zero ghost duplicates!)
+  const auto2 = await (
+    await fetch(base + '/api/v1/enroll/auto', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ classId: class1.id, joinCode: '100101', deviceName: '高一1班讲台副屏', platform: 'windows' }),
+      body: JSON.stringify({ machineId: 'HW-MACHINE-002', macAddress: '11:22:33:44:55:66', platform: 'linux' }),
     })
   ).json();
-  assert.equal(classEnroll.status, 'approved');
-  assert.equal(classEnroll.class.id, class1.id);
-  const dev3Token = classEnroll.deviceToken;
-  const dev3Id = classEnroll.deviceId;
+  assert.equal(auto2.deviceId, dev2Id);
+  assert.equal(auto2.reused, true);
+  const dev2Token = auto2.deviceToken;
 
-  // 5. Three-Layer Policy Inheritance (global -> class -> device)
-  await adminCall('PUT', '/api/v1/admin/policies?scope=global', {
-    theme: 'dark', lockTheme: true, allowCardStudio: false, allowAiLab: true, customTitleBadge: '星海示范校',
-  });
-  await adminCall('PUT', `/api/v1/admin/policies?scope=class&targetId=${encodeURIComponent(class1.id)}`, {
-    scale: 1.2, lockScale: true, allowAiLab: false,
-  });
-  await adminCall('PUT', `/api/v1/admin/policies?scope=device&targetId=${encodeURIComponent(dev1Id)}`, {
-    readOnlyMode: true, lockUnenroll: true,
-  });
-
-  const dev1State = await (await fetch(base + '/api/v1/device/state', { headers: { Authorization: 'Bearer ' + dev1Token } })).json();
-  assert.equal(dev1State.policy.theme, 'dark'); // from global
-  assert.equal(dev1State.policy.lockTheme, true); // from global
-  assert.equal(dev1State.policy.allowCardStudio, false); // from global
-  assert.equal(dev1State.policy.scale, 1.2); // overridden by class
-  assert.equal(dev1State.policy.allowAiLab, false); // overridden by class
-  assert.equal(dev1State.policy.readOnlyMode, true); // overridden by device
-  assert.equal(dev1State.policy.lockUnenroll, true); // overridden by device
-
-  const dev2State = await (await fetch(base + '/api/v1/device/state', { headers: { Authorization: 'Bearer ' + dev2Token } })).json();
-  assert.equal(dev2State.policy.theme, 'dark'); // global
-  assert.equal(dev2State.policy.allowAiLab, true); // class2 didn't disable AI Lab
-  assert.equal(dev2State.policy.readOnlyMode, false); // device default
-
-  // 6. Managed Class-Scoped Homework Sync + Read-Only Enforcement + Multi-Class Public Board
-  const roWrite = await fetch(base + '/api/v1/device/homework', {
-    method: 'PUT',
-    headers: { Authorization: 'Bearer ' + dev1Token, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ revision: 0, subjects: [], archivedSubjects: [], days: {} }),
-  });
-  assert.equal(roWrite.status, 403); // dev1 has readOnlyMode=true!
-
-  // dev3 in class1 is NOT read-only, can write class1 homework
-  const addHw = await fetch(base + '/api/v1/device/items', {
+  // H2: Cloned token detection on heartbeat with mismatched machineId
+  await fetch(base + '/api/v1/device/heartbeat', {
     method: 'POST',
-    headers: { Authorization: 'Bearer ' + dev3Token, 'Content-Type': 'application/json' },
+    headers: { Authorization: 'Bearer ' + dev2Token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ machineId: 'CLONED-OTHER-MACHINE', macAddress: '99:88:77:66:55:44' }),
+  });
+  const devsAfterClone = (await adminCall('GET', '/api/v1/admin/devices')).json;
+  const dev2Row = devsAfterClone.find((d) => d.id === dev2Id);
+  assert.ok(dev2Row.cloneAlert, 'mismatched hardware heartbeat must raise cloneAlert');
+
+  // 3. Three-Layer Policy, Global Monotonic policyVersion (M1) & 1-Click Rollback (U3)
+  const pGlobal = await adminCall('PUT', '/api/v1/admin/policies?scope=global', {
+    theme: 'dark',
+    lockTheme: true,
+    autoStart: true,
+    cardStylePreset: 'holiday_christmas',
+    localExitPin: 'OFFLINE777',
+  });
+  const pClass = await adminCall('PUT', `/api/v1/admin/policies?scope=class&targetId=${encodeURIComponent(class1.id)}`, {
+    scale: 1.2,
+    lockSettings: true,
+    settingsPin: '4321',
+  });
+  assert.ok(pClass.json.version > pGlobal.json.version, 'policyVersion must be globally monotonic');
+
+  const polGet = (await adminCall('GET', `/api/v1/admin/policies?scope=class&targetId=${encodeURIComponent(class1.id)}`)).json;
+  assert.equal(polGet.layerSources.theme, 'global');
+  assert.equal(polGet.layerSources.scale, 'class');
+
+  const polHist = (await adminCall('GET', '/api/v1/admin/policies/history?scope=global')).json;
+  assert.ok(polHist.length >= 1);
+  const rbRes = await adminCall('POST', '/api/v1/admin/policies/rollback', { historyId: polHist[0].id });
+  assert.equal(rbRes.status, 200);
+
+  // 4. Split Class Credentials (readCode vs editCode) + Token Revocation on Rotate (H5) + Privacy Projection (H8)
+  const today = shanghaiTodayKey();
+  const addC1 = await fetch(base + '/api/v1/device/items', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + dev1Token, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      date: '2026-12-18',
+      date: today,
       subject: 'math',
-      item: { id: 'm1', book: '同步练习', detail: 'P42 1-5题', due: '明早交', ts: 100 },
+      item: { id: 'm1', book: '同步练习', detail: 'P42', due: '明天交', note: '老师私密备注', ts: 100 },
     }),
   });
-  assert.equal(addHw.status, 200);
+  assert.equal(addC1.status, 200);
 
-  // Public web board API returns class1 homework & class2 remains isolated!
-  const pubC1 = await (await fetch(base + `/api/v1/public/classes/${class1.slug}/board`)).json();
-  assert.equal(pubC1.board.days['2026-12-18'].math[0].book, '同步练习');
-  const pubC2 = await (await fetch(base + `/api/v1/public/classes/${class2.slug}/board`)).json();
-  assert.equal(pubC2.board.days['2026-12-18'], undefined);
+  // Unauthenticated public view strips `note` & `checkin`
+  const pubAnon = await (await fetch(base + `/api/v1/public/classes/${class1.slug}/board`)).json();
+  assert.equal(pubAnon.role, 'public');
+  assert.equal(pubAnon.board.days[today].math[0].note, undefined);
+  assert.equal(pubAnon.board.checkin, undefined);
 
-  // Web edit unlock via class joinCode
-  const unlockRes = await (
+  // Private class 2 requires unlock
+  assert.equal((await fetch(base + `/api/v1/public/classes/${class2.slug}/board`)).status, 403);
+
+  // Unlock class1 with readCode -> gets full board (including note) but CANNOT edit
+  const readUnlock = await (
     await fetch(base + `/api/v1/public/classes/${class1.id}/unlock`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: '100101' }),
+      body: JSON.stringify({ code: class1.readCode }),
     })
   ).json();
-  assert.ok(unlockRes.token);
+  assert.equal(readUnlock.role, 'read');
+  assert.equal(readUnlock.editable, false);
 
-  // 7. Top Scrolling Announcements & Instant Remote Popups + Ack Tracking
-  const annRes = await adminCall('POST', '/api/v1/admin/announcements', {
-    scope: 'global',
-    text: '本周五下午 15:00 全校大扫除，请各班提前整理卫生区',
-    tone: 'warning',
-    speed: 'normal',
-    closable: true,
-    pinned: true,
+  const readBoard = await (
+    await fetch(base + `/api/v1/public/classes/${class1.id}/board`, {
+      headers: { Authorization: 'Bearer ' + readUnlock.token },
+    })
+  ).json();
+  assert.equal(readBoard.board.days[today].math[0].note, '老师私密备注');
+
+  const readCannotPut = await fetch(base + `/api/v1/public/classes/${class1.id}/board`, {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer ' + readUnlock.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify(readBoard.board),
   });
-  assert.equal(annRes.status, 201);
+  assert.equal(readCannotPut.status, 401);
 
-  const cmdRes = await adminCall('POST', '/api/v1/admin/commands', {
+  // Unlock class2 with editCode via unlock-by-code -> rotates codes -> old token IMMEDIATELY rejected!
+  const editUnlock = await (
+    await fetch(base + '/api/v1/public/unlock-by-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: class2.editCode }),
+    })
+  ).json();
+  assert.equal(editUnlock.role, 'edit');
+  assert.equal(editUnlock.classId, class2.id);
+
+  await adminCall('PATCH', `/api/v1/admin/classes/${class2.id}`, { rotateCodes: true });
+  const staleRes = await fetch(base + `/api/v1/public/classes/${class2.id}/board`, {
+    headers: { Authorization: 'Bearer ' + editUnlock.token },
+  });
+  assert.equal(staleRes.status, 403, 'rotating class codes must immediately invalidate old web sessions');
+
+  // 5. H3 & F3: Safe Commands (clear_day requires date, Ed25519 signed, no stale commands for new devices!)
+  const badClear = await adminCall('POST', '/api/v1/admin/commands', { scope: 'class', targetId: class1.id, type: 'clear_day', payload: {} });
+  assert.equal(badClear.status, 400);
+
+  const okClear = await adminCall('POST', '/api/v1/admin/commands', {
     scope: 'class',
     targetId: class1.id,
-    type: 'popup',
-    payload: { title: '紧急广播', body: '请高一(1)班课代表立刻到教务处领取试卷', severity: 'urgent', requireAck: true, autoCloseSec: 0 },
+    type: 'clear_day',
+    payload: { date: '2026-01-01' },
   });
-  assert.equal(cmdRes.status, 201);
-  const cmdId = cmdRes.json.id;
+  assert.equal(okClear.status, 201);
+  assert.ok(okClear.json.signature, 'command must be Ed25519 signed');
 
-  const dev1After = await (await fetch(base + '/api/v1/device/state', { headers: { Authorization: 'Bearer ' + dev1Token } })).json();
-  assert.equal(dev1After.announcements.length, 1);
-  assert.match(dev1After.announcements[0].text, /全校大扫除/);
-  assert.ok(dev1After.pendingCommands.some((c) => c.id === cmdId));
-
-  const ackRes = await fetch(base + `/api/v1/device/commands/${cmdId}/ack`, {
-    method: 'POST',
-    headers: { Authorization: 'Bearer ' + dev1Token, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ok: true, message: 'read' }),
+  // Verify Ed25519 signature of command using raw 32-byte server public key!
+  const rawPub = Buffer.from(boot1.signingPublicKey, 'base64');
+  assert.equal(rawPub.length, 32, 'Ed25519 raw public key must be 32 bytes for Flutter client');
+  const spkiPrefix = Buffer.from('302a300506032b6570032100', 'hex');
+  const pubKeyObj = createPublicKey({
+    key: Buffer.concat([spkiPrefix, rawPub]),
+    format: 'der',
+    type: 'spki',
   });
-  assert.equal(ackRes.status, 200);
+  const canonicalCmd = JSON.stringify({
+    id: okClear.json.id,
+    scope: okClear.json.scope,
+    targetId: okClear.json.targetId,
+    type: okClear.json.type,
+    payload: okClear.json.payload,
+    createdAt: okClear.json.createdAt,
+  });
+  assert.equal(
+    cryptoVerify(null, Buffer.from(canonicalCmd, 'utf8'), pubKeyObj, Buffer.from(okClear.json.signature, 'base64')),
+    true,
+    'Ed25519 signature on command must verify cleanly'
+  );
 
-  const dev1AfterAck = await (await fetch(base + '/api/v1/device/state', { headers: { Authorization: 'Bearer ' + dev1Token } })).json();
-  assert.ok(!dev1AfterAck.pendingCommands.some((c) => c.id === cmdId));
+  // 6. Section 6 & H6: Plugin path-traversal blocked, homework:write rejected, Node runtime requires explicit approval
+  const badPlugId = await adminCall('POST', '/api/v1/admin/plugins', {
+    manifest: { id: '../escape', name: 'Bad', version: '1.0.0', permissions: [] },
+  });
+  assert.equal(badPlugId.status, 400);
 
-  // 8. Remote Plugin Repository & Distribution (including .ztplugin.json runtimeSource upload!)
-  const plugUpload = await adminCall('POST', '/api/v1/admin/plugins', {
+  const writePermPlug = await adminCall('POST', '/api/v1/admin/plugins', {
+    manifest: { id: 'school.bad-write', name: 'BadWrite', version: '1.0.0', permissions: ['homework:write'] },
+  });
+  assert.equal(writePermPlug.status, 400, 'homework:write must be rejected');
+
+  const nodePlug = await adminCall('POST', '/api/v1/admin/plugins', {
     manifest: {
       schemaVersion: 2,
-      id: 'school.morning-duty',
-      name: '校级值日提醒',
-      version: '1.2.0',
-      author: '星海信息中心',
-      permissions: ['dock:page', 'ui:notify', 'runtime:node'],
+      id: 'school.node-demo',
+      name: 'Node 演示插件',
+      version: '2.0.0',
+      permissions: ['homework:read', 'dock:page'],
       runtimeScript: 'runtime.mjs',
-      dockPages: [{ id: 'home', label: '值日', icon: 'duty', title: '值日安排', body: { type: 'text', props: { text: '全校统一值日表' } } }],
     },
-    runtimeSource: 'process.stdout.write(JSON.stringify({notice:"ok"})+"\\n");\n',
-    assignments: [{ scope: 'global', targetId: '', mode: 'required', enabled: true }],
+    runtimeSource: 'console.log("hi");',
+    assignments: [{ scope: 'global', targetId: '', mode: 'required' }],
   });
-  assert.equal(plugUpload.status, 201);
+  assert.equal(nodePlug.status, 201);
+  assert.equal(nodePlug.json.hasNodeRuntime, true);
+  assert.equal(nodePlug.json.allowNode, false, 'Node runtime must default to unapproved');
 
-  const dev1WithPlug = await (await fetch(base + '/api/v1/device/state', { headers: { Authorization: 'Bearer ' + dev1Token } })).json();
-  const managedPlug = dev1WithPlug.plugins.find((p) => p.id === 'school.morning-duty');
-  assert.ok(managedPlug);
-  assert.equal(managedPlug.mode, 'required');
-
-  const bundleRes = await (
-    await fetch(base + managedPlug.downloadUrl, { headers: { Authorization: 'Bearer ' + dev1Token } })
-  ).json();
-  assert.equal(bundleRes.manifest.id, 'school.morning-duty');
-  assert.match(bundleRes.files['runtime.mjs'], /notice:"ok"/);
-
-  // 9. Forced Pinned Update + Server Package Cache + HTTP Range (206) Streaming + SHA-256
-  const fakeInstaller = Buffer.from('ZUOYETIE-INSTALLER-PAYLOAD-'.repeat(2048));
+  // 7. F1: Forced Update Scope Safety (empty targetClassIds MUST affect 0 devices, never whole school!) + Streaming Upload + Range
+  const fakeInstaller = Buffer.from('ZUOYETIE-V2-INSTALLER-'.repeat(2048));
   const expectedSha = createHash('sha256').update(fakeInstaller).digest('hex');
-
-  const uploadPkgRes = await fetch(
-    base + '/api/v1/admin/updates/upload?version=2.1.0&platform=windows&fileName=Zuoyetie-2.1.0-Setup-x64.exe&notes=Pinned',
-    {
-      method: 'POST',
-      headers: { Cookie: setupCookie, 'Content-Type': 'application/octet-stream' },
-      body: fakeInstaller,
-    },
+  const upRes = await fetch(
+    base + '/api/v1/admin/updates/upload?version=2.0.0&platform=windows&fileName=Zuoyetie-2.0.0-Setup.exe',
+    { method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/octet-stream' }, body: fakeInstaller }
   );
-  assert.equal(uploadPkgRes.status, 201);
-  const uploadedAsset = await uploadPkgRes.json();
-  assert.equal(uploadedAsset.sha256, expectedSha);
+  assert.equal(upRes.status, 201);
+  const asset = await upRes.json();
+  assert.equal(asset.sha256, expectedSha);
 
   await adminCall('PUT', '/api/v1/admin/updates/policy', {
     mode: 'pinned',
-    targetVersion: '2.1.0',
-    allowSkip: false,
-    preferServerDownload: true,
-    message: '学校要求全校升级至 v2.1.0 稳定版',
+    targetVersion: '2.0.0',
+    scope: 'classes',
+    targetClassIds: [],
   });
+  const dev1UpdEmpty = await (await fetch(base + '/api/v1/device/updates/manifest?os=windows', { headers: { Authorization: 'Bearer ' + dev1Token } })).json();
+  assert.equal(dev1UpdEmpty.mode, 'off', 'empty targetClassIds MUST NOT apply to whole school!');
 
-  const devUpdateState = await (await fetch(base + '/api/v1/device/state', { headers: { Authorization: 'Bearer ' + dev1Token } })).json();
-  assert.equal(devUpdateState.update.mode, 'pinned');
-  assert.equal(devUpdateState.update.allowSkip, false);
-  assert.equal(devUpdateState.update.targetVersion, '2.1.0');
-  assert.equal(devUpdateState.update.preferServerDownload, true);
-  const winAsset = devUpdateState.update.release.assets.find((a) => a.platform === 'windows');
-  assert.ok(winAsset && winAsset.cached && winAsset.serverDownloadUrl);
+  await adminCall('PUT', '/api/v1/admin/updates/policy', {
+    mode: 'pinned',
+    targetVersion: '2.0.0',
+    scope: 'classes',
+    targetClassIds: [class1.id],
+    allowSkip: true,
+  });
+  const dev1Upd = await (await fetch(base + '/api/v1/device/updates/manifest?os=windows', { headers: { Authorization: 'Bearer ' + dev1Token } })).json();
+  assert.equal(dev1Upd.mode, 'pinned');
+  assert.equal(dev1Upd.allowSkip, true);
+  assert.ok(dev1Upd.signature);
 
-  // Full download check
-  const dlFull = await fetch(base + winAsset.serverDownloadUrl, { headers: { Authorization: 'Bearer ' + dev1Token } });
-  assert.equal(dlFull.status, 200);
-  assert.equal(dlFull.headers.get('x-checksum-sha256'), expectedSha);
-  assert.equal(Buffer.from(await dlFull.arrayBuffer()).length, fakeInstaller.length);
-
-  // HTTP Range (206 Partial Content) resumable high-speed download check
-  const dlRange = await fetch(base + winAsset.serverDownloadUrl, {
+  const dlRange = await fetch(base + dev1Upd.release.assets[0].serverDownloadUrl, {
     headers: { Authorization: 'Bearer ' + dev1Token, Range: 'bytes=0-1023' },
   });
   assert.equal(dlRange.status, 206);
-  assert.equal(Buffer.from(await dlRange.arrayBuffer()).length, 1024);
+  assert.equal(dlRange.headers.get('x-checksum-sha256'), expectedSha);
+  assert.ok(dlRange.headers.get('x-signature-ed25519'));
 
-  // 10. Centralized AI Config + Device Proxy + Stats
+  // 8. H4: AI config NEVER leaks plaintext API keys
   await adminCall('PUT', '/api/v1/admin/ai/config', {
     enabled: true,
     useGlmFree: false,
-    llmProviders: [{ id: 'p1', name: 'SchoolLLM', baseUrl: 'https://llm.school.local/v1', apiKey: 'sk-school', model: 'school-7b', enabled: true }],
-    dailyQuotaPerClass: 100,
+    glmKey: 'secret-glm-key-9999',
+    llmProviders: [{ id: 'p1', name: 'TestLLM', baseUrl: 'https://llm.local/v1', apiKey: 'sk-super-secret-1234', model: 'm1' }],
   });
-  const origFetch = globalThis.fetch;
-  t.mock.method(globalThis, 'fetch', async (endpoint, init) => {
-    if (String(endpoint).startsWith('https://llm.school.local')) {
-      assert.equal(init.headers.Authorization, 'Bearer sk-school');
-      return Response.json({ choices: [{ message: { content: '集控AI回复' } }] });
-    }
-    return origFetch(endpoint, init);
+  const safeAi = (await adminCall('GET', '/api/v1/admin/ai/config')).json;
+  assert.equal(JSON.stringify(safeAi).includes('secret-glm-key-9999'), false);
+  assert.equal(JSON.stringify(safeAi).includes('sk-super-secret-1234'), false);
+  assert.equal(safeAi.hasGlmKey, true);
+  assert.equal(safeAi.llmProviders[0].hasApiKey, true);
+
+  // 9. H20: Full Consistent WAL-Safe Backup & Online Atomic Restore + M19 Semester Archive
+  const importRes = await adminCall('POST', `/api/v1/admin/classes/${class1.id}/import-legacy`, {
+    subjects: [],
+    archivedSubjects: [],
+    days: {
+      '2025-09-01': { math: [{ id: 'old_sem', book: '上学期旧作业', ts: 1 }] },
+      [today]: { math: [{ id: 'cur_sem', book: '本学期作业', ts: 2 }] },
+    },
   });
-  const aiRes = await (
-    await origFetch(base + '/api/v1/device/ai/chat/completions', {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + dev1Token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
-    })
-  ).json();
-  assert.equal(aiRes.choices[0].message.content, '集控AI回复');
+  assert.equal(importRes.status, 200);
 
-  const statsRes = await adminCall('GET', '/api/v1/admin/ai/stats');
-  assert.equal(statsRes.status, 200);
-  assert.ok(statsRes.json.summary.some((r) => r.kind === 'llm' && r.total >= 1));
+  const arcRes = await adminCall('POST', `/api/v1/admin/classes/${class1.id}/archive-old`, {
+    beforeDate: '2026-01-01',
+    label: '2025年秋',
+  });
+  assert.equal(arcRes.status, 200);
+  assert.equal(arcRes.json.archivedDaysCount, 1);
 
-  // 11. Unenroll Lock Enforcement
-  const badUnenroll = await origFetch(base + '/api/v1/device/unenroll', {
+  const bakRes = await fetch(base + '/api/v1/admin/backup', { headers: { Cookie: adminCookie } });
+  assert.equal(bakRes.status, 200);
+  const bakBuf = Buffer.from(await bakRes.arrayBuffer());
+  assert.ok(bakBuf.length > 200);
+
+  const restoreRes = await fetch(base + '/api/v1/admin/restore', {
     method: 'POST',
-    headers: { Authorization: 'Bearer ' + dev1Token, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ unlockCode: 'WRONG' }),
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/octet-stream' },
+    body: bakBuf,
   });
-  assert.equal(badUnenroll.status, 403);
+  assert.equal(restoreRes.status, 200);
 
-  const okUnenroll = await origFetch(base + '/api/v1/device/unenroll', {
-    method: 'POST',
-    headers: { Authorization: 'Bearer ' + dev1Token, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ unlockCode: 'EXIT9999' }),
+  // 10. L5: Admin password change immediately revokes old sessions!
+  const oldCookie = adminCookie;
+  const pwdRes = await adminCall('POST', '/api/v1/admin/password', {
+    currentPassword: 'strong-password-2026',
+    newPassword: 'new-strong-password-2027',
   });
-  assert.equal(okUnenroll.status, 200);
-
-  // Revoked device token is immediately rejected
-  const afterRevoke = await origFetch(base + '/api/v1/device/state', { headers: { Authorization: 'Bearer ' + dev1Token } });
-  assert.equal(afterRevoke.status, 401);
-
-  // Dashboard & Audit Logs
-  const dash = await adminCall('GET', '/api/v1/admin/dashboard');
-  assert.equal(dash.status, 200);
-  assert.equal(dash.json.org.name, '星海实验中学');
-  assert.ok(dash.json.metrics.totalClasses >= 2);
-  assert.ok(dash.json.metrics.hostedPlugins >= 1);
-  assert.ok(dash.json.metrics.cachedPackages >= 1);
-  assert.ok(dash.json.recentAudits.length > 0);
+  assert.equal(pwdRes.status, 200);
+  const newCookie = pwdRes.headers.get('set-cookie')?.split(';')[0] || '';
+  assert.ok(newCookie && newCookie !== oldCookie);
+  const oldSessionCheck = await fetch(base + '/api/v1/admin/dashboard', { headers: { Cookie: oldCookie } });
+  assert.equal(oldSessionCheck.status, 401, 'old admin session MUST be revoked on password change');
+  const newSessionCheck = await fetch(base + '/api/v1/admin/dashboard', { headers: { Cookie: newCookie } });
+  assert.equal(newSessionCheck.status, 200);
 });

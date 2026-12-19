@@ -1,4 +1,4 @@
-import { hashPassword } from './db.mjs';
+import { hashClientPin, randomId } from './db.mjs';
 
 export const DEFAULT_POLICY = Object.freeze({
   // Appearance & Display
@@ -8,8 +8,15 @@ export const DEFAULT_POLICY = Object.freeze({
   lockScale: false,
   startupWindow: '', // '' | 'normal' | 'maximized' | 'fullscreen'
   lockStartupWindow: false,
+  autoStart: false, // H21: foreground OS autostart
+  autoStartWindow: 'fullscreen', // 'fullscreen' | 'maximized' | 'normal'
   customTitleBadge: '',
   allowCardStudio: true,
+
+  // Flexible holiday/school card style preset (A2 / M13 — auto-backs up & restores classroom's own styles!)
+  cardStylePreset: '', // '' (classroom free design) | 'holiday_christmas' | 'classic_green' | 'warm_paper' | 'ocean_blue' | 'custom'
+  cardStyleCustom: null, // optional custom CardStyle map when cardStylePreset === 'custom'
+  lockCardStyles: false,
 
   // Feature & Security Controls
   allowAiLab: true,
@@ -19,14 +26,16 @@ export const DEFAULT_POLICY = Object.freeze({
   allowWipeData: false,
   allowMiniMode: true,
   allowLocalPlugins: true,
+  allowNodePlugins: false, // Section 6: declarative-only by default
   lockSettings: false,
   settingsPinHash: '',
   lockUnenroll: false,
+  localExitPinHash: '', // H24: salted scrypt hash for offline emergency unenroll when server is unreachable
   readOnlyMode: false,
 
   // Sync & Classroom Data Controls
   syncIntervalSec: 30,
-  seatCount: null, // null | 1..120
+  seatCount: null, // null | 1..200
   excludedSeats: null, // null | number[]
   managedSubjects: null, // null | SubjectProfile[]
   managedWords: null, // null | Record<string, string[]>
@@ -34,9 +43,10 @@ export const DEFAULT_POLICY = Object.freeze({
 
 const VALID_THEMES = new Set(['', 'light', 'dark', 'christmas']);
 const VALID_STARTUP = new Set(['', 'normal', 'maximized', 'fullscreen']);
+const VALID_CARD_PRESETS = new Set(['', 'holiday_christmas', 'classic_green', 'warm_paper', 'ocean_blue', 'custom']);
 
 /**
- * Validates and sanitizes a partial policy patch (undefined keys mean "inherit from parent layer").
+ * Validates and sanitizes a partial policy patch (null/undefined on non-global layers means "inherit from parent").
  */
 export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -44,12 +54,25 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
   const has = (k) => Object.prototype.hasOwnProperty.call(raw, k);
 
   if (has('theme')) {
-    const v = String(raw.theme ?? '').trim();
-    if (VALID_THEMES.has(v)) out.theme = v;
+    if (raw.theme === null && !isGlobal) out.theme = null;
+    else {
+      const v = String(raw.theme ?? '').trim();
+      if (VALID_THEMES.has(v)) out.theme = v;
+    }
   }
   if (has('startupWindow')) {
-    const v = String(raw.startupWindow ?? '').trim();
-    if (VALID_STARTUP.has(v)) out.startupWindow = v;
+    if (raw.startupWindow === null && !isGlobal) out.startupWindow = null;
+    else {
+      const v = String(raw.startupWindow ?? '').trim();
+      if (VALID_STARTUP.has(v)) out.startupWindow = v;
+    }
+  }
+  if (has('autoStartWindow')) {
+    if (raw.autoStartWindow === null && !isGlobal) out.autoStartWindow = null;
+    else {
+      const v = String(raw.autoStartWindow ?? '').trim();
+      if (VALID_STARTUP.has(v) && v !== '') out.autoStartWindow = v;
+    }
   }
   if (has('scale')) {
     if (raw.scale === null || raw.scale === '') {
@@ -59,14 +82,30 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
     }
   }
   if (has('customTitleBadge')) {
-    out.customTitleBadge = String(raw.customTitleBadge ?? '').trim().slice(0, 60);
+    if (raw.customTitleBadge === null && !isGlobal) out.customTitleBadge = null;
+    else out.customTitleBadge = String(raw.customTitleBadge ?? '').trim().slice(0, 60);
+  }
+  if (has('cardStylePreset')) {
+    if (raw.cardStylePreset === null && !isGlobal) out.cardStylePreset = null;
+    else {
+      const v = String(raw.cardStylePreset ?? '').trim();
+      if (VALID_CARD_PRESETS.has(v)) out.cardStylePreset = v;
+    }
+  }
+  if (has('cardStyleCustom')) {
+    if (raw.cardStyleCustom === null) out.cardStyleCustom = null;
+    else if (raw.cardStyleCustom && typeof raw.cardStyleCustom === 'object' && !Array.isArray(raw.cardStyleCustom)) {
+      out.cardStyleCustom = raw.cardStyleCustom;
+    }
   }
 
   const boolFields = [
     'lockTheme',
     'lockScale',
     'lockStartupWindow',
+    'autoStart',
     'allowCardStudio',
+    'lockCardStyles',
     'allowAiLab',
     'allowVoiceAi',
     'lockSubjects',
@@ -74,6 +113,7 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
     'allowWipeData',
     'allowMiniMode',
     'allowLocalPlugins',
+    'allowNodePlugins',
     'lockSettings',
     'lockUnenroll',
     'readOnlyMode',
@@ -81,24 +121,43 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
   for (const k of boolFields) {
     if (has(k)) {
       if (raw[k] === null && !isGlobal) {
-        out[k] = null; // explicitly inherit from parent layer
+        out[k] = null; // explicitly remove override so this key inherits from parent
       } else if (typeof raw[k] === 'boolean') {
         out[k] = raw[k];
       }
     }
   }
 
-  if (has('settingsPin') && typeof raw.settingsPin === 'string') {
-    const pin = raw.settingsPin.trim();
-    out.settingsPinHash = pin ? hashPassword(pin) : '';
+  if (has('settingsPin')) {
+    if (raw.settingsPin === null && !isGlobal) {
+      out.settingsPinHash = null;
+    } else if (typeof raw.settingsPin === 'string') {
+      const pin = raw.settingsPin.trim();
+      out.settingsPinHash = pin ? hashClientPin(pin) : '';
+    }
   } else if (has('settingsPinHash') && typeof raw.settingsPinHash === 'string') {
     out.settingsPinHash = raw.settingsPinHash;
   }
 
+  if (has('localExitPin')) {
+    if (raw.localExitPin === null && !isGlobal) {
+      out.localExitPinHash = null;
+    } else if (typeof raw.localExitPin === 'string') {
+      const pin = raw.localExitPin.trim();
+      out.localExitPinHash = pin ? hashClientPin(pin) : '';
+    }
+  } else if (has('localExitPinHash') && typeof raw.localExitPinHash === 'string') {
+    out.localExitPinHash = raw.localExitPinHash;
+  }
+
   if (has('syncIntervalSec')) {
-    const n = Number(raw.syncIntervalSec);
-    if (Number.isFinite(n)) {
-      out.syncIntervalSec = Math.max(5, Math.min(300, Math.round(n)));
+    if (raw.syncIntervalSec === null && !isGlobal) {
+      out.syncIntervalSec = null;
+    } else {
+      const n = Number(raw.syncIntervalSec);
+      if (Number.isFinite(n)) {
+        out.syncIntervalSec = Math.max(5, Math.min(300, Math.round(n)));
+      }
     }
   }
 
@@ -107,7 +166,7 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
       out.seatCount = null;
     } else {
       const n = Number(raw.seatCount);
-      if (Number.isInteger(n) && n >= 1 && n <= 120) out.seatCount = n;
+      if (Number.isInteger(n) && n >= 1 && n <= 200) out.seatCount = n;
     }
   }
 
@@ -115,7 +174,7 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
     if (raw.excludedSeats === null) {
       out.excludedSeats = null;
     } else if (Array.isArray(raw.excludedSeats)) {
-      const clean = [...new Set(raw.excludedSeats.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= 120))]
+      const clean = [...new Set(raw.excludedSeats.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= 200))]
         .sort((a, b) => a - b);
       out.excludedSeats = clean;
     }
@@ -140,20 +199,24 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
   return out;
 }
 
-function mergeLayer(base, override) {
+function mergeLayer(base, override, sourceMap, layerName) {
   if (!override || typeof override !== 'object') return base;
   const next = { ...base };
   for (const [k, v] of Object.entries(override)) {
     if (v === undefined || v === null) continue;
-    if ((k === 'theme' || k === 'startupWindow') && v === '') continue;
+    if ((k === 'theme' || k === 'startupWindow') && v === '' && layerName !== 'global') continue;
     next[k] = v;
+    if (sourceMap) sourceMap[k] = layerName;
   }
   return next;
 }
 
 /**
- * Resolves the 3-layer effective policy for a device (Global -> Class -> Device)
- * plus a monotonic combined policyVersion for fast change detection.
+ * Resolves 3-layer effective policy (Global -> Class -> Device) with:
+ * - Global monotonic policyVersion (`policy_seq` — fixes M1 so switching classes NEVER drops version!)
+ * - `layerSources` showing which layer controls each key (fixes U3!)
+ * - `settingsPinHash` included ONLY as a salted scrypt hash when device needs offline PIN verification,
+ *   plus `hasSettingsPin` boolean.
  */
 export function resolveEffectivePolicy(db, { classId = '', deviceId = '' } = {}) {
   const getLayer = (scope, targetId) => {
@@ -172,19 +235,59 @@ export function resolveEffectivePolicy(db, { classId = '', deviceId = '' } = {})
   const c = classId ? getLayer('class', classId) : { patch: {}, version: 0, updatedAt: 0 };
   const d = deviceId ? getLayer('device', deviceId) : { patch: {}, version: 0, updatedAt: 0 };
 
-  let merged = { ...DEFAULT_POLICY };
-  merged = mergeLayer(merged, g.patch);
-  merged = mergeLayer(merged, c.patch);
-  merged = mergeLayer(merged, d.patch);
+  const layerSources = {};
+  for (const k of Object.keys(DEFAULT_POLICY)) layerSources[k] = 'default';
 
-  // Never expose raw password hashes to clients unnecessarily; expose boolean flag + keep hash verification server-side or hashed check
-  const clientSafe = { ...merged, hasSettingsPin: Boolean(merged.settingsPinHash) };
-  delete clientSafe.settingsPinHash;
+  let merged = { ...DEFAULT_POLICY };
+  merged = mergeLayer(merged, g.patch, layerSources, 'global');
+  merged = mergeLayer(merged, c.patch, layerSources, 'class');
+  merged = mergeLayer(merged, d.patch, layerSources, 'device');
+
+  const seqRow = db.prepare("SELECT value_json FROM kv_settings WHERE key = 'policy_seq'").get();
+  const globalSeq = seqRow ? Number(JSON.parse(seqRow.value_json)) || 1 : 1;
+
+  // Send scrypt hashes to managed device ONLY for local PIN checks when offline (scrypt is non-reversible)
+  const clientSafe = {
+    ...merged,
+    hasSettingsPin: Boolean(merged.settingsPinHash),
+    hasLocalExitPin: Boolean(merged.localExitPinHash),
+  };
 
   return {
     policy: clientSafe,
     rawPolicy: merged,
-    policyVersion: g.version + c.version + d.version,
+    layerSources,
+    policyVersion: Math.max(globalSeq, g.version, c.version, d.version),
     updatedAt: Math.max(g.updatedAt, c.updatedAt, d.updatedAt),
   };
+}
+
+export function recordPolicyHistory(db, { scope, targetId = '', policyObj, version, actor = 'admin', note = '' }) {
+  db.prepare(
+    `INSERT INTO policy_history (id, scope, target_id, policy_json, version, actor, note, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(randomId('ph'), scope, targetId, JSON.stringify(policyObj || {}), version, actor, note, Date.now());
+  // Keep latest 30 snapshots per (scope, targetId)
+  db.prepare(
+    `DELETE FROM policy_history WHERE scope = ? AND target_id = ?
+     AND id NOT IN (SELECT id FROM policy_history WHERE scope = ? AND target_id = ? ORDER BY created_at DESC LIMIT 30)`
+  ).run(scope, targetId, scope, targetId);
+}
+
+export function listPolicyHistory(db, scope, targetId = '') {
+  return db
+    .prepare(
+      'SELECT id, scope, target_id, policy_json, version, actor, note, created_at FROM policy_history WHERE scope = ? AND target_id = ? ORDER BY created_at DESC LIMIT 20'
+    )
+    .all(scope, targetId)
+    .map((r) => ({
+      id: r.id,
+      scope: r.scope,
+      targetId: r.target_id,
+      patch: JSON.parse(r.policy_json || '{}'),
+      version: r.version,
+      actor: r.actor,
+      note: r.note,
+      createdAt: r.created_at,
+    }));
 }
