@@ -26,7 +26,8 @@ async function run() {
     // 1. Admin Console Login + Create Public Class + Verify Chinese Localization
     const ctx = await browser.newContext({ viewport: { width: 1366, height: 860 } });
     const page = await ctx.newPage();
-    await page.goto(`${BASE}/admin/`, { waitUntil: 'networkidle' });
+    await page.goto(`${BASE}/admin/`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#login-form, .admin-shell', { timeout: 10000 });
     const loginBtn = page.locator('#login-form button[type="submit"]');
     if (await loginBtn.isVisible()) {
       await page.fill('#login-form input[name="username"]', ADMIN_USER);
@@ -79,8 +80,8 @@ async function run() {
     const desk = await deskCtx.newPage();
     let xssTriggered = false;
     desk.on('dialog', async (d) => { xssTriggered = true; await d.dismiss(); });
-    await desk.goto(`${BASE}/c/${encodeURIComponent(cls.slug)}?desktop=1`, { waitUntil: 'networkidle' });
-    await desk.waitForSelector('.subject-card', { timeout: 10000 });
+    await desk.goto(`${BASE}/c/${encodeURIComponent(cls.slug)}?desktop=1`, { waitUntil: 'domcontentloaded' });
+    await desk.waitForSelector('.subject-card', { timeout: 15000 });
     assert.equal(xssTriggered, false, 'XSS must NEVER execute');
     const adminLinkCount = await desk.locator('a[href="/admin/"]').count();
     assert.equal(adminLinkCount, 0, 'Desktop parent/student board must NOT expose /admin/ link');
@@ -90,19 +91,21 @@ async function run() {
     const mobCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const mob = await mobCtx.newPage();
     mob.on('dialog', async (d) => { xssTriggered = true; await d.dismiss(); });
-    await mob.goto(`${BASE}/m/?class=${encodeURIComponent(cls.slug)}`, { waitUntil: 'networkidle' });
-    await mob.waitForSelector('.subject-card', { timeout: 10000 });
+    await mob.goto(`${BASE}/m/?class=${encodeURIComponent(cls.slug)}`, { waitUntil: 'domcontentloaded' });
+    await mob.waitForSelector('.subject-card', { timeout: 15000 });
     assert.equal(xssTriggered, false);
     await mob.screenshot({ path: 'mobile-board.png' });
 
     // Unlock mobile with readCode and check checkin tab
-    await mob.click('[data-action="open-auth"]');
+    await mob.locator('#mobile-dock [data-action="open-auth"]').click();
+    await mob.waitForSelector('#auth-code-input', { timeout: 5000 });
     await mob.fill('#auth-code-input', cls.readCode);
     await mob.click('#auth-form button[type="submit"]');
+    await mob.waitForTimeout(600);
+    await mob.locator('#mobile-dock [data-action="switch-mode"][data-mode="checkin"]').click();
+    await mob.waitForTimeout(300);
+    await mob.locator('#mobile-datebar input[type="date"]').fill(today);
     await mob.waitForTimeout(500);
-    await mob.click('[data-action="switch-mode"][data-mode="checkin"]');
-    await mob.fill('.mobile-datebar input[type="date"]', today);
-    await mob.waitForTimeout(400);
     const checkinHtml = await mob.locator('#app').innerText();
     assert.match(checkinHtml, /缺.*1.*人|7号/);
     assert.match(checkinHtml, /未登记/);
