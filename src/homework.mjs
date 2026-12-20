@@ -1,6 +1,6 @@
 import { randomId, shanghaiTodayKey } from './db.mjs';
 
-const MAX_BOARD_BYTES = 8 * 1024 * 1024;
+export const MAX_BOARD_BYTES = Math.max(8, Math.min(256, Number.parseInt(process.env.BOARD_MAX_MIB, 10) || 64)) * 1024 * 1024;
 export const BUILTIN_SUBJECTS = 'chinese math english physics chemistry biology politics history geography other'.split(' ');
 
 const isObject = (v) => v && typeof v === 'object' && !Array.isArray(v);
@@ -333,7 +333,7 @@ export function createHomeworkService(store, events) {
     const updated = { ...nextBoard, revision: current.revision + 1 };
     const serialized = JSON.stringify(updated);
     if (Buffer.byteLength(serialized) > MAX_BOARD_BYTES) {
-      throw httpError(413, '班级数据超过 8 MiB 上限，请先在后台按学期归档历史数据');
+      throw httpError(413, '班级数据超过容量限制，请归档历史或调整 BOARD_MAX_MIB，原数据仍保留');
     }
     const now = Date.now();
     const info = db
@@ -429,6 +429,33 @@ export function createHomeworkService(store, events) {
     };
   }
 
+  function readArchive(classId, id) {
+    const row = db.prepare('SELECT board_json FROM archived_boards WHERE class_id=? AND id=?').get(classId, id);
+    if (!row) throw httpError(404, '归档不存在');
+    return JSON.parse(row.board_json);
+  }
+
+  function restoreArchive(classId, id) {
+    const archive = readArchive(classId, id);
+    const current = structuredClone(getBoard(classId).board);
+    const merge = (target, source) => {
+      for (const [date, value] of Object.entries(source || {})) {
+        if (Object.hasOwn(target, date) && JSON.stringify(target[date]) !== JSON.stringify(value))
+          throw httpError(409, date + ' 已有不同记录，未覆盖，请先导出核对');
+        target[date] = value;
+      }
+    };
+    merge(current.days, archive.days);
+    if (archive.checkin) {
+      current.checkin ??= { ...archive.checkin, days: {} };
+      merge(current.checkin.days ??= {}, archive.checkin.days);
+    }
+    for (const subject of archive.subjects || []) {
+      if (!current.subjects.some(x => x.id === subject.id)) current.subjects.push(subject);
+    }
+    return { ok: true, revision: commitBoard(classId, current, {expectRevision:current.revision}).revision };
+  }
+
   function listArchives(classId) {
     return db
       .prepare('SELECT id, class_id, label, from_date, to_date, days_count, created_at FROM archived_boards WHERE class_id = ? ORDER BY created_at DESC')
@@ -465,7 +492,7 @@ export function createHomeworkService(store, events) {
     invalidate,
     commitBoard,
     appendItem,
-    archiveOldDays,
+    archiveOldDays, readArchive, restoreArchive,
     listArchives,
     countTodayHomework,
   };

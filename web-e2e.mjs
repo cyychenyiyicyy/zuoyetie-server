@@ -36,6 +36,21 @@ async function run() {
       await page.waitForSelector('.admin-shell', { timeout: 10000 });
     }
     await page.screenshot({ path: 'admin-dashboard.png' });
+    const failed = [];
+    page.on('pageerror', e => failed.push(e.message));
+    page.on('response', r => {
+      if (r.url().includes('/api/v1/admin/') && r.status() >= 400) failed.push(r.status()+' '+r.url());
+    });
+    const tabs = await page.locator('[data-nav]').evaluateAll(els=>els.map(e=>e.dataset.nav));
+    if(tabs.length < 7) throw Error('Missing admin tabs');
+    for (const tab of tabs) {
+      await page.locator('[data-nav="'+tab+'"]').click();
+      await page.locator('[data-nav="'+tab+'"].active').waitFor({timeout:8000});
+      await page.waitForLoadState('networkidle', {timeout:10000});
+      await page.locator('.main-col .card').first().waitFor({timeout:8000});
+      if (/加载.*中…/.test(await page.locator('.main-col').innerText())) throw Error('Tab stuck: '+tab);
+      if(failed.length) throw Error(failed.join(', '));
+    }
 
     // Create a class with publicRead enabled via API using authenticated cookies
     const cookies = await ctx.cookies();
@@ -50,7 +65,7 @@ async function run() {
 
     // Seed homework + checkin with one unregistered item and one registered item
     const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-    await fetch(`${BASE}/api/v1/admin/classes/${encodeURIComponent(cls.id)}/homework`, {
+    const seed = await fetch(`${BASE}/api/v1/admin/classes/${encodeURIComponent(cls.id)}/homework`, {
       method: 'PUT',
       headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -75,9 +90,27 @@ async function run() {
       }),
     });
 
+    assert.equal(seed.status, 200, await seed.text());
     // 2. Verify Desktop Board `/` (no admin link, zero XSS, smooth zoom, privacy stripped)
     const deskCtx = await browser.newContext({ viewport: { width: 1366, height: 860 } });
     const desk = await deskCtx.newPage();
+    const otherRes = await fetch(BASE+'/api/v1/admin/classes', {
+      method:'POST', headers:{Cookie:cookieHeader,'Content-Type':'application/json'},
+      body:JSON.stringify({name:'延迟测试班',grade:'高一',publicRead:true}),
+    });
+    assert.equal(otherRes.status,201);
+    const other = await otherRes.json();
+    const privateRes = await fetch(BASE+'/api/v1/admin/classes', {
+      method:'POST', headers:{Cookie:cookieHeader,'Content-Type':'application/json'},
+      body:JSON.stringify({name:'私有测试班',grade:'高一',publicRead:false}),
+    });
+    assert.equal(privateRes.status,201);
+    const privateSlug = encodeURIComponent((await privateRes.json()).slug);
+    for (const url of ['/c/'+privateSlug+'?desktop=1','/m/?class='+privateSlug]) {
+      await desk.goto(BASE+url,{waitUntil:'domcontentloaded'});
+      await desk.getByText('输入班级码解锁',{exact:true}).first().waitFor({timeout:10000});
+      if(await desk.locator('.subject-card').count()) throw Error('Private link selected public class');
+    }
     let xssTriggered = false;
     desk.on('dialog', async (d) => { xssTriggered = true; await d.dismiss(); });
     await desk.goto(`${BASE}/c/${encodeURIComponent(cls.slug)}?desktop=1`, { waitUntil: 'domcontentloaded' });
@@ -86,6 +119,36 @@ async function run() {
     const adminLinkCount = await desk.locator('a[href="/admin/"]').count();
     assert.equal(adminLinkCount, 0, 'Desktop parent/student board must NOT expose /admin/ link');
     await desk.screenshot({ path: 'desktop-board.png' });
+    assert.doesNotMatch(await desk.locator('body').innerText(), /获取源代码|AGPL/);
+    await desk.click('#btn-about');
+    await desk.locator('#modal-root a').waitFor();
+    await desk.click('#board-modal-close');
+    await desk.click('#btn-theme');
+    await desk.click('#btn-theme');
+    await desk.waitForSelector('.winter-tree .subject-card');
+    assert.equal(await desk.locator('.winter-tree .hw-item').count(), 2);
+    assert.doesNotMatch(await desk.locator('.winter-tree').innerText(), /私有备注/);
+    await desk.click('#btn-auth');
+    await desk.fill('#unlock-form input', cls.editCode);
+    await desk.click('#unlock-form button');
+    await desk.getByText('私有备注', { exact: true }).waitFor();
+    const edit = desk.locator('[data-edit-item]').first();
+    const del = desk.locator('[data-del-item]').first();
+    const a = await edit.boundingBox(), b = await del.boundingBox();
+    assert.ok(a.x + a.width <= b.x, 'edit and delete controls overlap');
+    await edit.click();
+    await desk.waitForSelector('#hw-add-form');
+    await desk.click('#board-modal-close');
+    await desk.click('#btn-add');
+    await desk.fill('#hw-book-in', '保留新作业草稿');
+    await desk.click('[data-pick-sub="english"]');
+    assert.equal(await desk.inputValue('#hw-book-in'), '保留新作业草稿');
+    await desk.click('#board-modal-close');
+    await desk.click('#btn-auth');
+    await desk.waitForSelector('.winter-tree .subject-card');
+    assert.doesNotMatch(await desk.locator('body').innerText(), /私有备注/);
+    assert.equal(xssTriggered, false);
+    await desk.screenshot({ path: 'winter-board.png' });
 
     // 3. Verify Mobile PWA `/m/` (mobile viewport, unlock with readCode, verify 未登记 vs 缺交 1 人)
     const mobCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -111,6 +174,33 @@ async function run() {
     assert.match(checkinHtml, /未登记/);
     await mob.screenshot({ path: 'mobile-checkin.png' });
 
+    // Hold the first class response until the next selection has rendered.
+    for (const [tab, select, first, second] of [
+      [desk, '#class-switcher', other.slug, cls.slug],
+      [mob, '#mobile-class-select', other.id, cls.id],
+    ]) {
+      const slow = '**/classes/' + encodeURIComponent(first) + '/board';
+      let release;
+      const gate = new Promise(resolve => { release = resolve; });
+      await tab.route(slow, async route => {
+        const response = await route.fetch();
+        await gate;
+        await route.fulfill({ response });
+      });
+      const requested = tab.waitForRequest(slow, {timeout:5000});
+      await tab.selectOption(select, first);
+      await requested;
+      const ready = tab.waitForResponse('**/classes/'+encodeURIComponent(second)+'/board');
+      await tab.selectOption(select, second);
+      await ready;
+      const late = tab.waitForResponse(slow);
+      release();
+      await late;
+      await tab.waitForTimeout(150);
+      assert.equal(await tab.inputValue(select), second);
+      assert.doesNotMatch(await tab.locator('body').innerText(), /私有备注/);
+      await tab.unroute(slow);
+    }
     console.log('WEB_E2E_ALL_PASSED');
   } finally {
     await browser.close();

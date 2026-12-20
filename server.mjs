@@ -51,9 +51,9 @@ import { createStaticHandler } from './src/static.mjs';
 import { buildLinuxInstallScript, buildWindowsInstallScript } from './src/installers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const MAX_JSON_BYTES = 8 * 1024 * 1024;
+import { MAX_BOARD_BYTES as MAX_JSON_BYTES } from './src/homework.mjs';
 const MAX_UPLOAD_BYTES = 260 * 1024 * 1024;
-const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
+const MAX_BACKUP_BYTES = 256 * 1024 * 1024;
 const DEVICE_ONLINE_WINDOW_MS = 90 * 1000;
 
 function fail(status, message = 'Request failed') {
@@ -198,6 +198,7 @@ export function createApp(env = {}) {
       type: cmd.type,
       payload: cmd.payload || {},
       createdAt: cmd.createdAt,
+      expiresAt: cmd.expiresAt || 0,
     });
     return {
       ...cmd,
@@ -292,7 +293,8 @@ export function createApp(env = {}) {
     const aiCfg = aiProxy.getEffectiveConfig();
     const pendingCommands = getPendingCommandsForDevice(device);
 
-    return {
+    const state = {
+      tokenHash: device.token_hash,
       serverVersion: SERVER_VERSION,
       serverTime: Date.now(),
       signingPublicKey: signing.publicKeyBase64,
@@ -335,6 +337,9 @@ export function createApp(env = {}) {
       },
       pendingCommands,
     };
+    // Only the bytes covered by this signature are authoritative on clients.
+    const signedState = JSON.stringify(state);
+    return { ...state, signedState, stateSignature: signing.sign('state:v2:' + signedState) };
   }
 
   function formatDeviceRow(d) {
@@ -373,6 +378,7 @@ export function createApp(env = {}) {
   function createOrReuseDeviceRecord({
     name,
     classId,
+    adminApproved = false,
     platform = '',
     osVersion = '',
     appVersion = '',
@@ -398,6 +404,10 @@ export function createApp(env = {}) {
 
     let id;
     if (existing) {
+      if (!adminApproved) fail(409, '设备已注册或已吊销，请由管理员通过配对码重新批准');
+      if (cleanMac && db.prepare('SELECT 1 FROM devices WHERE mac_address = ? AND id != ?').get(cleanMac, existing.id)) {
+        fail(409, '设备标识冲突，请核对 MAC 和机器编号');
+      }
       id = existing.id;
       db.prepare(
         `UPDATE devices SET
@@ -559,7 +569,7 @@ export function createApp(env = {}) {
   function resolveWebClassRole(req, urlObj, cls) {
     if (auth.authenticateAdmin(req)) return 'edit';
     const rawToken =
-      extractBearer(req) || urlObj.searchParams.get('token') || parseCookies(req).zyt_web || '';
+      extractBearer(req) || parseCookies(req).zyt_web || '';
     const session = auth.verifyWebSession(rawToken, cls.id);
     if (session) return session.role; // 'read' | 'edit'
     // H10: Legacy AUTH_CODE ONLY controls `default` class
@@ -698,6 +708,14 @@ export function createApp(env = {}) {
         if (org.allowAutoProvision === false) return sendJson(res, 200, { status: 'disabled' });
         if (!enrollLimiter.checkIp(ip)) fail(429, '请求过于频繁，请稍后再试');
         const body = await readJson(req, 16384);
+        const code = String(body.inviteCode || '').trim().toUpperCase();
+        const invite = code && db.prepare('SELECT * FROM invites WHERE UPPER(code) = ? AND revoked = 0').get(code);
+        if (!invite || (invite.expires_at && invite.expires_at <= Date.now()) ||
+            (invite.max_uses && invite.used_count >= invite.max_uses)) {
+          enrollLimiter.recordFailure(ip);
+          fail(401, '缺少有效的部署邀请码');
+        }
+        if (!String(body.machineId || '').trim() && !normalizeMac(body.macAddress)) fail(400, '缺少设备标识');
         const rule = matchProvisioningRule({
           macAddress: body.macAddress || '',
           ip,
@@ -706,6 +724,7 @@ export function createApp(env = {}) {
         if (!rule) {
           return sendJson(res, 200, { status: 'unmatched' });
         }
+        if (invite.class_id && invite.class_id !== rule.class_id) fail(403, '邀请码不适用于该班级');
         const cls = ensureClassExists(rule.class_id);
         const { device, token, reused } = createOrReuseDeviceRecord({
           name: rule.device_name_template || body.deviceName || `${cls.name} 教室一体机`,
@@ -718,6 +737,7 @@ export function createApp(env = {}) {
           hostname: body.hostname,
           ip,
         });
+        db.prepare('UPDATE invites SET used_count = used_count + 1 WHERE id = ?').run(invite.id);
         addAudit('device', 'enroll.auto', device.id, { classId: cls.id, ruleId: rule.id, reused }, ip);
         return sendJson(res, 200, {
           status: 'approved',
@@ -919,7 +939,7 @@ export function createApp(env = {}) {
           fail(429, '请求过于频繁，请稍后再试');
         }
 
-        if (codeMatched || (org.autoApprove && !rawCode)) {
+        if (codeMatched) {
           const { device, token, reused } = createOrReuseDeviceRecord({
             name: body.deviceName || `${cls.name} 教室一体机`,
             classId: cls.id,
@@ -1010,6 +1030,8 @@ export function createApp(env = {}) {
           const now = Date.now();
           let meta = {};
           try { meta = JSON.parse(device.meta_json || '{}'); } catch {}
+          if (typeof body.updateStatus === 'string') meta.updateStatus = body.updateStatus.slice(0, 400);
+          if (typeof body.installType === 'string') meta.installType = body.installType.slice(0, 32);
           if (body.activeDate) meta.activeDate = String(body.activeDate).slice(0, 16);
           if (body.theme) meta.theme = String(body.theme).slice(0, 24);
           if (typeof body.scale === 'number') meta.scale = body.scale;
@@ -1168,7 +1190,7 @@ export function createApp(env = {}) {
       if (pathname === '/api/v1/public/classes' && method === 'GET') {
         const org = getOrg();
         const isAdmin = Boolean(auth.authenticateAdmin(req));
-        const token = extractBearer(req) || urlObj.searchParams.get('token') || parseCookies(req).zyt_web || '';
+        const token = extractBearer(req) || parseCookies(req).zyt_web || '';
         const session = auth.verifyWebSession(token);
 
         // H7 & H8: Only return public_read=1 classes (plus the user's own unlocked class, or all for admin)
@@ -1308,7 +1330,11 @@ export function createApp(env = {}) {
               ? projectPublicBoard(board, { recentDays: org.publicWindowDays || 7 })
               : board;
 
-          const etag = `"pub-${cls.id}-${board.revision}-${effectiveRole}-${announcements.length}-${policy.theme || ''}"`;
+          const etag = `"pub-${cls.id}-${board.revision}-${effectiveRole}-${sha256Hex(JSON.stringify([
+            announcements, policy, org.publicWindowDays, org.defaultTheme, org.name, org.subtitle,
+            cls.name, cls.grade, cls.slug, cls.public_read,
+            effectiveRole === 'public' ? Object.keys(visibleBoard.days) : null,
+          ]))}"`;
           if (req.headers['if-none-match'] === etag) {
             res.writeHead(304, { etag, 'cache-control': 'no-cache' });
             return res.end();
@@ -1398,6 +1424,9 @@ export function createApp(env = {}) {
           if (!username || password.length < 8) fail(400, '管理员密码至少需要 8 位');
 
           const now = Date.now();
+          db.exec('BEGIN IMMEDIATE');
+          try {
+          if (db.prepare('SELECT 1 FROM admins LIMIT 1').get() || getOrg().initialized) fail(409, '初始化已经完成');
           const adminId = randomId('adm');
           db.prepare('INSERT INTO admins (id, username, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)').run(
             adminId,
@@ -1451,12 +1480,17 @@ export function createApp(env = {}) {
 
           const session = auth.createAdminSession(adminId, ip);
           addAudit(username, 'server.setup', orgName, { initialClassCount: idx }, ip);
+          db.exec('COMMIT');
           return sendJson(
             res,
             200,
             { ok: true, token: session.token, username, orgName, orgSubtitle },
             { 'set-cookie': adminCookieHeader(session.token, req) }
           );
+          } catch (err) {
+            if (db.isTransaction) db.exec('ROLLBACK');
+            throw err;
+          }
         }
 
         if (method === 'POST' && pathname === '/api/v1/admin/login') {
@@ -1770,7 +1804,13 @@ export function createApp(env = {}) {
             addAudit(admin.username, 'class.archive_old', cls.id, result, ip);
             return sendJson(res, 200, result);
           } else if (sub === '/archives' && method === 'GET') {
-            return sendJson(res, 200, homework.listArchives(cls.id));
+            const id = urlObj.searchParams.get('id');
+            return sendJson(res, 200, id ? homework.readArchive(cls.id, id) : homework.listArchives(cls.id));
+          } else if (sub === '/archives' && method === 'POST') {
+            const { id } = await readJson(req, 4096);
+            const result = homework.restoreArchive(cls.id, String(id || ''));
+            addAudit(admin.username, 'class.restore_archive', cls.id, {id}, ip);
+            return sendJson(res, 200, result);
           } else if (!sub) {
             if (method === 'PATCH') {
               const body = await readJson(req, 16384);
@@ -1950,6 +1990,7 @@ export function createApp(env = {}) {
           const { device, token } = createOrReuseDeviceRecord({
             name: deviceName,
             classId: cls.id,
+            adminApproved: true,
             platform: pair.platform,
             osVersion: pair.os_version,
             appVersion: pair.app_version,
@@ -2105,7 +2146,8 @@ export function createApp(env = {}) {
 
         // 3-Layer Policy Management + History + 1-Click Rollback (M1 & U3)
         if (pathname === '/api/v1/admin/policies/history' && method === 'GET') {
-          const scope = urlObj.searchParams.get('scope') || 'global';
+          const scope = urlObj.searchParams.get('scope') ?? (method === 'GET' ? 'global' : '');
+          if (!['global','class','device'].includes(scope) || (scope !== 'global' && !urlObj.searchParams.get('targetId')?.trim())) fail(400, '无效策略范围');
           const targetId = scope === 'global' ? '' : urlObj.searchParams.get('targetId') || '';
           return sendJson(res, 200, listPolicyHistory(db, scope, targetId));
         }
@@ -2137,7 +2179,8 @@ export function createApp(env = {}) {
         }
 
         if (pathname === '/api/v1/admin/policies') {
-          const scope = urlObj.searchParams.get('scope') || 'global';
+          const scope = urlObj.searchParams.get('scope') ?? (method === 'GET' ? 'global' : '');
+          if (!['global','class','device'].includes(scope) || (scope !== 'global' && !urlObj.searchParams.get('targetId')?.trim())) fail(400, '无效策略范围');
           const targetId = scope === 'global' ? '' : urlObj.searchParams.get('targetId') || '';
           if (!['global', 'class', 'device'].includes(scope)) fail(400, 'Invalid scope');
           if (method === 'GET') {
@@ -2234,7 +2277,8 @@ export function createApp(env = {}) {
             const body = await readJson(req, 16384);
             const text = String(body.text || '').trim().slice(0, 500);
             if (!text) fail(400, '公告内容不能为空');
-            const scope = ['global', 'class', 'device'].includes(body.scope) ? body.scope : 'global';
+            const scope = body.scope;
+            if (!['global', 'class', 'device'].includes(scope) || (scope !== 'global' && !String(body.targetId || '').trim())) fail(400, '请选择有效的发布范围和目标');
             const targetId = scope === 'global' ? '' : String(body.targetId || '').trim();
             const id = randomId('ann');
             const now = Date.now();
@@ -2344,7 +2388,8 @@ export function createApp(env = {}) {
             const type = String(body.type || 'popup').trim();
             const validTypes = ['popup', 'sync_now', 'set_theme', 'clear_day', 'reload_plugins', 'check_update', 'unenroll'];
             if (!validTypes.includes(type)) fail(400, '不支持的远程指令类型');
-            const scope = ['global', 'class', 'device'].includes(body.scope) ? body.scope : 'global';
+            const scope = body.scope;
+            if (!['global', 'class', 'device'].includes(scope) || (scope !== 'global' && !String(body.targetId || '').trim())) fail(400, '请选择有效的发布范围和目标');
             const targetId = scope === 'global' ? '' : String(body.targetId || '').trim();
             if (scope !== 'global' && !targetId) fail(400, '请指定目标班级或设备');
             const payload = body.payload && typeof body.payload === 'object' ? { ...body.payload } : {};
@@ -2384,7 +2429,8 @@ export function createApp(env = {}) {
             if (typeof body.runtimeSource === 'string' && body.runtimeSource && manifest?.runtimeScript) {
               files[manifest.runtimeScript] = body.runtimeSource;
             }
-            const saved = plugins.savePlugin({ manifest, files, allowNode: Boolean(body.allowNode) });
+            if (body.assignments !== undefined) plugins.validateAssignments(body.assignments);
+            const saved = plugins.savePlugin({ manifest, files, allowNode: body.allowNode === true });
             if (Array.isArray(body.assignments)) {
               plugins.setAssignments(saved.id, body.assignments);
             }
@@ -2403,7 +2449,8 @@ export function createApp(env = {}) {
         if (plugNodeMatch && method === 'PUT') {
           const pluginId = decodeURIComponent(plugNodeMatch[1]);
           const body = await readJson(req, 4096);
-          const updated = plugins.setAllowNode(pluginId, Boolean(body.allowNode));
+          if (typeof body.allowNode !== 'boolean') fail(400, '请明确选择是否允许 Node');
+          const updated = plugins.setAllowNode(pluginId, body.allowNode);
           addAudit(admin.username, 'plugin.node_policy', pluginId, { allowNode: updated.allowNode }, ip);
           return sendJson(res, 200, updated);
         }
@@ -2596,7 +2643,7 @@ export function createApp(env = {}) {
         if (method === 'GET' && pathname === '/api/v1/admin/logs') {
           const limit = Math.max(1, Math.min(200, parseInt(urlObj.searchParams.get('limit') || '100', 10) || 100));
           return sendJson(res, 200, {
-            logs: logger.getRecent(limit),
+            logs: logger.recent(limit),
             disk: store.getDiskStats(),
           });
         }

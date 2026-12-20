@@ -1,3 +1,4 @@
+import { winterScene } from '/winter.js';
 (function () {
   'use strict';
 
@@ -270,7 +271,44 @@
     return out;
   }
 
-  function closeSse() {
+  // Fetch streaming keeps private authorization out of URLs, history and access logs.
+class BoardEvents extends EventTarget {
+  constructor(url, token) {
+    super();
+    this.abort = new AbortController();
+    this.connect(url, token);
+  }
+  close() { this.abort.abort(); clearTimeout(this.timer); }
+  async connect(url, token, delay = 1000) {
+    const {signal} = this.abort;
+    try {
+      const headers = {Accept:'text/event-stream'};
+      if (token) headers.Authorization = 'Bearer ' + token;
+      const res = await fetch(url, {headers,signal,cache:'no-store',redirect:'error'});
+      if (!res.ok || !res.body) throw Error('HTTP '+res.status);
+      this.onopen?.();
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let line = '';
+      while (!signal.aborted) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        const parts = (line + decoder.decode(chunk.value,{stream:true})).split('\n');
+        line = parts.pop();
+        for (const part of parts) if (part.startsWith('event:')) {
+          delay = 1000;
+          this.dispatchEvent(new Event(part.slice(6).trim()));
+        }
+      }
+    } catch { /* reconnect unless explicitly closed */ }
+    if (!signal.aborted) {
+      this.onerror?.();
+      this.timer = setTimeout(()=>this.connect(url, token, Math.min(60000, delay * 2)), delay + Math.random()*600);
+    }
+  }
+}
+
+function closeSse() {
     if (state.sse) {
       state.sse.close();
       state.sse = null;
@@ -287,8 +325,7 @@
     const key = classId + '::' + state.sessionToken;
     if (state.sse && state.sseKey === key) return;
     closeSse();
-    const qs = state.sessionToken ? '?token=' + encodeURIComponent(state.sessionToken) : '';
-    const es = new EventSource('/api/v1/public/classes/' + encodeURIComponent(classId) + '/events' + qs);
+    const es = new BoardEvents('/api/v1/public/classes/'+encodeURIComponent(classId)+'/events',state.sessionToken);
     const onChange = () => {
       if (!state.saving) refreshActiveBoard({ silent: true });
     };
@@ -309,8 +346,19 @@
     state.sseKey = key;
   }
 
+  let boardRequest = 0;
+  let sessionEpoch = 0;
+  function clearSession() {
+    ++boardRequest;
+    ++sessionEpoch;
+    closeSse();
+    Object.assign(state, { sessionToken: '', role: 'public', etag: '', board: null,
+      winter: false, announcements: [], modal: null, saving: false, checkinEditing: false, subjectFilter: 'all' });
+  }
+
   async function refreshActiveBoard({ silent = false } = {}) {
     if (!state.activeClass) return;
+    const request = ++boardRequest;
     if (!silent) {
       state.syncStatus = 'connecting';
       updateStatusBadge();
@@ -321,10 +369,15 @@
         headers,
         cache: 'no-store',
       });
-      if (res.status === 304) return;
+      if (request !== boardRequest) return;
+      if (res.status === 304) {
+        state.syncStatus = canEdit() ? 'unlocked' : state.role === 'read' ? 'read' : 'live';
+        updateStatusBadge();
+        return;
+      }
       if (res.status === 403) {
+        clearSession();
         state.lockedOnly = true;
-        state.board = null;
         state.syncStatus = 'locked';
         closeSse();
         render();
@@ -333,11 +386,13 @@
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const nextEtag = res.headers.get('etag') || '';
       const data = await res.json();
+      if (request !== boardRequest) return;
       if (typeof data.serverTime === 'number') {
         state.clockOffsetMs = data.serverTime - Date.now();
       }
       state.etag = nextEtag;
       state.org = data.org || state.org;
+      state.winter = (data.policy?.theme || state.org.defaultTheme) === 'christmas';
       state.activeClass = data.class || state.activeClass;
       state.board = data.board || { revision: 0, subjects: [], archivedSubjects: [], days: {} };
       state.announcements = Array.isArray(data.announcements) ? data.announcements : [];
@@ -349,6 +404,7 @@
       render();
       ensureSse(state.activeClass.id);
     } catch {
+      if (request !== boardRequest) return;
       if (!silent) {
         state.syncStatus = 'offline';
         render();
@@ -368,7 +424,7 @@
       state.classes = Array.isArray(data.classes) ? data.classes : [];
       const picked =
         state.classes.find((c) => c.slug === state.requestedSlug || c.id === state.requestedSlug) ||
-        state.classes[0] ||
+        (!state.requestedSlug && state.classes[0]) ||
         null;
 
       if (picked) {
@@ -392,6 +448,7 @@
   }
 
   async function unlockWithCode(code) {
+    const session = sessionEpoch;
     const clean = String(code || '').trim();
     if (!clean) return { ok: false, message: '请输入本班只读码或编辑码' };
     try {
@@ -409,6 +466,8 @@
       if (res.status === 429) return { ok: false, message: '尝试次数过多，请稍后再试' };
       if (!res.ok) return { ok: false, message: '解锁失败（HTTP ' + res.status + '）' };
       const data = await res.json();
+      if (session !== sessionEpoch) return {ok: false, message: '班级已切换'};
+      closeSse();
       state.sessionToken = data.token;
       state.role = data.role || (data.editable ? 'edit' : 'read');
       state.etag = '';
@@ -433,12 +492,8 @@
   }
 
   function lockEditMode() {
-    state.sessionToken = '';
-    state.role = 'public';
-    state.etag = '';
-    state.checkinEditing = false;
-    state.modal = null;
-    closeSse();
+    clearSession();
+    render();
     if (state.activeClass && state.activeClass.publicRead) {
       refreshActiveBoard();
       showToast('已退出授权，恢复公开只读');
@@ -457,6 +512,7 @@
       renderModal();
       return false;
     }
+    const session = sessionEpoch;
     state.saving = true;
     updateStatusBadge();
     try {
@@ -469,8 +525,11 @@
           headers: authHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify(payload),
         });
+        if (session !== sessionEpoch) return false;
         if (res.ok) {
-          state.board = await res.json();
+          const saved = await res.json();
+          if (session !== sessionEpoch) return false;
+          state.board = saved;
           state.etag = '';
           state.saving = false;
           render();
@@ -484,6 +543,7 @@
           });
           if (latest.ok) {
             const d = await latest.json();
+            if (session !== sessionEpoch) return false;
             base = d.board;
             continue;
           }
@@ -497,6 +557,7 @@
         throw new Error('HTTP ' + res.status);
       }
     } catch {
+      if (session !== sessionEpoch) return false;
       state.saving = false;
       updateStatusBadge();
       showToast('保存失败，请稍后重试');
@@ -686,6 +747,7 @@
       html += '</div>';
     }
 
+    if (!groups.some(g => g.subject.id === state.subjectFilter)) state.subjectFilter = 'all';
     const visibleGroups = state.subjectFilter === 'all' ? groups : groups.filter((g) => g.subject.id === state.subjectFilter);
 
     if (!visibleGroups.length) {
@@ -701,9 +763,9 @@
       return html;
     }
 
-    html += '<div class="board-grid">';
+    html += state.winter ? '<div class="winter-tree">' + winterScene() : '<div class="board-grid">';
     for (const g of visibleGroups) {
-      const accent = dark ? g.subject.dark : g.subject.light;
+      const accent = dark && !state.winter ? g.subject.dark : g.subject.light;
       const badgeBg = hexToRgba(accent, dark ? 0.22 : 0.13);
       html += '<section class="subject-card" data-subject-card="' + esc(g.subject.id) + '">' +
         '<div class="subject-accent-bar" style="background:' + accent + '"></div>' +
@@ -1393,10 +1455,10 @@
     if (target?.id === 'mobile-class-select') {
       const picked = state.classes.find((c) => c.id === target.value);
       if (picked) {
+        clearSession();
         state.activeClass = picked;
-        state.sessionToken = '';
-        state.role = 'public';
-        state.etag = '';
+        state.lockedOnly = !picked.publicRead;
+        render();
         state.checkinDateTouched = false;
         history.replaceState(null, '', '/m/?class=' + encodeURIComponent(picked.slug));
         refreshActiveBoard();

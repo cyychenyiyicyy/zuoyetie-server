@@ -46,16 +46,23 @@ const CMD_ZH = {
   unenroll: '解除集控绑定',
 };
 const PERM_ZH = {
-  'homework:read': '只读作业',
-  'checkin:read': '只读缺交',
-  'dock:page': '底栏页面',
-  'dock:capsule': '底栏胶囊',
-  'settings:register': '扩展设置',
-  'ui:notify': '气泡通知',
-  'ui:dialog': '弹出对话框',
-  'storage:kv': '本地键值存储',
-  'scheduler:timer': '定时任务',
-  'network:fetch': '网络请求',
+  'homework:read': '只读每日与近期多日作业及科目名',
+  'subjects:read': '只读科目、作业本与常用词',
+  'checkin:read': '只读作业登记、缺交与请假概况',
+  'dock:page': '注册底栏独立页面',
+  'dock:button': '注册底栏快捷按钮',
+  'dock:capsule': '注册底栏实时信息胶囊',
+  'banner:top': '显示顶部信息提示条',
+  'board:widget': '在看板区域渲染插件微件',
+  'settings:register': '注册插件设置表单',
+  'ui:notify': '弹出底部轻提示条',
+  'ui:modal': '弹出自定义 MD3 对话框',
+  'clipboard:write': '复制文本到剪贴板',
+  'storage:kv': '读写插件私有持久化存储',
+  'network:fetch': '运行时发起网络请求',
+  'timer:schedule': '定时自动刷新数据',
+  'theme:read': '读取当前主题与集控学校信息',
+  'runtime:node': '运行本地 TypeScript/Node.js 脚本（集控下需管理员显式放行）',
 };
 const ASSIGN_MODE_ZH = { required: '强制安装', optional: '可选推荐', blocked: '禁止运行' };
 const SOURCE_ZH = { default: '系统默认', global: '继承全校', class: '班级覆盖', device: '单机覆盖' };
@@ -580,6 +587,7 @@ function renderClasses() {
                 <button class="btn outlined sm" data-rotate-code="${esc(c.id)}">轮换三码</button>
                 <button class="btn outlined sm" data-import-legacy="${esc(c.id)}">导入旧数据</button>
                 <button class="btn outlined sm" data-archive-old="${esc(c.id)}">学期归档</button>
+                <button class="btn text sm" data-archives="${esc(c.id)}">查看与恢复</button>
                 <button class="btn text sm" style="color:var(--md-error)" data-del-class="${esc(c.id)}">归档班级</button>
               </div>
             </div>
@@ -593,8 +601,8 @@ function renderClasses() {
 function renderDevices() {
   const pending = state.pairings.filter((p) => p.status === 'pending');
   const origin = location.origin;
-  const linuxCmd = `curl -fsSL ${origin}/install.sh | bash`;
-  const winCmd = `irm ${origin}/install.ps1 | iex`;
+  const linuxCmd = `curl -fsSL ${origin}/install.sh | ZYT_INVITE=替换为邀请码 bash`;
+  const winCmd = `$env:ZYT_INVITE=\'替换为邀请码\'; irm ${origin}/install.ps1 | iex`;
   return `
     <div class="card hero">
       <div class="card-head">
@@ -729,7 +737,7 @@ function renderDevices() {
                   <div class="mono muted" style="font-size:11.5px">${esc(d.ip)}${d.macAddress ? ` · ${esc(d.macAddress)}` : ''}</div>
                 </td>
                 <td>${esc(d.className || '未分配')}</td>
-                <td><span class="chip">v${esc(d.appVersion || '?')}</span> <span class="muted">${esc(d.platform || '')}</span></td>
+                <td><span class="chip">v${esc(d.appVersion || '?')}</span> <span class="muted">${esc(d.platform || '')} · ${esc(d.meta?.installType || '')}</span><div>${esc(d.meta?.updateStatus || '')}</div></td>
                 <td class="muted tabular" style="font-size:12px">${fmtTime(d.lastSeenAt)}</td>
                 <td style="white-space:nowrap">
                   <button class="btn tonal sm" data-edit-dev="${esc(d.id)}">改绑</button>
@@ -989,7 +997,8 @@ function renderAnnouncementsAndCommands() {
           <div class="form-row">
             <div class="field">
               <label>投放范围</label>
-              <select name="scope" id="popup-scope">
+              <select name="scope" id="popup-scope" required>
+            <option value="" selected disabled>请选择投放范围</option>
                 <option value="global">全校所有设备（${state.devices.length} 台）</option>
                 <option value="class">指定班级</option>
                 <option value="device">指定单台设备</option>
@@ -1042,8 +1051,9 @@ function renderAnnouncementsAndCommands() {
             </div>
             <div class="field">
               <label>目标班级</label>
-              <select name="classId">
-                <option value="">全校所有设备（${state.devices.length} 台）</option>
+              <select name="classId" required>
+                <option value="" disabled selected>请选择目标班级或全校</option>
+                <option value="__all__">全校所有设备（${state.devices.length} 台）</option>
                 ${state.classes.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
               </select>
             </div>
@@ -1187,7 +1197,7 @@ function renderUpdates() {
           </div>
         </div>
         <div class="field" id="upd-classes-wrap" style="${pol.scope === 'classes' ? '' : 'display:none'}">
-          <label>选择生效班级（未勾选任何班级时生效范围为 0 台，不会波及全校）</label>
+          <label>选择生效班级（至少选择一个班级）</label>
           <div style="display:flex;gap:10px;flex-wrap:wrap;padding:8px 0">
             ${state.classes.map((c) => `
               <label style="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;background:var(--md-surface-container)">
@@ -1198,6 +1208,14 @@ function renderUpdates() {
           </div>
         </div>
         <div class="form-row">
+          <div class="field"><label>安装时机</label><select name="timing">
+          ${[['startup','每次启动时静默检查并安装'],['immediate','立即静默更新（避开上课时段）'],['window','仅指定时段静默安装'],['confirm','需要老师确认']].map(([k,label]) => '<option value="'+k+'" '+((pol.timing || 'startup')===k?'selected':'')+'>'+label+'</option>').join('')}
+          </select></div>
+          <div class="field"><label>允许自动重启的时段（可跨午夜，指定时段模式始终遵守）</label>
+            <input type="time" required name="windowStart" value="${esc(pol.windowStart || '18:00')}" />
+            <input type="time" required name="windowEnd" value="${esc(pol.windowEnd || '07:00')}" />
+          </div>
+        </div><div class="form-row">
           <div class="field"><label>弹窗提示语</label><input type="text" name="message" value="${esc(pol.message || '')}" /></div>
           <div class="field"><label>GitHub 镜像加速前缀</label><input type="text" name="mirrorPrefix" value="${esc(pol.mirrorPrefix || '')}" placeholder="https://gh-proxy.com/" /></div>
         </div>
@@ -1426,6 +1444,7 @@ function renderSystem() {
             当前占用：数据库 <strong>${fmtBytes(disk.dbBytes)}</strong> · 安装包缓存 <strong>${fmtBytes(disk.updatesBytes)}</strong> · 插件 <strong>${fmtBytes(disk.pluginsBytes)}</strong> · 日志 <strong>${fmtBytes(disk.logsBytes)}</strong>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+            <p class="muted">备份含班级数据和设备签名私钥，下载后请加密保管。恢复后需重新缓存或上传安装包。</p>
             <a class="btn filled sm" href="/api/v1/admin/backup">导出全量 WAL 一致备份 (.zytbak.gz)</a>
             <label class="btn tonal sm" style="cursor:pointer">
               上传备份包在线恢复
@@ -1639,6 +1658,23 @@ function bindEvents() {
     b.onclick = () => {
       const cls = state.classes.find((c) => c.id === b.dataset.importLegacy);
       if (cls) openImportLegacyModal(cls);
+    };
+  });
+  document.querySelectorAll('[data-archives]').forEach(b => {
+    b.onclick = async () => {
+      try {
+        const url = '/api/v1/admin/classes/' + encodeURIComponent(b.dataset.archives) + '/archives';
+        const rows = await api(url);
+        if (!rows.length) return toast('暂无历史归档');
+        const index = prompt('输入序号查看归档，恢复前会再次确认。\n' + rows.map((r,i) => (i+1) + '. ' + r.label + ' · ' + r.daysCount + ' 天').join('\n'));
+        const row = rows[Number(index)-1];
+        if (!row) return;
+        window.open(url + '?id=' + encodeURIComponent(row.id), '_blank', 'noopener');
+        if (await confirmDanger({title:'恢复归档？', impactText:row.label, detail:'保留原归档。如有日期冲突将取消恢复。', confirmLabel:'恢复'})) {
+          await api(url, {method:'POST', body:{id:row.id}});
+          toast('归档已恢复');
+        }
+      } catch (e) { toast(e.message, true); }
     };
   });
   document.querySelectorAll('[data-archive-old]').forEach((b) => {
@@ -1905,8 +1941,10 @@ function bindEvents() {
       e.preventDefault();
       const fd = new FormData(qForm);
       const type = fd.get('type');
-      const classId = fd.get('classId');
-      const scope = classId ? 'class' : 'global';
+      const target = fd.get('classId');
+      if (!target) return toast('请选择目标班级或全校', true);
+      const scope = target === '__all__' ? 'global' : 'class';
+      const classId = scope === 'global' ? '' : target;
       const payload = type === 'set_theme' ? { theme: fd.get('theme') } : type === 'clear_day' ? { date: fd.get('date') } : {};
       if (type === 'clear_day') {
         const ok = await confirmDanger({
@@ -2009,6 +2047,7 @@ function bindEvents() {
             targetVersion: fd.get('targetVersion'),
             scope,
             targetClassIds,
+            timing: fd.get('timing'), windowStart: fd.get('windowStart'), windowEnd: fd.get('windowEnd'),
             mirrorPrefix: fd.get('mirrorPrefix'),
             message: fd.get('message'),
             preferServerDownload: fd.get('preferServerDownload') === 'on',
@@ -2034,20 +2073,14 @@ function bindEvents() {
   if (upPkg) upPkg.onclick = () => openUploadPackageModal();
   document.querySelectorAll('[data-pin-ver]').forEach((b) => {
     b.onclick = async () => {
-      const mode = b.dataset.pinMode || 'pinned';
-      const ok = await confirmDanger({
-        title: mode === 'rollback' ? '确认回滚全校版本？' : '确认强制指定版本？',
-        impactText: `目标版本 v${b.dataset.pinVer}（全校 ${state.devices.length} 台设备）`,
-        detail: '下发后所有受管教室端将按此目标版本执行升级或回滚。',
-        confirmLabel: '确认下发',
-      });
-      if (!ok) return;
-      await api('/api/v1/admin/updates/policy', {
-        method: 'PUT',
-        body: { mode, targetVersion: b.dataset.pinVer, targetTag: b.dataset.pinTag },
-      });
-      toast(`已下发目标版本 v${b.dataset.pinVer}`);
-      loadTabData('updates');
+      const mode = updForm.elements.namedItem('mode');
+      mode.value = b.dataset.pinMode || 'pinned';
+      mode.dispatchEvent(new Event('change'));
+      const target = updForm.elements.namedItem('targetVersion');
+      target.value = b.dataset.pinVer;
+      updForm.scrollIntoView({block:'center'});
+      target.focus();
+      toast('已填入目标版本，请核对推送范围与安装时机后保存');
     };
   });
   document.querySelectorAll('[data-cache-asset]').forEach((b) => {
@@ -2454,7 +2487,8 @@ function openAnnouncementModal() {
       <div class="form-row">
         <div class="field">
           <label>投放范围</label>
-          <select name="scope" id="ann-scope">
+          <select name="scope" id="ann-scope" required>
+            <option value="" selected disabled>请选择投放范围</option>
             <option value="global">全校所有设备</option>
             <option value="class">指定班级</option>
           </select>
@@ -2629,8 +2663,8 @@ function openUploadPackageModal() {
         <div class="field">
           <label>适用平台</label>
           <select name="platform">
-            <option value="windows">Windows (.exe / .zip)</option>
-            <option value="linux">Linux / UOS (.deb / .tar.gz)</option>
+            <option value="windows">Windows 用户版 (.zip)</option>
+            <option value="linux">Linux / UOS 用户版 (.tar.gz)</option>
             <option value="android">Android (.apk)</option>
           </select>
         </div>

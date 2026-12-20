@@ -25,7 +25,7 @@ import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
 export const SERVER_VERSION = '2.0.0';
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const SHANGHAI_OFFSET_MS = 8 * 3600 * 1000;
 
@@ -149,14 +149,19 @@ function loadOrCreateEd25519(dataDir) {
     privateKeyObj = pair.privateKey;
     writeFileSync(privFile, privateKeyObj.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
   }
-  const publicKeyObj = createPublicKey(privateKeyObj);
+  let publicKeyObj = createPublicKey(privateKeyObj);
   // Extract raw 32-byte Ed25519 public key (last 32 bytes of SPKI DER) for Flutter cryptography package
-  const spkiDer = publicKeyObj.export({ type: 'spki', format: 'der' });
-  const rawPubKey = spkiDer.subarray(spkiDer.length - 32);
-  const publicKeyBase64 = rawPubKey.toString('base64');
-
   return {
-    publicKeyBase64,
+    get publicKeyBase64() {
+      return publicKeyObj.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');
+    },
+    restore(key) {
+      const tmp = privFile + '.' + randomBytes(8).toString('hex');
+      writeFileSync(tmp, key.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
+      renameSync(tmp, privFile);
+      privateKeyObj = key;
+      publicKeyObj = createPublicKey(key);
+    },
     sign(payloadStr) {
       const sig = cryptoSign(null, Buffer.from(String(payloadStr), 'utf8'), privateKeyObj);
       return sig.toString('base64');
@@ -324,7 +329,7 @@ export function openDatabase(dataDir, env = {}) {
     CREATE INDEX IF NOT EXISTS idx_devices_class ON devices(class_id);
     CREATE INDEX IF NOT EXISTS idx_devices_token ON devices(token_hash);
     CREATE INDEX IF NOT EXISTS idx_devices_machine ON devices(machine_id);
-    CREATE INDEX IF NOT EXISTS idx_devices_mac ON devices(mac_address);
+
 
     CREATE TABLE IF NOT EXISTS provisioning_rules (
       id TEXT PRIMARY KEY,
@@ -516,8 +521,10 @@ export function openDatabase(dataDir, env = {}) {
     CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
   `);
 
-  // M16: Schema migrations for existing v2.0-alpha DBs upgrading to SCHEMA_VERSION 3
+  // M16: Schema migrations for existing v2.0-alpha DBs upgrading to SCHEMA_VERSION 4
   const curSchema = db.prepare('PRAGMA user_version').get().user_version || 0;
+  ensureColumn(db, 'devices', 'mac_address', "TEXT NOT NULL DEFAULT ''");
+  db.exec('CREATE INDEX IF NOT EXISTS idx_devices_mac ON devices(mac_address)');
   if (curSchema < SCHEMA_VERSION) {
     ensureColumn(db, 'classes', 'read_code', "TEXT NOT NULL DEFAULT ''");
     ensureColumn(db, 'classes', 'edit_code', "TEXT NOT NULL DEFAULT ''");
@@ -547,6 +554,8 @@ export function openDatabase(dataDir, env = {}) {
         c.id
       );
     }
+    // Legacy mirror downloads could be cached without verifying an upstream digest.
+    db.exec("UPDATE update_assets SET cached=0, sha256='', local_path='', cached_at=0 WHERE upstream_url<>''");
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     logger.info('SQLite schema migrated', { from: curSchema, to: SCHEMA_VERSION });
   }
@@ -780,6 +789,7 @@ export function openDatabase(dataDir, env = {}) {
         serverVersion: SERVER_VERSION,
         schemaVersion: SCHEMA_VERSION,
         exportedAt: new Date().toISOString(),
+        signingPem: readFileSync(join(dataDir, 'central-signing.pem'), 'utf8'),
         sqliteBase64: sqliteBytes.toString('base64'),
         pluginBundles,
       };
@@ -805,6 +815,13 @@ export function openDatabase(dataDir, env = {}) {
     const dbBuf = Buffer.from(parsed.sqliteBase64, 'base64');
     if (dbBuf.length < 4096 || dbBuf.subarray(0, 15).toString('ascii') !== 'SQLite format 3') {
       throw Object.assign(new Error('备份中的 SQLite 数据校验失败'), { status: 400 });
+    }
+    let restoredKey;
+    if (parsed.signingPem !== undefined) {
+      try {
+        restoredKey = createPrivateKey(parsed.signingPem);
+        if (restoredKey.asymmetricKeyType !== 'ed25519') throw Error();
+      } catch { throw Object.assign(new Error('备份签名身份无效'), {status:400}); }
     }
     const tmpDb = join(dataDir, `.restore-${Date.now()}.db`);
     writeFileSync(tmpDb, dbBuf);
@@ -841,6 +858,11 @@ export function openDatabase(dataDir, env = {}) {
         const colList = common.join(', ');
         db.exec(`DELETE FROM main.${tbl}; INSERT INTO main.${tbl} (${colList}) SELECT ${colList} FROM restore_src.${tbl};`);
       }
+      db.exec("UPDATE update_assets SET local_path='', cached=0 WHERE cached=1");
+      if (db.prepare('PRAGMA restore_src.user_version').get().user_version < 4) {
+        db.exec("UPDATE update_assets SET sha256='' WHERE upstream_url<>''");
+      }
+      if (restoredKey) signing.restore(restoredKey);
       db.exec('COMMIT; PRAGMA foreign_keys = ON;');
     } catch (err) {
       try { db.exec('ROLLBACK; PRAGMA foreign_keys = ON;'); } catch {}

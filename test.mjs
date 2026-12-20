@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, createPublicKey, randomBytes, verify as cryptoVerify } from 'node:crypto';
 import { createApp } from './server.mjs';
-import { shanghaiTodayKey } from './src/db.mjs';
+import { openDatabase, shanghaiTodayKey } from './src/db.mjs';
 
 async function startServer(t, env) {
   const server = createApp(env).listen(0, '127.0.0.1');
@@ -323,28 +323,20 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   });
   assert.equal(ruleRes.status, 201);
 
-  const auto1 = await (
-    await fetch(base + '/api/v1/enroll/auto', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ machineId: 'HW-MACHINE-002', macAddress: '11:22:33:44:55:66', platform: 'linux' }),
-    })
-  ).json();
+  const invite = await adminCall('POST', '/api/v1/admin/invites', {maxUses:10});
+  assert.equal(invite.status, 201);
+  const auto = (extra = {}) => fetch(base + '/api/v1/enroll/auto', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({machineId:'HW-MACHINE-002', macAddress:'11:22:33:44:55:66',platform:'linux',...extra}),
+  });
+  assert.equal((await auto()).status,401);
+  const inviteCode = invite.json.code;
+  const auto1 = await (await auto({inviteCode})).json();
   assert.equal(auto1.status, 'approved');
   assert.equal(auto1.class.id, class2.id);
   const dev2Id = auto1.deviceId;
-
-  // Re-enrolling same hardware must reuse dev2Id (zero ghost duplicates!)
-  const auto2 = await (
-    await fetch(base + '/api/v1/enroll/auto', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ machineId: 'HW-MACHINE-002', macAddress: '11:22:33:44:55:66', platform: 'linux' }),
-    })
-  ).json();
-  assert.equal(auto2.deviceId, dev2Id);
-  assert.equal(auto2.reused, true);
-  const dev2Token = auto2.deviceToken;
+  assert.equal((await auto({inviteCode,machineId:'other'})).status,409);
+  const dev2Token = auto1.deviceToken;
 
   // H2: Cloned token detection on heartbeat with mismatched machineId
   await fetch(base + '/api/v1/device/heartbeat', {
@@ -473,6 +465,7 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
     type: okClear.json.type,
     payload: okClear.json.payload,
     createdAt: okClear.json.createdAt,
+    expiresAt: okClear.json.expiresAt,
   });
   assert.equal(
     cryptoVerify(null, Buffer.from(canonicalCmd, 'utf8'), pubKeyObj, Buffer.from(okClear.json.signature, 'base64')),
@@ -497,7 +490,7 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
       id: 'school.node-demo',
       name: 'Node 演示插件',
       version: '2.0.0',
-      permissions: ['homework:read', 'dock:page'],
+      permissions: ['homework:read', 'dock:page','dock:button','runtime:node','network:fetch','ui:dialog','scheduler:timer'],
       runtimeScript: 'runtime.mjs',
     },
     runtimeSource: 'console.log("hi");',
@@ -505,13 +498,22 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   });
   assert.equal(nodePlug.status, 201);
   assert.equal(nodePlug.json.hasNodeRuntime, true);
+  assert.deepEqual(nodePlug.json.permissions, ['homework:read','dock:page','dock:button','runtime:node','network:fetch','ui:modal','timer:schedule']);
   assert.equal(nodePlug.json.allowNode, false, 'Node runtime must default to unapproved');
+
+  const nodePolicy = '/api/v1/admin/plugins/school.node-demo/node-policy';
+  assert.equal((await adminCall('PUT',nodePolicy,{allowNode:'false'})).status,400);
+  assert.equal((await adminCall('PUT',nodePolicy,{allowNode:true})).json.allowNode,true);
+  const replacement={manifest:{id:'school.node-demo',name:'新版',version:'2.0.0',
+    runtimeScript:'runtime.mjs',permissions:['runtime:node','network:fetch']},runtimeSource:'console.log("v2")'};
+  assert.equal((await adminCall('POST','/api/v1/admin/plugins',{...replacement,assignments:[{scope:'clazz'}]})).status,400);
+  assert.equal((await adminCall('POST','/api/v1/admin/plugins',replacement)).json.allowNode,false);
 
   // 7. F1: Forced Update Scope Safety (empty targetClassIds MUST affect 0 devices, never whole school!) + Streaming Upload + Range
   const fakeInstaller = Buffer.from('ZUOYETIE-V2-INSTALLER-'.repeat(2048));
   const expectedSha = createHash('sha256').update(fakeInstaller).digest('hex');
   const upRes = await fetch(
-    base + '/api/v1/admin/updates/upload?version=2.0.0&platform=windows&fileName=Zuoyetie-2.0.0-Setup.exe',
+    base + '/api/v1/admin/updates/upload?version=2.0.0&platform=windows&fileName=Zuoyetie-2.0.0-windows-x64.zip',
     { method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/octet-stream' }, body: fakeInstaller }
   );
   assert.equal(upRes.status, 201);
@@ -577,6 +579,28 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   assert.equal(arcRes.status, 200);
   assert.equal(arcRes.json.archivedDaysCount, 1);
 
+  const ann=await adminCall('POST','/api/v1/admin/announcements',{scope:'class',targetId:class1.id,text:'第一版'});
+  assert.equal(ann.status,201);
+  const boardUrl=base+'/api/v1/public/classes/'+class1.id+'/board';
+  const beforeEdit=await fetch(boardUrl,{headers:{Cookie:adminCookie}});
+  assert.equal(beforeEdit.status,200);
+  const changedAnn=await adminCall('PATCH','/api/v1/admin/announcements/'+ann.json.id,{text:'改字'});
+  assert.equal(changedAnn.status,200);
+  const afterEdit=await fetch(boardUrl,{headers:{Cookie:adminCookie,'If-None-Match':beforeEdit.headers.get('etag')}});
+  assert.equal(afterEdit.status,200);
+  assert.notEqual(beforeEdit.headers.get('etag'),afterEdit.headers.get('etag'));
+  const archiveUrl = '/api/v1/admin/classes/'+class1.id+'/archives';
+  assert.ok((await adminCall('GET',archiveUrl+'?id='+arcRes.json.archiveId)).json.days);
+  assert.equal((await adminCall('POST',archiveUrl,{id:arcRes.json.archiveId})).status,200);
+  for (const route of ['commands','announcements']) {
+    for (const scope of ['clazz', 'class', undefined]) {
+      assert.equal((await adminCall('POST','/api/v1/admin/'+route,{scope,text:'demo',type:'popup',payload:{text:'demo'}})).status,400);
+    }
+  }
+  assert.equal((await adminCall('GET','/api/v1/admin/logs')).status,200);
+  assert.equal((await adminCall('DELETE','/api/v1/admin/devices/'+dev2Id)).status,200);
+  assert.equal((await auto({inviteCode})).status,409);
+  assert.ok(cryptoVerify(null,Buffer.from('state:v2:'+auto1.signedState),pubKeyObj,Buffer.from(auto1.stateSignature,'base64')));
   const bakRes = await fetch(base + '/api/v1/admin/backup', { headers: { Cookie: adminCookie } });
   assert.equal(bakRes.status, 200);
   const bakBuf = Buffer.from(await bakRes.arrayBuffer());
@@ -602,4 +626,66 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   assert.equal(oldSessionCheck.status, 401, 'old admin session MUST be revoked on password change');
   const newSessionCheck = await fetch(base + '/api/v1/admin/dashboard', { headers: { Cookie: newCookie } });
   assert.equal(newSessionCheck.status, 200);
+});
+
+test('upgrade old schema and restore signing identity on another machine', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'zyt-old-'));
+  const original = openDatabase(dir);
+  const key = original.signing.publicKeyBase64;
+  original.db.exec(`DROP INDEX idx_devices_mac;
+    ALTER TABLE devices DROP COLUMN mac_address;
+    PRAGMA user_version = 2;`);
+  original.db.close();
+  const upgraded = openDatabase(dir);
+  assert.ok(upgraded.db.prepare('PRAGMA table_info(devices)').all().some(c=>c.name==='mac_address'));
+  const other = openDatabase(mkdtempSync(join(tmpdir(),'zyt-new-')));
+  assert.notEqual(key,other.signing.publicKeyBase64);
+  other.restoreFullBackupBuffer(upgraded.createFullBackupBuffer());
+  assert.equal(other.signing.publicKeyBase64,key);
+  const payload = 'device-state';
+  assert.ok(upgraded.signing.verify(payload,other.signing.sign(payload)));
+  upgraded.db.close();
+  other.db.close();
+});
+
+test('only one overlapping setup request can commit', async t => {
+  const base=await startServer(t,{DATA_DIR:mkdtempSync(join(tmpdir(),'zyt-setup-'))});
+  const {request}=await import('node:http');
+  const url=base+'/api/v1/admin/setup';
+  const slow=request(url,{method:'POST',headers:{'content-type':'application/json'}});
+  const reply=once(slow,'response');
+  slow.write('{"orgName":"A","username":"first",');
+  const fast=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({orgName:'B',username:'second',password:'test-123456789'})});
+  assert.equal(fast.status,200);
+  slow.end('"password":"test-123456789"}');
+  assert.equal((await reply)[0].statusCode,409);
+});
+
+test('only official digests qualify upstream updates and a class policy cannot leak a release', async t => {
+  const {createUpdateService}=await import('./src/updates.mjs');
+  const store=openDatabase(mkdtempSync(join(tmpdir(),'zyt-signed-')));
+  const updates=createUpdateService(store,{notifyUpdatePolicyChanged(){}});
+  updates.updatePolicy({mode:'latest',scope:'classes',targetClassIds:['a']});
+  let digest='';
+  t.mock.method(globalThis,'fetch', async url=>{
+    assert.ok(url.startsWith('https://api.github.com/'));
+    return Response.json([{tag_name:'v2.1.0',assets:[
+      {name:'app-linux.tar.gz',size:100,digest,browser_download_url:'https://github.com/school/app/releases/download/v2.1.0/app-linux.tar.gz'}
+    ]}]);
+  });
+  const releaseFor = classId=>updates.resolveForDevice({classId,platform:'linux'}).release;
+  await updates.syncFromGithub();
+  assert.equal(releaseFor('a').assets.length,0);
+  digest='sha256:'+'a'.repeat(64);
+  await updates.syncFromGithub();
+  assert.equal(releaseFor('a').assets[0].sha256,'a'.repeat(64));
+  assert.equal(releaseFor('b'),null);
+  store.db.exec('PRAGMA user_version=3');
+  const dir=store.dataDir;
+  store.close();
+  const reopened=openDatabase(dir);
+  try {
+    assert.equal(reopened.db.prepare('SELECT sha256 FROM update_assets').get().sha256,'');
+  } finally {reopened.close();}
 });

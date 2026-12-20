@@ -102,6 +102,7 @@ export function createUpdateService(store, events) {
   function getPolicy() {
     return getKv('update_policy', {
       mode: 'off',
+      timing: 'startup', windowStart: '18:00', windowEnd: '07:00',
       targetVersion: '',
       targetTag: '',
       preferServerDownload: true,
@@ -119,12 +120,21 @@ export function createUpdateService(store, events) {
 
   function updatePolicy(patch) {
     const cur = getPolicy();
+    const timing = patch.timing ?? cur.timing ?? 'startup';
+    const windowStart = patch.windowStart ?? cur.windowStart ?? '18:00';
+    const windowEnd = patch.windowEnd ?? cur.windowEnd ?? '07:00';
+    if (!['startup','immediate','window','confirm'].includes(timing) ||
+        ![windowStart,windowEnd].every(t => /^([01]\d|2[0-3]):[0-5]\d$/.test(t)) ||
+        windowStart === windowEnd) throw httpError(400, '请选择有效安装时机和时间段');
+    if (!['classes','global'].includes(patch.scope)) throw httpError(400,'请选择更新范围');
+    if (patch.scope === 'classes' && !patch.targetClassIds?.some?.(id => String(id).trim())) throw httpError(400,'请选择目标班级');
     const next = {
-      ...cur,
+      ...cur, timing, windowStart, windowEnd,
       mode: ['off', 'latest', 'pinned', 'rollback'].includes(patch.mode) ? patch.mode : cur.mode,
       targetVersion:
         patch.targetVersion !== undefined ? String(patch.targetVersion).trim().replace(/^[vV]/, '') : cur.targetVersion,
-      targetTag: patch.targetTag !== undefined ? String(patch.targetTag).trim() : cur.targetTag,
+      targetTag: patch.targetTag !== undefined ? String(patch.targetTag).trim() :
+        (patch.targetVersion !== undefined ? '' : cur.targetTag),
       preferServerDownload:
         patch.preferServerDownload !== undefined ? Boolean(patch.preferServerDownload) : cur.preferServerDownload,
       allowSkip: patch.allowSkip !== undefined ? Boolean(patch.allowSkip) : cur.allowSkip,
@@ -140,6 +150,9 @@ export function createUpdateService(store, events) {
       githubRepo: patch.githubRepo ? String(patch.githubRepo).trim() : cur.githubRepo,
       mirrorPrefix: patch.mirrorPrefix !== undefined ? normalizeMirrorPrefix(patch.mirrorPrefix) : cur.mirrorPrefix,
     };
+    if (['pinned','rollback'].includes(next.mode) && !next.targetVersion && !next.targetTag) {
+      throw httpError(400,'请指定目标版本');
+    }
     setKv('update_policy', next);
     events.notifyUpdatePolicyChanged();
     return next;
@@ -195,8 +208,7 @@ export function createUpdateService(store, events) {
     const repo = encodeURIComponent(policy.githubRepo || 'zuoyetie');
     const apiUrl = `https://api.github.com/repos/${owner}/${repo}/releases?per_page=15`;
     const candidates = [apiUrl];
-    const mirror = normalizeMirrorPrefix(policy.mirrorPrefix);
-    if (mirror) candidates.push(`${mirror}${apiUrl}`);
+    // Mirror servers may serve bytes but never authorize them.
 
     let rawList = null;
     let lastErr = '';
@@ -237,8 +249,10 @@ export function createUpdateService(store, events) {
     );
     const upsertAsset = db.prepare(
       `INSERT INTO update_assets (id, tag_name, version, platform, name, size, sha256, upstream_url, sha256_url, cached, local_path, cached_at)
-       VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, 0, '', 0)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', 0)
        ON CONFLICT(id) DO UPDATE SET
+         cached = CASE WHEN (excluded.sha256 = sha256 OR excluded.sha256 = '') AND excluded.size=size AND upstream_url=excluded.upstream_url THEN cached ELSE 0 END,
+         sha256 = CASE WHEN excluded.sha256='' AND excluded.size=size AND upstream_url=excluded.upstream_url THEN sha256 ELSE excluded.sha256 END,
          size = excluded.size, upstream_url = excluded.upstream_url, sha256_url = excluded.sha256_url`
     );
 
@@ -267,6 +281,7 @@ export function createUpdateService(store, events) {
           platform,
           size: Number(a.size || 0),
           url: String(a.browser_download_url),
+          digest: /^sha256:[a-f0-9]{64}$/i.test(a.digest || '') ? a.digest.slice(7).toLowerCase() : '',
           sha256Url: shaMap.get(name) || '',
         });
       }
@@ -288,7 +303,7 @@ export function createUpdateService(store, events) {
       );
       for (const a of usableAssets) {
         const id = `${safeSegment(tagName)}__${safeSegment(a.name)}`;
-        upsertAsset.run(id, tagName, version, a.platform, a.name, a.size, a.url, a.sha256Url);
+        upsertAsset.run(id, tagName, version, a.platform, a.name, a.size, a.digest, a.url, a.sha256Url);
       }
       syncedCount++;
     }
@@ -302,7 +317,7 @@ export function createUpdateService(store, events) {
   async function fetchExpectedSha256(shaUrl, mirrorPrefix) {
     if (!shaUrl) return '';
     const urls = [shaUrl];
-    if (mirrorPrefix) urls.push(`${mirrorPrefix}${shaUrl}`);
+    if (!shaUrl.startsWith('https://github.com/')) return '';
     for (const u of urls) {
       try {
         const res = await fetch(u, { signal: AbortSignal.timeout(15000) });
@@ -352,8 +367,8 @@ export function createUpdateService(store, events) {
       let downloaded = false;
       let lastErr = '';
       // Fetch authoritative SHA-256 before/alongside download
-      const expectedSha = await fetchExpectedSha256(asset.sha256_url, mirror);
-      if (asset.sha256_url && !expectedSha) {
+      const expectedSha = asset.sha256 || await fetchExpectedSha256(asset.sha256_url, mirror);
+      if (!expectedSha) {
         progress.status = 'error';
         progress.error = '无法获取官方 SHA-256 校验文件，为确保安全已拒绝缓存';
         setTimeout(() => {
@@ -599,6 +614,8 @@ export function createUpdateService(store, events) {
     }
 
     const filterAssets = (list) => {
+      list = list.filter(a => /^[a-f0-9]{64}$/i.test(a.sha256) && a.size > 0 && (a.cached || a.upstreamUrl) &&
+        (a.platform === 'linux' ? /\.tar\.gz$/i.test(a.name) : a.platform === 'windows' ? /\.zip$/i.test(a.name) : true));
       const plat = String(platform || '').toLowerCase();
       const filtered = plat ? list.filter((a) => a.platform === plat) : list;
       return filtered.sort((a, b) => {
@@ -608,6 +625,7 @@ export function createUpdateService(store, events) {
       });
     };
 
+    if (!appliesToClass && classId) chosen = null;
     const effectiveMode = appliesToClass ? policy.mode : 'off';
     const filteredAssets = chosen ? filterAssets(chosen.assets) : [];
     const targetVersion =
@@ -621,6 +639,9 @@ export function createUpdateService(store, events) {
 
     const coreDirective = {
       mode: effectiveMode,
+      timing: policy.timing || 'startup',
+      windowStart: policy.windowStart || '18:00',
+      windowEnd: policy.windowEnd || '07:00',
       targetVersion,
       targetTag,
       preferServerDownload: policy.preferServerDownload !== false,
@@ -635,17 +656,13 @@ export function createUpdateService(store, events) {
             notes: chosen.notes,
             htmlUrl: chosen.htmlUrl,
             publishedAt: chosen.publishedAt,
-            assets: filteredAssets,
+            assets: filteredAssets.map(({id,platform,name,size,sha256,cached,serverDownloadUrl,upstreamUrl,sha256Url}) =>
+              ({id,platform,name,size,sha256,cached,serverDownloadUrl,upstreamUrl,sha256Url})),
           }
         : null,
     };
 
-    const canonical = JSON.stringify({
-      mode: coreDirective.mode,
-      targetVersion: coreDirective.targetVersion,
-      targetTag: coreDirective.targetTag,
-      assets: filteredAssets.map((a) => ({ id: a.id, name: a.name, sha256: a.sha256, size: a.size })),
-    });
+    const canonical = 'update:v2:' + JSON.stringify(coreDirective);
 
     return {
       ...coreDirective,
@@ -656,7 +673,7 @@ export function createUpdateService(store, events) {
 
   function streamAssetDownload(req, res, assetId) {
     const asset = db.prepare('SELECT * FROM update_assets WHERE id = ?').get(assetId);
-    if (!asset || !asset.cached || !asset.local_path || !existsSync(asset.local_path)) {
+    if (!asset || !/^[a-f0-9]{64}$/i.test(asset.sha256) || !asset.cached || !asset.local_path || !existsSync(asset.local_path)) {
       throw httpError(404, '集控服务器尚未缓存该安装包');
     }
     const resolved = resolve(asset.local_path);

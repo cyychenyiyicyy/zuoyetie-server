@@ -15,6 +15,15 @@ jobs:
       - name: Verify Docker Compose deployment, browser E2E, and export image
         run: |
           set -euo pipefail
+          cp .env.example .env
+          export COMPOSE_PROJECT_NAME=zytvolumecheck
+          docker compose up --build --wait --wait-timeout 100
+          docker compose exec -T central test -s /data/control.db
+          identity=$(docker compose exec -T central sha256sum /data/central-signing.pem)
+          docker compose up --force-recreate --wait --wait-timeout 100
+          test "$identity" = "$(docker compose exec -T central sha256sum /data/central-signing.pem)"
+          docker compose down
+          unset COMPOSE_PROJECT_NAME
           cat > .env <<EOF
           ORG_NAME=CI测试中学集控中心
           ADMIN_USERNAME=admin
@@ -67,8 +76,8 @@ jobs:
           ## 作业帖集控服务器 v2.0.0
 
           - **AGPL-3.0 开源协议**：自 v2.0.0 起本仓库采用 GNU AGPL-3.0 协议（v1.x 历史版本永久保持 MIT 协议）。
-          - **单一服务端 + 双端自适应网页看板**：内置标准 MD3 桌面端作业看板（`/`）、由原版手机优先 PWA 完整升级的多班移动看板（`/m/`），以及分层中文 MD3 集控管理后台（`/admin/`）。
-          - **零接触与安全强化**：支持 MAC/IP/主机名自动分班规则、一键用户目录部署脚本（`/install.sh` / `/install.ps1`）、Ed25519 内网指令/插件/更新签名、班级只读/编辑/绑定三码分离与即时吊销、班级默认私有与家长链接隐私脱敏、SQLite WAL 一致性全量备份与在线恢复。
+          - **单一服务端 + 双端自适应网页看板**：内置标准 MD3 桌面端作业看板（`/`）、需要联网的多班移动看板（`/m/`），以及分层中文 MD3 集控管理后台（`/admin/`）。
+          - **零接触与安全强化**：使用部署邀请码并按 MAC/IP/主机名自动分班、一键用户目录部署脚本（`/install.sh` / `/install.ps1`）、Ed25519 内网指令/插件/更新签名、班级只读/编辑/绑定三码分离与即时吊销、班级默认私有与家长链接隐私脱敏、SQLite WAL 一致性全量备份与在线恢复。
           - **v1.x 无缝升级**：保留原 Docker 命名卷 `homework:/data` 与旧版 `homework.json` 自动迁移（含脏数据清洗与显式导入接口）。
           EOF
           gh release create "$tag" --verify-tag --latest --title "作业帖集控服务器 $tag" \

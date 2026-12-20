@@ -12,15 +12,22 @@ const VALID_PLUGIN_ID = /^[a-z0-9][a-z0-9._-]{2,64}$/i;
 // Section 6: Permitted permissions (homework:write & checkin:write are strictly disallowed in v2.0!)
 export const ALLOWED_PLUGIN_PERMISSIONS = new Set([
   'homework:read',
+  'subjects:read',
   'checkin:read',
   'dock:page',
+  'dock:button',
   'dock:capsule',
+  'banner:top',
+  'board:widget',
   'settings:register',
   'ui:notify',
-  'ui:dialog',
+  'ui:modal',
+  'clipboard:write',
   'storage:kv',
-  'scheduler:timer',
   'network:fetch',
+  'timer:schedule',
+  'theme:read',
+  'runtime:node',
 ]);
 
 export const OFFICIAL_STARTER_PLUGINS = [
@@ -181,7 +188,8 @@ export function createPluginService(store, events) {
     if (forbidden.length > 0) {
       throw httpError(400, `出于安全限制，插件不允许申请写作业/写登记权限：${forbidden.join(', ')}`);
     }
-    const cleanPerms = [...new Set(rawPerms.filter((p) => ALLOWED_PLUGIN_PERMISSIONS.has(p)))];
+    const aliases = new Map([['ui:dialog','ui:modal'],['scheduler:timer','timer:schedule']]);
+    const cleanPerms = [...new Set(rawPerms.map(p=>aliases.get(p) || p).filter(p=>ALLOWED_PLUGIN_PERMISSIONS.has(p)))];
     const sanitizedManifest = { ...manifest, id, name, version, permissions: cleanPerms };
 
     mkdirSync(pluginDir, { recursive: true });
@@ -194,7 +202,7 @@ export function createPluginService(store, events) {
       for (const [relPath, content] of Object.entries(files)) {
         const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
         if (!cleanRel || cleanRel.includes('..') || cleanRel.startsWith('.')) continue;
-        if (typeof content !== 'string') continue;
+        if (typeof content !== 'string' || cleanRel.toLowerCase() === 'manifest.json') continue;
         if (Buffer.byteLength(content) > 2 * 1024 * 1024) {
           throw httpError(413, `插件文件 ${cleanRel} 超过 2 MiB 限制`);
         }
@@ -216,9 +224,10 @@ export function createPluginService(store, events) {
     writeFileSync(resolve(pluginDir, 'bundle.json'), signedBundleJson, 'utf8');
 
     const now = Date.now();
-    // Preserve previous explicit allow_node approval if updating an existing plugin without overriding
-    const existing = db.prepare('SELECT allow_node FROM plugins WHERE id = ?').get(id);
-    const finalAllowNode = existing ? (allowNode ? 1 : existing.allow_node) : allowNode ? 1 : 0;
+    // An approval belongs to one reviewed bundle, even when version strings are reused.
+    const existing = db.prepare('SELECT allow_node, bundle_sha256 FROM plugins WHERE id = ?').get(id);
+    const finalAllowNode = allowNode === true ||
+      (existing?.bundle_sha256 === bundleSha && existing.allow_node === 1) ? 1 : 0;
 
     db.prepare(
       `INSERT INTO plugins (id, name, version, author, description, icon, permissions_json, manifest_json, bundle_sha256, bundle_size, has_node_runtime, allow_node, is_official, created_at, updated_at)
@@ -305,17 +314,29 @@ export function createPluginService(store, events) {
     return { ok: true };
   }
 
+  function validateAssignments(assignments) {
+    if (!Array.isArray(assignments) || assignments.some(a => !['global','class','device'].includes(a?.scope) ||
+        (a.scope !== 'global' && !String(a.targetId || '').trim()))) throw Object.assign(new Error('请选择插件发布范围和目标'), {status:400});
+    const seen = new Set();
+    for (const a of assignments) {
+      const key = JSON.stringify([a.scope,a.scope==='global' ? '' : String(a.targetId).trim()]);
+      if (seen.has(key)) throw httpError(400,'插件目标重复');
+      seen.add(key);
+    }
+  }
+
   function setAssignments(pluginId, assignments) {
     const row = db.prepare('SELECT id FROM plugins WHERE id = ?').get(pluginId);
     if (!row) throw httpError(404, 'Plugin not found');
     const now = Date.now();
+    validateAssignments(assignments);
     db.prepare('DELETE FROM plugin_assignments WHERE plugin_id = ?').run(pluginId);
     const ins = db.prepare(
       `INSERT INTO plugin_assignments (plugin_id, scope, target_id, mode, preset_settings_json, lock_settings, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`
     );
     for (const a of Array.isArray(assignments) ? assignments : []) {
-      const scope = ['global', 'class', 'device'].includes(a.scope) ? a.scope : 'global';
+      const scope = a.scope;
       const targetId = scope === 'global' ? '' : String(a.targetId || '').trim();
       if (scope !== 'global' && !targetId) continue;
       const mode = ['required', 'optional', 'blocked'].includes(a.mode) ? a.mode : 'required';
@@ -353,13 +374,13 @@ export function createPluginService(store, events) {
       const deviceA = deviceId ? p.assignments.find((a) => a.scope === 'device' && a.targetId === deviceId) : null;
       const effective = deviceA || classA || globalA;
       if (!effective) continue;
-      const signature = signing ? signing.sign(`plugin:${p.id}:${p.version}:${p.sha256}`) : '';
-      out.push({
+      if (!/^[a-f0-9]{64}$/.test(p.sha256)) continue;
+      const directive = {
         id: p.id,
         name: p.name,
         version: p.version,
         sha256: p.sha256,
-        signature,
+        permissions: p.permissions,
         hasNodeRuntime: p.hasNodeRuntime,
         allowNode: p.allowNode,
         mode: effective.mode,
@@ -370,7 +391,8 @@ export function createPluginService(store, events) {
         },
         lockSettings: Boolean(effective.lockSettings),
         downloadUrl: `/api/v1/device/plugins/${encodeURIComponent(p.id)}/bundle`,
-      });
+      };
+      out.push({ ...directive, signature: signing.sign('plugin:v2:' + JSON.stringify(directive)) });
     }
     return out;
   }
@@ -381,6 +403,7 @@ export function createPluginService(store, events) {
     getPluginById,
     listPlugins,
     deletePlugin,
+    validateAssignments,
     setAssignments,
     installOfficialStarters,
     getBundleJson,
