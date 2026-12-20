@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { SERVER_VERSION } from './db.mjs';
 import {
   createReadStream,
   createWriteStream,
@@ -217,7 +218,7 @@ export function createUpdateService(store, events) {
         const res = await fetch(url, {
           headers: {
             Accept: 'application/vnd.github+json',
-            'User-Agent': 'Zuoyetie-Central-Server/2.0.0',
+            'User-Agent': `Zuoyetie-Central-Server/${SERVER_VERSION}`,
           },
           signal: AbortSignal.timeout(18000),
         });
@@ -307,6 +308,7 @@ export function createUpdateService(store, events) {
       }
       syncedCount++;
     }
+    if (syncedCount > 0) events.notifyUpdatePolicyChanged();
     return { syncedCount, releases: listReleases() };
   }
 
@@ -382,7 +384,7 @@ export function createUpdateService(store, events) {
         progress.received = 0;
         try {
           const res = await fetch(candidate.url, {
-            headers: { 'User-Agent': 'Zuoyetie-Central-Server/2.0.0' },
+            headers: { 'User-Agent': `Zuoyetie-Central-Server/${SERVER_VERSION}` },
             signal: AbortSignal.timeout(10 * 60 * 1000),
           });
           if (!res.ok || !res.body) {

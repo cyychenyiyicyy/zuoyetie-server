@@ -75,10 +75,9 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## 作业帖集控服务器 ${{ github.ref_name }}
 
-          - **子路径部署与网页加载修复**：新增 `PUBLIC_BASE_URL` 正式子路径配置，统一静态资源、Cookie 作用域与跳转路径；修复子路径下网页版模块加载失败导致一直加载中的问题，补充请求超时与离线重试。
-          - **手机版网页重构**：手机版作业看板（`/m/`）升级为标准 Material Design 3 视觉与交互规范（色调层级表面、底部导航栏激活胶囊、悬浮主操作按钮、筛选标签、圆角底部表单与深浅双色体系）。
-          - **管理后台与通用 AI 转发**：精简后台标题、文案与开关交互，规范表单操作为弹窗输入；AI 转发统一为标准 OpenAI 兼容对话与语音转写接口，支持多线路故障切换与密钥脱敏。
-          - **自定义开屏与稳定性修复**：新增服务端自定义开屏图片配置（`/api/v1/admin/splash` 与 `/api/v1/public/splash`，底部白条展示作业帖与 HidaTerm 标识）；修复设备改绑接口 SQLite 字符串字面量导致的 500 错误。
+          - **版本同步即时下发**：从 GitHub 同步新版本后立即通知在线终端刷新更新指令，并统一服务端 User-Agent 版本标识。
+          - **配套桌面端 v2.0.2 更新修复**：配合桌面端修复 Windows 端更新启动器 `Bad state: No element` 异常及 Linux 只读 `/opt` 免密迁移权限问题。
+          - **延续 v2.0.1 能力**：完整保留 `PUBLIC_BASE_URL` 子路径部署、标准 Material Design 3 手机版网页、精简管理后台弹窗交互、通用 OpenAI 兼容 AI 转发与自定义开屏图片功能。
           EOF
           gh release create "$tag" --verify-tag --latest --title "作业帖集控服务器 $tag" \
             --notes-file release-notes.md \
