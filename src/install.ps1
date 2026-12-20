@@ -26,8 +26,8 @@ try {
   [IO.File]::WriteAllText("$stage\.version",'@@version@@')
   $pending = Join-Path $app '.install-pending'
   if (Test-Path -LiteralPath $app) {
-    if (!(Test-Path -LiteralPath $pending) -or [IO.File]::ReadAllText($pending) -ne $sha) {
-      throw 'Already installed. Use in-app updates or retry with the original package.'
+    if (!(Test-Path -LiteralPath $pending)) {
+      throw 'Already installed. Use in-app updates to upgrade.'
     }
     [IO.Directory]::Move($app,"$stage.incomplete")
   }

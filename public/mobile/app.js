@@ -417,16 +417,21 @@ function closeSse() {
         state.clockOffsetMs = data.serverTime - Date.now();
       }
       if (state.sessionToken && data.role === 'public') {
+        const wasPublicReadable = Boolean(data.class?.publicRead);
         clearSession();
-        state.lockedOnly = true;
-        state.syncStatus = 'locked';
-        render();
-        showToast('授权已过期，请重新输入班级码');
-        return;
+        if (!wasPublicReadable) {
+          state.lockedOnly = true;
+          state.syncStatus = 'locked';
+          render();
+          showToast('授权已过期，请重新输入班级码');
+          return;
+        }
+        showToast('班级编辑/只读授权已过期，已切换为公开浏览；如需编辑请重新输入班级码');
       }
       const policy = data.policy || {};
-      if (policy.theme && state.policyTheme !== policy.theme) {
-        document.documentElement.classList.toggle('dark',policy.theme === 'dark');
+      const localTheme = (() => { try { return localStorage.getItem('zuoyetie-theme') || ''; } catch { return ''; } })();
+      if (policy.theme && (policy.lockTheme || !localTheme) && state.policyTheme !== policy.theme) {
+        document.documentElement.classList.toggle('dark', policy.theme === 'dark');
         state.policyTheme = policy.theme;
       }
       state.badge = policy.customTitleBadge || '';

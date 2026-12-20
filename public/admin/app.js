@@ -83,6 +83,7 @@ const AUDIT_ZH = {
   'pairing.reject': '拒绝设备配对请求',
   'invite.create': '生成接入邀请串',
   'invite.revoke': '吊销接入邀请串',
+  'invite.revoke_all': '一键吊销全部邀请串',
   'enroll.auto': '设备零接触自动分班接入',
   'enroll.invite': '设备凭邀请码接入',
   'enroll.class': '设备凭班级绑定码接入',
@@ -260,12 +261,23 @@ const AUDIT_FIELD_ZH = {
   startupWindow: '启动窗口状态',
   lockStartupWindow: '锁定启动窗口',
   autoStart: '开机前台自启',
+  autoStartWindow: '开机自启窗口',
   lockSettings: '锁定设置页',
   settingsPin: '设置解锁 PIN',
+  settingsPinHash: '设置解锁 PIN',
   readOnlyMode: '只读模式',
   allowAiLab: '允许 AI 语音/解析',
   allowVoiceAi: '允许语音转写',
+  allowCardStudio: '允许自定义卡片',
+  lockCardStyles: '锁定卡片样式',
+  lockSubjects: '锁定科目列表',
+  allowClearDay: '允许清空当日',
+  allowWipeData: '允许清空全部数据',
+  allowMiniMode: '允许紧凑小窗',
+  allowLocalPlugins: '允许本地插件',
   allowNodePlugins: '允许 Node 插件',
+  lockUnenroll: '锁定退出集控',
+  syncIntervalSec: '同步间隔（秒）',
   seatCount: '班级座位数',
   excludedSeats: '排除座号',
   managedSubjects: '统一科目',
@@ -274,10 +286,14 @@ const AUDIT_FIELD_ZH = {
   cardStyleCustom: '自定义卡片样式',
   customTitleBadge: '顶部角标',
   localExitPin: '离线应急退出 PIN',
+  localExitPinHash: '离线应急退出 PIN',
   exitProtected: '退出集控保护',
   beforeName: '原名称',
   afterName: '新名称',
   publicRead: '公开只读',
+  toVersion: '目标版本',
+  newVersion: '新版本号',
+  count: '数量',
 };
 
 function formatAuditDetail(a) {
@@ -719,7 +735,10 @@ function renderDevices() {
             <h3 class="card-title">一键接入邀请串（ZYT1）</h3>
             <div class="card-sub">内置服务器 Ed25519 公钥指纹，教室端粘贴即可安全直连</div>
           </div>
-          <button class="btn tonal sm" id="btn-new-invite">${ICONS.plus} 生成邀请</button>
+          <div style="display:flex;gap:6px">
+            ${state.invites.length > 0 ? '<button class="btn outlined sm" style="color:var(--md-error)" id="btn-revoke-all-invites">一键全部吊销</button>' : ''}
+            <button class="btn tonal sm" id="btn-new-invite">${ICONS.plus} 生成邀请</button>
+          </div>
         </div>
         ${state.invites.length === 0
           ? '<div class="muted">暂无活跃邀请串</div>'
@@ -765,7 +784,13 @@ function renderDevices() {
                   <div class="mono muted" style="font-size:11.5px">${esc(d.ip)}${d.macAddress ? ` · ${esc(d.macAddress)}` : ''}</div>
                 </td>
                 <td>${esc(d.className || '未分配')}</td>
-                <td><span class="chip">v${esc(d.appVersion || '?')}</span> <span class="muted">${esc(d.platform || '')} · ${esc(d.meta?.installType || '')}</span><div>${esc(d.meta?.updateStatus || '')}</div></td>
+                <td>
+                  <span class="chip">v${esc(d.appVersion || '?')}</span> <span class="muted">${esc(d.platform || '')} · ${esc(d.meta?.installType || '')}</span>
+                  <div>${esc(d.meta?.updateStatus || '')}</div>
+                  ${Array.isArray(d.rejections) && d.rejections.length > 0
+                    ? `<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">${d.rejections.map((r) => `<span class="chip error" title="${esc(r)}">已拒项：${esc(r)}</span>`).join('')}</div>`
+                    : ''}
+                </td>
                 <td class="muted tabular" style="font-size:12px">${fmtTime(d.lastSeenAt)}</td>
                 <td style="white-space:nowrap">
                   <button class="btn tonal sm" data-edit-dev="${esc(d.id)}">改绑</button>
@@ -893,7 +918,14 @@ function renderPolicies() {
                 </select>
               </div>
             </div>
-            ${sw('autoStart', '启用系统开机前台自启动', '登录系统直接前台拉起作业帖，不隐藏到后台托盘', eff.autoStart)}
+            <div class="field">
+              <label>系统开机前台自启动策略${badgeOf('autoStart')}</label>
+              <select name="autoStart" data-pol-key="autoStart">
+                <option value="" ${eff.autoStart === null || eff.autoStart === undefined ? 'selected' : ''}>不干预（保留设备本地自启设置）</option>
+                <option value="true" ${eff.autoStart === true ? 'selected' : ''}>强制开启开机前台自启动</option>
+                <option value="false" ${eff.autoStart === false ? 'selected' : ''}>强制关闭开机自启动</option>
+              </select>
+            </div>
             ${sw('lockTheme', '锁定界面主题', '禁止教室端手动切换主题', eff.lockTheme)}
             ${sw('lockScale', '锁定整屏字号缩放', '防止学生误触放大或缩小看板字号', eff.lockScale)}
             ${sw('lockStartupWindow', '锁定启动窗口状态', '统一保持全屏或最大化', eff.lockStartupWindow)}
@@ -1361,7 +1393,7 @@ function renderAi() {
             <label>智谱 GLM API Key（已脱敏，留空保持不变）</label>
             <input type="password" name="glmKey" placeholder="${cfg.hasGlmKey ? `已配置 (${esc(cfg.glmKeyMasked)})，输入新 Key 覆盖` : '输入智谱 API Key'}" />
           </div>
-          <div class="field"><label>单班每日调用配额（0 为不限）</label><input type="number" name="dailyQuotaPerClass" min="0" value="${cfg.dailyQuotaPerClass || 0}" /></div>
+          <div class="field"><label>单班每日调用配额（留空为不限，0 为禁止调用）</label><input type="number" name="dailyQuotaPerClass" min="0" placeholder="留空不限" value="${cfg.dailyQuotaPerClass ?? ''}" /></div>
           <div class="field"><label>单设备每分钟上限</label><input type="number" name="maxPerDevicePerMin" min="1" value="${cfg.maxPerDevicePerMin || 20}" /></div>
           <div class="field"><label>单班级每分钟上限</label><input type="number" name="maxPerClassPerMin" min="1" value="${cfg.maxPerClassPerMin || 45}" /></div>
         </div>
@@ -1763,6 +1795,21 @@ function bindEvents() {
   });
   const btnInv = document.getElementById('btn-new-invite');
   if (btnInv) btnInv.onclick = () => openInviteModal();
+  const btnRevAll = document.getElementById('btn-revoke-all-invites');
+  if (btnRevAll) {
+    btnRevAll.onclick = async () => {
+      const ok = await confirmDanger({
+        title: '确认一键吊销全部活跃邀请码？',
+        impactText: `${state.invites.length} 条活跃邀请码`,
+        detail: '吊销后这些邀请码将无法用于新设备入网或下载部署包（不影响已入网设备）。',
+        confirmLabel: '全部吊销',
+      });
+      if (!ok) return;
+      await api('/api/v1/admin/invites/revoke-all', { method: 'POST' });
+      toast('已吊销全部活跃邀请码');
+      loadTabData('devices');
+    };
+  }
   document.querySelectorAll('[data-copy-bundle]').forEach((b) => {
     b.onclick = () => copyText(b.dataset.copyBundle, '已复制 ZYT1 一键接入串');
   });
@@ -1867,8 +1914,12 @@ function bindEvents() {
         try { payload.managedWords = txt ? JSON.parse(txt) : null; }
         catch { return toast('统一常用词库 JSON 格式错误', true); }
       }
+      if (shouldInclude('autoStart')) {
+        const rawAuto = String(fd.get('autoStart') ?? '');
+        payload.autoStart = rawAuto === 'true' ? true : rawAuto === 'false' ? false : null;
+      }
       const boolKeys = [
-        'autoStart', 'lockTheme', 'lockScale', 'lockStartupWindow', 'allowCardStudio', 'lockCardStyles',
+        'lockTheme', 'lockScale', 'lockStartupWindow', 'allowCardStudio', 'lockCardStyles',
         'allowAiLab', 'allowVoiceAi', 'lockSubjects', 'allowClearDay', 'allowWipeData', 'allowMiniMode',
         'allowLocalPlugins', 'allowNodePlugins', 'lockSettings', 'lockUnenroll', 'readOnlyMode',
       ];
@@ -2169,7 +2220,7 @@ function bindEvents() {
             enabled: fd.get('enabled') === 'on',
             useGlmFree: fd.get('useGlmFree') === 'on',
             ...(rawGlm ? { glmKey: rawGlm } : {}),
-            dailyQuotaPerClass: Number(fd.get('dailyQuotaPerClass') || 0),
+            dailyQuotaPerClass: String(fd.get('dailyQuotaPerClass') ?? '').trim() === '' ? null : Number(fd.get('dailyQuotaPerClass')),
             maxPerDevicePerMin: Number(fd.get('maxPerDevicePerMin') || 20),
             maxPerClassPerMin: Number(fd.get('maxPerClassPerMin') || 45),
             llmProviders: collect('llm'),

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, createPublicKey, randomBytes, verify as cryptoVerify } from 'node:crypto';
@@ -632,7 +633,7 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   assert.equal(newSessionCheck.status, 200);
 });
 
-test('upgrade old schema and restore signing identity on another machine', () => {
+test('upgrade old schema and restore signing identity on another machine', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'zyt-old-'));
   const original = openDatabase(dir);
   const key = original.signing.publicKeyBase64;
@@ -674,6 +675,32 @@ test('upgrade old schema and restore signing identity on another machine', () =>
   });
   assert.throws(() => other.restoreFullBackupBuffer(Buffer.from(brokenPayload)));
   assert.equal(other.signing.publicKeyBase64, otherOriginalKey);
+  // Missing-table & plugin-SHA-mismatch backups must also fail cleanly without altering live DB/key
+  const goodRaw = JSON.parse(gunzipSync(upgraded.createFullBackupBuffer()).toString('utf8'));
+  const badPlugDir = mkdtempSync(join(tmpdir(), 'zyt-badplug-'));
+  const badPlugStore = openDatabase(badPlugDir);
+  badPlugStore.db.prepare(
+    `INSERT INTO admins (id, username, password_hash, role, created_at) VALUES ('a1', 'admin', 'h', 'superadmin', ?)`
+  ).run(now);
+  badPlugStore.db.prepare(
+    `INSERT INTO plugins (id, name, version, description, has_node_runtime, allow_node, manifest_json, bundle_sha256, created_at, updated_at)
+     VALUES ('school.bad', 'Bad', '1.0.0', '', 0, 0, '{}', ?, ?, ?)`
+  ).run('f'.repeat(64), now, now);
+  const badPlugBak = JSON.parse(gunzipSync(badPlugStore.createFullBackupBuffer()).toString('utf8'));
+  badPlugBak.pluginBundles['school.bad'] = JSON.stringify({ id: 'school.bad', version: '1.0.0', hasNodeRuntime: false, manifest: {}, files: {} });
+  assert.throws(() => other.restoreFullBackupBuffer(Buffer.from(JSON.stringify(badPlugBak))));
+  assert.equal(other.signing.publicKeyBase64, otherOriginalKey);
+  badPlugStore.db.close();
+  // Missing table in backup SQLite must be rejected without touching live DB/key
+  const { DatabaseSync } = await import('node:sqlite');
+  const missingTblPath = join(tmpdir(), `zyt-missing-${Date.now()}.db`);
+  writeFileSync(missingTblPath, Buffer.from(goodRaw.sqliteBase64, 'base64'));
+  const mtDb = new DatabaseSync(missingTblPath);
+  mtDb.exec('DROP TABLE ai_usage_logs');
+  mtDb.close();
+  const missingTblBak = { ...goodRaw, sqliteBase64: readFileSync(missingTblPath).toString('base64') };
+  assert.throws(() => other.restoreFullBackupBuffer(Buffer.from(JSON.stringify(missingTblBak))));
+  assert.equal(other.signing.publicKeyBase64, otherOriginalKey);
   // Valid restore succeeds and preserves data + signing key
   other.restoreFullBackupBuffer(upgraded.createFullBackupBuffer());
   assert.equal(other.signing.publicKeyBase64, key);
@@ -682,6 +709,25 @@ test('upgrade old schema and restore signing identity on another machine', () =>
   assert.ok(upgraded.signing.verify(payload,other.signing.sign(payload)));
   upgraded.db.close();
   other.db.close();
+
+  // Authentic standalone old-DDL legacy SQLite database (created without machine_id/mac_address) upgrades cleanly
+  const rawOldDir = mkdtempSync(join(tmpdir(), 'zyt-rawold-'));
+  const rawDb = new DatabaseSync(join(rawOldDir, 'control.db'));
+  rawDb.exec(`
+    CREATE TABLE classes (id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT UNIQUE NOT NULL, join_code TEXT NOT NULL, read_code TEXT NOT NULL, edit_code TEXT NOT NULL, enroll_code TEXT NOT NULL DEFAULT '', public_read INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0, board_json TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+    CREATE TABLE devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, class_id TEXT, token_hash TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'active', enrolled_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL);
+    CREATE TABLE pairings (id TEXT PRIMARY KEY, code TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', device_name TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+    PRAGMA user_version = 1;
+  `);
+  rawDb.prepare(`INSERT INTO classes (id,name,slug,join_code,read_code,edit_code,enroll_code,public_read,revision,board_json,created_at,updated_at) VALUES ('c1','高一(9)班','g1-9','J9','R9','E9','N9',0,1,'{"revision":1,"subjects":[],"archivedSubjects":[],"days":{"2026-12-20":{"chinese":[{"id":"x1","book":"古文观止"}]}}}',?,?)`).run(now, now);
+  rawDb.prepare(`INSERT INTO devices (id,name,class_id,token_hash,status,enrolled_at,last_seen_at) VALUES ('d1','高一9班大屏','c1','tokhash9','active',?,?)`).run(now, now);
+  rawDb.close();
+  const migratedOld = openDatabase(rawOldDir);
+  assert.equal(migratedOld.db.prepare("SELECT name FROM classes WHERE id='c1'").get().name, '高一(9)班');
+  assert.equal(migratedOld.db.prepare("SELECT name FROM devices WHERE id='d1'").get().name, '高一9班大屏');
+  assert.ok(migratedOld.db.prepare('PRAGMA table_info(devices)').all().some((c) => c.name === 'machine_id'));
+  assert.ok(migratedOld.db.prepare('PRAGMA table_info(devices)').all().some((c) => c.name === 'mac_address'));
+  migratedOld.db.close();
 });
 
 test('security regressions: enroll identity, PUBLIC_READ override, AI policy/quota, readOnlyMode, policy JSON validation & command bounds', async (t) => {
@@ -850,6 +896,27 @@ test('security regressions: enroll identity, PUBLIC_READ override, AI policy/quo
     body: JSON.stringify({ ok: true }),
   });
   assert.equal(badAck.status, 403);
+
+  // 7. Round 2 regressions: dailyQuotaPerClass=0 blocks, nonexistent policy/announcement targetId rejected, bulk revoke invites, structured device rejections
+  await adminCall('PUT', '/api/v1/admin/ai/config', {
+    enabled: true,
+    allowAiLab: true,
+    dailyQuotaPerClass: 0,
+    llmProviders: [{ name: 'test', baseUrl: 'https://llm.example/v1', apiKey: 'sk-test-key', model: 'test-model', enabled: true }],
+  });
+  assert.equal((await callAi()).status, 429);
+  assert.equal((await adminCall('PUT', '/api/v1/admin/policies?scope=class&targetId=nonexistent-cls', { theme: 'dark' })).status, 404);
+  assert.equal((await adminCall('POST', '/api/v1/admin/announcements', { scope: 'device', targetId: 'nonexistent-dev', text: 'hi' })).status, 404);
+  await nativeFetch(base + '/api/v1/device/heartbeat', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + enr.deviceToken, 'content-type': 'application/json' },
+    body: JSON.stringify({ appVersion: '2.0.0', rejections: ['插件 broken 签名无效'] }),
+  });
+  const devs = (await adminCall('GET', '/api/v1/admin/devices')).json;
+  assert.deepEqual(devs.find((d) => d.id === enr.deviceId).rejections, ['插件 broken 签名无效']);
+  const revAll = await adminCall('POST', '/api/v1/admin/invites/revoke-all');
+  assert.equal(revAll.status, 200);
+  assert.ok(revAll.json.revokedCount >= 1);
 });
 
 test('only one overlapping setup request can commit', async t => {

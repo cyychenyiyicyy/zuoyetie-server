@@ -8,7 +8,7 @@ export const DEFAULT_POLICY = Object.freeze({
   lockScale: false,
   startupWindow: '', // '' | 'normal' | 'maximized' | 'fullscreen'
   lockStartupWindow: false,
-  autoStart: false, // H21: foreground OS autostart
+  autoStart: null, // H21: foreground OS autostart (null = leave device local setting unchanged)
   autoStartWindow: 'fullscreen', // 'fullscreen' | 'maximized' | 'normal'
   customTitleBadge: '',
   allowCardStudio: true,
@@ -71,17 +71,19 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
   }
   if (raw.cardStyleCustom != null) {
     const style = raw.cardStyleCustom;
-    const props = {
-      radius:'number',border:'number',shadow:'number',padding:'number',gap:'number',texture:'number',heading:'number',
-      fill:'number',accent:'number',caption:'string',divider:'boolean',stripe:'boolean',reserveSpace:'boolean'
-    };
+    const numProps = new Set(['radius', 'border', 'shadow', 'padding', 'gap', 'texture', 'heading']);
+    const boolProps = new Set(['divider', 'stripe', 'reserveSpace']);
     if (!object(style) || Object.keys(style).length === 0 ||
-        Object.entries(style).some(([k,v]) => {
-          if (k === 'parts') return !object(v) || Object.values(v).some(part=>!object(part) || Object.values(part).some(x=>x != null && !['number','boolean','string'].includes(typeof x)));
-          if (k === 'stickers') return !Array.isArray(v) || v.length > 12 || v.some(layer=>!object(layer) || !['png','asset'].some(field=>typeof layer[field]==='string'));
-          if (k === 'caption') return typeof v !== 'string' || v.length > 40;
-          if (k === 'fill' || k === 'accent') return v != null && !index(v,4294967296);
-          return !Object.hasOwn(props,k) || typeof v !== props[k] || (typeof v === 'number' && (!Number.isFinite(v) || v<0 || v>256));
+        Object.entries(style).some(([k, v]) => {
+          if (k === 'parts') return !object(v) || Object.values(v).some(part => !object(part) || Object.values(part).some(x => x != null && !['number', 'boolean', 'string'].includes(typeof x)));
+          if (k === 'stickers') return !Array.isArray(v) || v.length > 12 || v.some(layer => !object(layer) || !['png', 'asset'].some(field => typeof layer[field] === 'string'));
+          if (k === 'caption') return v != null && (typeof v !== 'string' || v.length > 40);
+          if (k === 'imageFile') return v != null && (typeof v !== 'string' || v.length > 160);
+          if (k === 'image') return v != null && (typeof v !== 'string' || v.length > 1048576);
+          if (k === 'fill' || k === 'accent') return v != null && !index(v, 4294967296);
+          if (numProps.has(k)) return v != null && (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 256);
+          if (boolProps.has(k)) return typeof v !== 'boolean';
+          return true;
         })) invalid('自定义卡片');
   }
 
@@ -131,11 +133,15 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
     }
   }
 
+  if (has('autoStart')) {
+    if (raw.autoStart === null || raw.autoStart === '') out.autoStart = null;
+    else if (typeof raw.autoStart === 'boolean') out.autoStart = raw.autoStart;
+  }
+
   const boolFields = [
     'lockTheme',
     'lockScale',
     'lockStartupWindow',
-    'autoStart',
     'allowCardStudio',
     'lockCardStyles',
     'allowAiLab',

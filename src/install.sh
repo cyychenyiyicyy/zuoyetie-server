@@ -30,7 +30,7 @@ echo '3/4 写入集控预置与用户启动入口'
 json=$(printf '%s' '@@cfg@@' | base64 -d)
 printf '%s,"inviteCode":"%s"}\n' "${json%\}}" "$invite" > "$work/enrollment.json"
 if [[ -e "$app" ]]; then
-  [[ -f "$app/.install-pending" && "$(cat "$app/.install-pending")" == "$sha" ]] || fail '已有部署，请使用应用内更新，未完成安装请用原包重试'
+  [[ -f "$app/.install-pending" ]] || fail '已有完整部署，请使用应用内更新'
   mv "$app" "$work/incomplete"
 fi
 printf '%s' "$sha" > "$work/app/.install-pending"

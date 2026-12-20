@@ -131,7 +131,10 @@ export function createAiProxyService(store, env = {}) {
       asrReady: enabled && asrReady,
       llmModel: useGlmFree && glmKey ? FREE_GLM_MODELS[0] : llmProviders[0]?.model || env.LLM_MODEL || '',
       asrModel: asrProviders[0]?.model || env.ASR_MODEL || '',
-      dailyQuotaPerClass: Number(cfg.dailyQuotaPerClass || 0),
+      dailyQuotaPerClass:
+        cfg.dailyQuotaPerClass === undefined || cfg.dailyQuotaPerClass === null || cfg.dailyQuotaPerClass === ''
+          ? null
+          : Math.max(0, Number(cfg.dailyQuotaPerClass)),
       maxPerDevicePerMin: Number(cfg.maxPerDevicePerMin || 20),
       maxPerClassPerMin: Number(cfg.maxPerClassPerMin || 45),
       allowAiLab: cfg.allowAiLab !== false,
@@ -163,7 +166,7 @@ export function createAiProxyService(store, env = {}) {
       useGlmFree: Boolean(cfg.useGlmFree),
       hasGlmKey: Boolean(cfg.glmKey),
       glmKeyMasked: maskKeyTail(cfg.glmKey),
-      dailyQuotaPerClass: Number(cfg.dailyQuotaPerClass || 0),
+      dailyQuotaPerClass: eff.dailyQuotaPerClass,
       maxPerDevicePerMin: Number(cfg.maxPerDevicePerMin || 20),
       maxPerClassPerMin: Number(cfg.maxPerClassPerMin || 45),
       allowAiLab: cfg.allowAiLab !== false,
@@ -200,7 +203,11 @@ export function createAiProxyService(store, env = {}) {
   }
 
   function checkDailyQuota(classId, quota) {
-    if (!quota || quota <= 0 || !classId) return;
+    if (quota === null || quota === undefined || !classId) return;
+    if (quota === 0) {
+      throw httpError(429, '管理员已将本班每日 AI 调用配额设为 0');
+    }
+    if (quota < 0) return;
     // M21: Use Asia/Shanghai midnight instead of container UTC midnight
     const dayStart = shanghaiDayStartMs();
     const row = db

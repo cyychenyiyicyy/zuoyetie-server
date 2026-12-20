@@ -243,20 +243,21 @@ export function createApp(env = {}) {
   function getPendingCommandsForDevice(device) {
     const now = Date.now();
     const enrolledAt = Number(device.enrolled_at || 0);
+    const legacyCutoff = now - 7 * 24 * 3600 * 1000;
     const rows = db
       .prepare(
         `SELECT c.* FROM commands c
          LEFT JOIN command_acks a ON a.command_id = c.id AND a.device_id = ?
          WHERE a.command_id IS NULL
            AND c.created_at >= ?
-           AND (c.expires_at = 0 OR c.expires_at > ?)
+           AND ((c.expires_at > ?) OR (c.expires_at = 0 AND c.created_at > ?))
            AND (c.scope = 'global'
                 OR (c.scope = 'class' AND c.target_id = ?)
                 OR (c.scope = 'device' AND c.target_id = ?))
          ORDER BY c.created_at ASC
          LIMIT 30`
       )
-      .all(device.id, enrolledAt, now, device.class_id || '', device.id);
+      .all(device.id, enrolledAt, now, legacyCutoff, device.class_id || '', device.id);
     return rows.map((r) =>
       signCommandObject({
         id: r.id,
@@ -281,9 +282,9 @@ export function createApp(env = {}) {
       used.add(code);
     }
   }
-  const pairLimiter = createRateLimiter({windowMs: 600000, maxPerIp: 20, maxTotal: 500});
+  const pairLimiter = createRateLimiter({windowMs: 600000, maxPerIp: 60, maxTotal: 500});
   function guardPair(body, ip) {
-    if (!pairLimiter.checkIp(ip)) fail(429, '配对请求过于频繁');
+    if (!pairLimiter.check(ip)) fail(429, '配对请求过于频繁');
     pairLimiter.recordFailure(ip);
     if (!String(body.machineId || '').trim() && !normalizeMac(body.macAddress)) fail(400, '缺少机器编号或 MAC');
   }
@@ -382,6 +383,7 @@ export function createApp(env = {}) {
       status: d.status === 'revoked' ? 'revoked' : online ? 'online' : 'offline',
       online,
       meta,
+      rejections: Array.isArray(meta.rejections) ? meta.rejections : [],
       enrolledAt: d.enrolled_at,
       lastSeenAt: d.last_seen_at,
     };
@@ -1058,6 +1060,12 @@ export function createApp(env = {}) {
           let meta = {};
           try { meta = JSON.parse(device.meta_json || '{}'); } catch {}
           if (typeof body.updateStatus === 'string') meta.updateStatus = body.updateStatus.slice(0, 400);
+          if (Array.isArray(body.rejections)) {
+            meta.rejections = body.rejections
+              .map((r) => String(r || '').trim().slice(0, 200))
+              .filter(Boolean)
+              .slice(0, 20);
+          }
           if (typeof body.installType === 'string') meta.installType = body.installType.slice(0, 32);
           if (body.activeDate) meta.activeDate = String(body.activeDate).slice(0, 16);
           if (body.theme) meta.theme = String(body.theme).slice(0, 24);
@@ -1354,7 +1362,7 @@ export function createApp(env = {}) {
           const { board } = homework.getBoard(cls.id);
           const { policy } = resolveEffectivePolicy(db, { classId: cls.id });
           const announcements = getActiveAnnouncements(cls.id).map(a => isAuthorizedReader || isEditor ? a :
-              ({id:a.id, text:a.text, tone:a.tone, title:a.title}));
+              ({id:a.id, text:a.text, tone:a.tone, title:a.title, speed:a.speed || 'normal'}));
           const effectiveRole = isEditor ? 'edit' : isAuthorizedReader ? 'read' : 'public';
 
           // H8: Public unauthenticated links only get recent N days, NO checkin seats, NO private notes!
@@ -2123,6 +2131,12 @@ export function createApp(env = {}) {
           }
         }
 
+        if (method === 'POST' && pathname === '/api/v1/admin/invites/revoke-all') {
+          const info = db.prepare('UPDATE invites SET revoked = 1 WHERE revoked = 0').run();
+          addAudit(admin.username, 'invite.revoke_all', 'all', { count: info.changes }, ip);
+          return sendJson(res, 200, { ok: true, revokedCount: info.changes });
+        }
+
         if (method === 'DELETE' && pathname.startsWith('/api/v1/admin/invites/')) {
           const id = decodeURIComponent(pathname.slice('/api/v1/admin/invites/'.length));
           db.prepare('UPDATE invites SET revoked = 1 WHERE id = ?').run(id);
@@ -2201,9 +2215,15 @@ export function createApp(env = {}) {
           const historyId = String(body.historyId || '').trim();
           const snap = db.prepare('SELECT * FROM policy_history WHERE id = ?').get(historyId);
           if (!snap) fail(404, '未找到该历史策略版本');
+          if (snap.scope === 'class') ensureClassExists(snap.target_id);
+          if (snap.scope === 'device' && !db.prepare("SELECT 1 FROM devices WHERE id = ? AND status != 'revoked'").get(snap.target_id)) {
+            fail(404, '目标设备不存在或已解绑');
+          }
           const nextVer = nextPolicySeq();
           const now = Date.now();
-          const restoredPatch = JSON.parse(snap.policy_json || '{}');
+          const restoredPatch = sanitizePolicyPatch(JSON.parse(snap.policy_json || '{}'), {
+            isGlobal: snap.scope === 'global',
+          });
           db.prepare(
             `INSERT INTO policies (scope, target_id, policy_json, version, updated_at)
              VALUES (?, ?, ?, ?, ?)
@@ -2253,6 +2273,10 @@ export function createApp(env = {}) {
             });
           }
           if (method === 'PUT') {
+            if (scope === 'class') ensureClassExists(targetId);
+            if (scope === 'device' && !db.prepare("SELECT 1 FROM devices WHERE id = ? AND status != 'revoked'").get(targetId)) {
+              fail(404, '目标设备不存在或已解绑');
+            }
             const body = await readJson(req, 65536);
             const cleanPatch = sanitizePolicyPatch(body, { isGlobal: scope === 'global' });
             const cur = db.prepare('SELECT policy_json, version FROM policies WHERE scope = ? AND target_id = ?').get(scope, targetId);
@@ -2324,6 +2348,10 @@ export function createApp(env = {}) {
             const scope = body.scope;
             if (!['global', 'class', 'device'].includes(scope) || (scope !== 'global' && !String(body.targetId || '').trim())) fail(400, '请选择有效的发布范围和目标');
             const targetId = scope === 'global' ? '' : String(body.targetId || '').trim();
+            if (scope === 'class') ensureClassExists(targetId);
+            if (scope === 'device' && !db.prepare("SELECT 1 FROM devices WHERE id = ? AND status != 'revoked'").get(targetId)) {
+              fail(404, '目标设备不存在或已解绑');
+            }
             const id = randomId('ann');
             const now = Date.now();
             db.prepare(
@@ -2435,6 +2463,10 @@ export function createApp(env = {}) {
             const scope = body.scope;
             if (!['global', 'class', 'device'].includes(scope) || (scope !== 'global' && !String(body.targetId || '').trim())) fail(400, '请选择有效的发布范围和目标');
             const targetId = scope === 'global' ? '' : String(body.targetId || '').trim();
+            if (scope === 'class') ensureClassExists(targetId);
+            if (scope === 'device' && !db.prepare("SELECT 1 FROM devices WHERE id = ? AND status != 'revoked'").get(targetId)) {
+              fail(404, '目标设备不存在或已解绑');
+            }
             if (scope !== 'global' && !targetId) fail(400, '请指定目标班级或设备');
             const payload = body.payload && typeof body.payload === 'object' ? { ...body.payload } : {};
             if (type === 'popup' && !String(payload.title || payload.message || '').trim()) {
@@ -2866,7 +2898,7 @@ export function createApp(env = {}) {
       }
 
       // ============================================================
-      // 7. Static Frontends: /admin (MD3 Console), /m (Mobile PWA), / (Desktop Board)
+      // 7. Static Frontends: /admin (MD3 Console), /m (Mobile Web), / (Desktop Board)
       // ============================================================
       if (method === 'GET' || method === 'HEAD') {
         if (pathname === '/admin') {
@@ -2908,7 +2940,9 @@ export function createApp(env = {}) {
       if ((e.status || 500) >= 500) {
         logger.error('HTTP 500 error', { url: req.url, method: req.method, error: e.message });
       }
-      sendJson(res, e.status || 500, { error: (e.status || 500) >= 500 ? '服务暂时不可用，请联系管理员查看日志' : e.message || 'Request failed' });
+      sendJson(res, e.status || 500, {
+        error: (e.status || 500) === 500 ? '服务暂时不可用，请联系管理员查看日志' : e.message || 'Request failed',
+      });
     }
   });
 
@@ -2928,7 +2962,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   app.listen(port, host, () => {
     console.log(`Zuoyetie Central Control Server v${SERVER_VERSION} listening on http://${host}:${port}`);
     console.log(`  Desktop MD3 Board:  http://${host}:${port}/`);
-    console.log(`  Mobile PWA Board:   http://${host}:${port}/m/`);
+    console.log(`  Mobile Web Board:   http://${host}:${port}/m/`);
     console.log(`  MD3 Admin Console:  http://${host}:${port}/admin/`);
   });
 
