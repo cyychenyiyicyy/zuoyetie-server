@@ -166,7 +166,7 @@ export function createApp(env = {}) {
 
   const adminStatic = createStaticHandler(join(__dirname, 'public', 'admin'), { spaFallback: 'index.html' });
   const mobileStatic = createStaticHandler(join(__dirname, 'public', 'mobile'), { spaFallback: 'index.html' });
-  const boardRoot = env.WEB_ROOT || join(__dirname, 'public', 'board');
+  const boardRoot = join(__dirname, 'public', 'board');
   const boardStatic = createStaticHandler(boardRoot, { spaFallback: 'index.html' });
 
   // M22: Periodic retention cleanup every 6 hours
@@ -270,6 +270,23 @@ export function createApp(env = {}) {
     );
   }
 
+  let lastSignedTime = 0;
+  function ensureWritable(classId, deviceId = '') {
+    if (resolveEffectivePolicy(db, {classId, deviceId}).policy.readOnlyMode) fail(403, '管理员已开启只读模式');
+  }
+  function checkCodes(codes, except = '') {
+    const used = new Set(db.prepare('SELECT enroll_code, join_code, read_code, edit_code FROM classes WHERE id <> ?').all(except).flatMap(Object.values).filter(Boolean));
+    for (const code of codes) {
+      if (used.has(code)) fail(409, '各班的绑定码、只读码和编辑码不能重复');
+      used.add(code);
+    }
+  }
+  const pairLimiter = createRateLimiter({windowMs: 600000, maxPerIp: 20, maxTotal: 500});
+  function guardPair(body, ip) {
+    if (!pairLimiter.checkIp(ip)) fail(429, '配对请求过于频繁');
+    pairLimiter.recordFailure(ip);
+    if (!String(body.machineId || '').trim() && !normalizeMac(body.macAddress)) fail(400, '缺少机器编号或 MAC');
+  }
   function buildDeviceState(device) {
     const org = getOrg();
     const { policy, policyVersion } = resolveEffectivePolicy(db, {
@@ -296,7 +313,7 @@ export function createApp(env = {}) {
     const state = {
       tokenHash: device.token_hash,
       serverVersion: SERVER_VERSION,
-      serverTime: Date.now(),
+      serverTime: (lastSignedTime = Math.max(Date.now(), lastSignedTime + 1)),
       signingPublicKey: signing.publicKeyBase64,
       org: {
         name: org.name || '作业帖集控中心',
@@ -390,6 +407,7 @@ export function createApp(env = {}) {
     const now = Date.now();
     const cleanMachine = String(machineId || '').trim().slice(0, 128);
     const cleanMac = normalizeMac(macAddress);
+    if (!cleanMachine && !cleanMac) fail(400, '缺少机器编号或 MAC');
     const cleanName = String(name || '教室一体机').trim().slice(0, 64) || '教室一体机';
     const token = generateDeviceToken();
     const tokenHash = sha256Hex(token);
@@ -409,6 +427,7 @@ export function createApp(env = {}) {
         fail(409, '设备标识冲突，请核对 MAC 和机器编号');
       }
       id = existing.id;
+      events.disconnectDevice(id);
       db.prepare(
         `UPDATE devices SET
            name = ?, class_id = ?, token_hash = ?,
@@ -601,11 +620,12 @@ export function createApp(env = {}) {
       if (method === 'GET' && (pathname === '/install.sh' || pathname === '/install.ps1')) {
         const org = getOrg();
         const origin = requestOrigin(req);
-        const inviteCode = String(urlObj.searchParams.get('invite') || '').trim();
+        if (urlObj.searchParams.has('invite')) fail(400, '请通过 ZYT_INVITE 设置邀请码');
+        const inviteCode = '';
         const classId = String(urlObj.searchParams.get('class') || '').trim();
         const autoProvision = urlObj.searchParams.get('auto') !== '0';
         const plat = pathname === '/install.sh' ? 'linux' : 'windows';
-        const directive = updates.resolveForDevice({ platform: plat });
+        const directive = updates.resolveForDevice({ platform: plat, forInstaller: true });
         const cachedAsset = directive.release?.assets?.find((a) => a.cached) || null;
         const assetUrl = cachedAsset ? `${origin}/api/v1/public/installer/${encodeURIComponent(cachedAsset.id)}` : '';
         const script =
@@ -644,6 +664,11 @@ export function createApp(env = {}) {
       // Public cached installer download for one-line classroom bootstrap
       if ((method === 'GET' || method === 'HEAD') && pathname.startsWith('/api/v1/public/installer/')) {
         const assetId = decodeURIComponent(pathname.slice('/api/v1/public/installer/'.length));
+        const code = String(req.headers['x-zuoyetie-invite'] || '').trim().toUpperCase();
+        const invite = code && db.prepare('SELECT * FROM invites WHERE UPPER(code)=? AND revoked=0').get(code);
+        if (!invite || (invite.expires_at && invite.expires_at <= Date.now()) ||
+            (invite.max_uses && invite.used_count >= invite.max_uses)) fail(403, '需要有效的部署邀请码');
+        if (!['linux','windows'].some(platform => updates.resolveForDevice({platform, forInstaller:true}).release?.assets?.find(a => a.cached)?.id === assetId)) fail(404);
         return updates.streamAssetDownload(req, res, assetId);
       }
 
@@ -658,7 +683,7 @@ export function createApp(env = {}) {
           version: SERVER_VERSION,
           mode: 'central-control',
           initialized: Boolean(org.initialized),
-          publicRead: env.PUBLIC_READ === '1' || Boolean(legacyDefault?.public_read),
+          publicRead: Boolean(legacyDefault?.public_read) && getOrg().publicWebBoard !== false,
           serverTime: Date.now(),
         });
       }
@@ -753,6 +778,7 @@ export function createApp(env = {}) {
         if (org.allowPairingCode === false) fail(403, '服务器未启用配对码接入');
         if (!enrollLimiter.checkIp(ip)) fail(429, '请求过于频繁，请稍后再试');
         const body = await readJson(req, 16384);
+        guardPair(body, ip);
         const now = Date.now();
         const pairingId = randomId('pair');
         const code = generatePairingCode();
@@ -970,6 +996,7 @@ export function createApp(env = {}) {
           fail(403, '需要输入班级绑定码或使用邀请码加入');
         }
 
+        guardPair(body, ip);
         const now = Date.now();
         const pairingId = randomId('pair');
         const code = generatePairingCode();
@@ -1077,8 +1104,9 @@ export function createApp(env = {}) {
         if (method === 'POST' && /^\/api\/v1\/device\/commands\/[^/]+\/ack$/.test(pathname)) {
           const cmdId = decodeURIComponent(pathname.split('/')[5]);
           const body = await readJson(req, 8192);
-          const cmd = db.prepare('SELECT id FROM commands WHERE id = ?').get(cmdId);
+          const cmd = db.prepare('SELECT * FROM commands WHERE id = ?').get(cmdId);
           if (!cmd) fail(404, 'Command not found');
+          if ((cmd.scope === 'device' && cmd.target_id !== device.id) || (cmd.scope === 'class' && cmd.target_id !== device.class_id)) fail(403);
           db.prepare(
             `INSERT INTO command_acks (command_id, device_id, ok, message, acknowledged_at)
              VALUES (?, ?, ?, ?, ?)
@@ -1104,6 +1132,7 @@ export function createApp(env = {}) {
             }
           }
           db.prepare("UPDATE devices SET status = 'revoked' WHERE id = ?").run(device.id);
+          events.disconnectDevice(device.id);
           addAudit('device', 'device.unenroll', device.id, { classId: device.class_id }, ip);
           return sendJson(res, 200, { ok: true });
         }
@@ -1166,8 +1195,10 @@ export function createApp(env = {}) {
 
         if (method === 'GET' && /^\/api\/v1\/device\/plugins\/[^/]+\/bundle$/.test(pathname)) {
           const pluginId = decodeURIComponent(pathname.split('/')[5]);
+          const allowed = plugins.resolveForDevice({classId: device.class_id || '', deviceId:device.id});
+          if (!allowed.some(p => p.id === pluginId && ['required','optional'].includes(p.mode))) fail(403, '插件未授权');
           const bundleJson = plugins.getBundleJson(pluginId);
-          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=300' });
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, no-store' });
           return res.end(bundleJson);
         }
 
@@ -1178,6 +1209,7 @@ export function createApp(env = {}) {
 
         if ((method === 'GET' || method === 'HEAD') && pathname.startsWith('/api/v1/device/updates/download/')) {
           const assetId = decodeURIComponent(pathname.slice('/api/v1/device/updates/download/'.length));
+          if (!updates.resolveForDevice({classId:device.class_id || '', platform:device.platform}).release?.assets.some(a=>a.id===assetId)) fail(403);
           return updates.streamAssetDownload(req, res, assetId);
         }
 
@@ -1321,7 +1353,8 @@ export function createApp(env = {}) {
           }
           const { board } = homework.getBoard(cls.id);
           const { policy } = resolveEffectivePolicy(db, { classId: cls.id });
-          const announcements = getActiveAnnouncements(cls.id);
+          const announcements = getActiveAnnouncements(cls.id).map(a => isAuthorizedReader || isEditor ? a :
+              ({id:a.id, text:a.text, tone:a.tone, title:a.title}));
           const effectiveRole = isEditor ? 'edit' : isAuthorizedReader ? 'read' : 'public';
 
           // H8: Public unauthenticated links only get recent N days, NO checkin seats, NO private notes!
@@ -1361,7 +1394,7 @@ export function createApp(env = {}) {
                 customTitleBadge: policy.customTitleBadge || '',
               },
               role: effectiveRole,
-              editable: isEditor,
+              editable: isEditor && !policy.readOnlyMode,
             },
             { etag }
           );
@@ -1370,6 +1403,7 @@ export function createApp(env = {}) {
         if (action === 'board' && method === 'PUT') {
           if (!isEditor) fail(401, '请先使用班级编辑码解锁编辑权限');
           const next = await readJson(req, MAX_JSON_BYTES);
+          ensureWritable(cls.id);
           const { board } = homework.commitBoard(cls.id, next, { expectRevision: next?.revision });
           return sendJson(res, 200, board);
         }
@@ -1377,6 +1411,7 @@ export function createApp(env = {}) {
         if (action === 'items' && method === 'POST') {
           if (!isEditor) fail(401, '请先使用班级编辑码解锁编辑权限');
           const payload = await readJson(req, 65536);
+          ensureWritable(cls.id);
           const { board } = homework.appendItem(cls.id, payload);
           return sendJson(res, 200, board);
         }
@@ -1678,6 +1713,7 @@ export function createApp(env = {}) {
             }
             setKv('org', next);
             const seq = nextPolicySeq();
+            events.disconnectPublic();
             events.notifyPolicyChanged('global', '', seq);
             addAudit(admin.username, 'org.update', next.name, { beforeName: cur.name, afterName: next.name }, ip);
             return sendJson(res, 200, { ok: true, org: next }, extraHeaders);
@@ -1734,6 +1770,7 @@ export function createApp(env = {}) {
             const enrollCode = validateCode(body.enrollCode ?? body.joinCode, '教室绑定码');
             const readCode = validateCode(body.readCode, '家长/只读码');
             const editCode = validateCode(body.editCode, '教师编辑码');
+            checkCodes([readCode,editCode,enrollCode]);
             // H8: Private by default unless admin explicitly enables publicRead: true
             const publicRead = body.publicRead === true ? 1 : 0;
             const now = Date.now();
@@ -1836,6 +1873,7 @@ export function createApp(env = {}) {
                 cls.enroll_code || cls.join_code,
                 '教室绑定码'
               );
+              checkCodes([readCode,editCode,enrollCode], cls.id);
               const rotated =
                 readCode !== cls.read_code || editCode !== cls.edit_code || enrollCode !== (cls.enroll_code || cls.join_code);
               const nextTokenVer = (cls.token_version || 1) + (rotated ? 1 : 0);
@@ -1851,6 +1889,7 @@ export function createApp(env = {}) {
               if (rotated) {
                 db.prepare('UPDATE web_sessions SET revoked = 1 WHERE class_id = ?').run(cls.id);
               }
+              if (rotated || publicRead !== cls.public_read) events.disconnectPublic(cls.id);
               events.notifyPolicyChanged('class', cls.id, nextPolicySeq());
               addAudit(
                 admin.username,
@@ -1876,6 +1915,7 @@ export function createApp(env = {}) {
             }
             if (method === 'DELETE') {
               db.prepare('UPDATE classes SET archived = 1, updated_at = ? WHERE id = ?').run(Date.now(), cls.id);
+              events.disconnectPublic(cls.id);
               db.prepare('UPDATE web_sessions SET revoked = 1 WHERE class_id = ?').run(cls.id);
               homework.invalidate(cls.id);
               addAudit(admin.username, 'class.archive', cls.id, { name: cls.name }, ip);
@@ -1984,6 +2024,7 @@ export function createApp(env = {}) {
             return sendJson(res, 200, { ok: true });
           }
           const body = await readJson(req, 8192);
+          if (pair.expires_at <= Date.now() || db.prepare('SELECT status FROM pairings WHERE id=?').get(pairId)?.status !== 'pending') fail(409, '配对请求已过期或已处理');
           const classId = String(body.classId || pair.preferred_class_id || '').trim();
           const cls = ensureClassExists(classId);
           const deviceName = String(body.deviceName || pair.device_name || `${cls.name} 教室电脑`).trim();
@@ -2046,8 +2087,9 @@ export function createApp(env = {}) {
             const classId = body.classId ? ensureClassExists(String(body.classId)).id : null;
             const id = randomId('inv');
             const code = generateInviteCode();
-            const maxUses = Math.max(0, parseInt(body.maxUses || 0, 10) || 0);
-            const expiresHours = Math.max(0, parseFloat(body.expiresHours || 0) || 0);
+            const maxUses = Math.max(0, parseInt(body.maxUses ?? 5, 10));
+            const expiresHours = Math.max(0, parseFloat(body.expiresHours ?? 24));
+            if (!Number.isFinite(maxUses) || !Number.isFinite(expiresHours)) fail(400, '无效邀请限制');
             const expiresAt = expiresHours > 0 ? Date.now() + Math.round(expiresHours * 3600 * 1000) : 0;
             const label = String(body.label || '').trim().slice(0, 60);
             db.prepare(
@@ -2118,6 +2160,7 @@ export function createApp(env = {}) {
               clearAlert ? 1 : 0,
               devId
             );
+            if (classId !== existing.class_id) events.disconnectDevice(devId);
             events.notifyPolicyChanged('device', devId, nextPolicySeq());
             addAudit(
               admin.username,
@@ -2139,6 +2182,7 @@ export function createApp(env = {}) {
               createdAt: Date.now(),
             });
             events.pushCommand(cmdObj);
+            events.disconnectDevice(devId);
             addAudit(admin.username, 'device.revoke', devId, { name: existing.name }, ip);
             return sendJson(res, 200, { ok: true });
           }
@@ -2406,8 +2450,11 @@ export function createApp(env = {}) {
             }
             const id = randomId('cmd');
             const now = Date.now();
-            const ttlSec = Number(body.ttlSec || (type === 'clear_day' ? 14400 : 86400));
-            const expiresAt = ttlSec > 0 ? now + ttlSec * 1000 : 0;
+            const ttlSec = Number(body.ttlSec ?? (type === 'clear_day' ? 14400 : 86400));
+            if (!Number.isInteger(ttlSec) || ttlSec < 1 || ttlSec > 604800) fail(400, '指令有效期为 1 秒至 7 天');
+            if (scope === 'class') ensureClassExists(targetId);
+            if (scope === 'device' && !db.prepare("SELECT 1 FROM devices WHERE id=? AND status='active'").get(targetId)) fail(404, '设备不存在');
+            const expiresAt = now + ttlSec * 1000;
             db.prepare(
               'INSERT INTO commands (id, scope, target_id, type, payload_json, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
             ).run(id, scope, targetId, type, JSON.stringify(payload), admin.username, now, expiresAt);
@@ -2688,6 +2735,7 @@ export function createApp(env = {}) {
         if (method === 'POST' && pathname === '/api/v1/admin/restore') {
           const raw = await readBody(req, MAX_BACKUP_BYTES);
           const result = store.restoreFullBackupBuffer(raw);
+          events.closeAll();
           homework.invalidate();
           events.notifyPolicyChanged('global', '', nextPolicySeq());
           events.notifyAnnouncementsChanged('global', '');
@@ -2707,7 +2755,7 @@ export function createApp(env = {}) {
 
         if (method === 'GET' && pathname === '/v1/public') {
           if (!defaultCls) fail(404, '默认班级不存在或已归档');
-          if (!defaultCls.public_read && env.PUBLIC_READ !== '1') fail(403, '默认班级未开启公开只读');
+          if (!defaultCls.public_read || getOrg().publicWebBoard === false) fail(403, '默认班级未开启公开只读');
           const { board } = homework.getBoard(defaultCls.id);
           const org = getOrg();
           const safeBoard = projectPublicBoard(board, { recentDays: org.publicWindowDays || 7 });
@@ -2716,7 +2764,7 @@ export function createApp(env = {}) {
 
         if (method === 'GET' && pathname === '/v1/changes') {
           if (!defaultCls) fail(404, '默认班级不存在或已归档');
-          if (!defaultCls.public_read && env.PUBLIC_READ !== '1') fail(404);
+          if (!defaultCls.public_read || getOrg().publicWebBoard === false) fail(404);
           const currentRev = homework.getBoard(defaultCls.id).revision;
           const after = urlObj.searchParams.get('after');
           if (after !== String(currentRev)) return sendJson(res, 200, { revision: currentRev });
@@ -2731,7 +2779,10 @@ export function createApp(env = {}) {
           };
           const wake = () => {
             release();
-            if (!res.destroyed) sendJson(res, 200, { revision: homework.getBoard(defaultCls.id).revision });
+            if (res.destroyed) return;
+            const current = getLegacyDefaultClass();
+            if (!current?.public_read || current.id !== defaultCls.id || getOrg().publicWebBoard === false) return sendJson(res, 403, {error:'公开访问已关闭'});
+            sendJson(res, 200, { revision: homework.getBoard(defaultCls.id).revision });
           };
           removeWaiter = events.addLegacyWaiter(defaultCls.id, wake);
           if (!removeWaiter) fail(503);
@@ -2764,11 +2815,12 @@ export function createApp(env = {}) {
           return sendJson(res, 200, { ok: true });
         }
 
+        if (matchedClassByEditCode && ['/v1/chat/completions','/v1/audio/transcriptions','/v1/speech_to_text'].includes(pathname)) fail(403, '编辑码不包含 AI 权限');
         if (method === 'POST' && pathname === '/v1/chat/completions') {
           const input = await readJson(req, 256 * 1024);
           const out = await aiProxy.proxyChat(input, {
             deviceId: dev?.id || 'legacy',
-            classId: dev?.class_id || matchedClassByEditCode?.id || defaultCls?.id || '',
+            classId: dev ? dev.class_id : defaultCls?.id || '',
           });
           return sendJson(res, 200, out);
         }
@@ -2777,7 +2829,7 @@ export function createApp(env = {}) {
           const bytes = await readBody(req, 8 * 1024 * 1024 + 65536);
           const out = await aiProxy.proxyAudio(bytes, req.headers['content-type'], {
             deviceId: dev?.id || 'legacy',
-            classId: dev?.class_id || matchedClassByEditCode?.id || defaultCls?.id || '',
+            classId: dev ? dev.class_id : defaultCls?.id || '',
           });
           return sendJson(res, 200, out);
         }
@@ -2796,6 +2848,7 @@ export function createApp(env = {}) {
 
         if (method === 'PUT' && pathname === '/v1/homework') {
           const next = await readJson(req, MAX_JSON_BYTES);
+          ensureWritable(targetClassId, dev?.id);
           const { serialized } = homework.commitBoard(targetClassId, next, { expectRevision: next?.revision });
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
           return res.end(serialized);
@@ -2803,6 +2856,7 @@ export function createApp(env = {}) {
 
         if (method === 'POST' && pathname === '/v1/items') {
           const payload = await readJson(req, 65536);
+          ensureWritable(targetClassId, dev?.id);
           const { serialized } = homework.appendItem(targetClassId, payload);
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
           return res.end(serialized);
@@ -2854,7 +2908,7 @@ export function createApp(env = {}) {
       if ((e.status || 500) >= 500) {
         logger.error('HTTP 500 error', { url: req.url, method: req.method, error: e.message });
       }
-      sendJson(res, e.status || 500, { error: e.message || 'Request failed' });
+      sendJson(res, e.status || 500, { error: (e.status || 500) >= 500 ? '服务暂时不可用，请联系管理员查看日志' : e.message || 'Request failed' });
     }
   });
 

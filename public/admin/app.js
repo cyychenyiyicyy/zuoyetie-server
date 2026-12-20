@@ -252,10 +252,38 @@ function confirmDanger({ title, detail, impactText, confirmLabel = '确认执行
   });
 }
 
+const AUDIT_FIELD_ZH = {
+  theme: '主题',
+  lockTheme: '锁定主题',
+  scale: '字号缩放',
+  lockScale: '锁定字号',
+  startupWindow: '启动窗口状态',
+  lockStartupWindow: '锁定启动窗口',
+  autoStart: '开机前台自启',
+  lockSettings: '锁定设置页',
+  settingsPin: '设置解锁 PIN',
+  readOnlyMode: '只读模式',
+  allowAiLab: '允许 AI 语音/解析',
+  allowVoiceAi: '允许语音转写',
+  allowNodePlugins: '允许 Node 插件',
+  seatCount: '班级座位数',
+  excludedSeats: '排除座号',
+  managedSubjects: '统一科目',
+  managedWords: '统一常用词',
+  cardStylePreset: '卡片风格预设',
+  cardStyleCustom: '自定义卡片样式',
+  customTitleBadge: '顶部角标',
+  localExitPin: '离线应急退出 PIN',
+  exitProtected: '退出集控保护',
+  beforeName: '原名称',
+  afterName: '新名称',
+  publicRead: '公开只读',
+};
+
 function formatAuditDetail(a) {
   const d = a.detail || {};
   if (d.diff && typeof d.diff === 'object') {
-    const entries = Object.entries(d.diff).slice(0, 4).map(([k, v]) => `${k}: ${JSON.stringify(v.before)} → ${JSON.stringify(v.after)}`);
+    const entries = Object.entries(d.diff).slice(0, 4).map(([k, v]) => `${AUDIT_FIELD_ZH[k] || k}: ${JSON.stringify(v.before)} → ${JSON.stringify(v.after)}`);
     return entries.length ? entries.join('；') : `策略版本 v${d.version || ''}`;
   }
   if (d.before && d.after) {
@@ -1209,7 +1237,7 @@ function renderUpdates() {
         </div>
         <div class="form-row">
           <div class="field"><label>安装时机</label><select name="timing">
-          ${[['startup','每次启动时静默检查并安装'],['immediate','立即静默更新（避开上课时段）'],['window','仅指定时段静默安装'],['confirm','需要老师确认']].map(([k,label]) => '<option value="'+k+'" '+((pol.timing || 'startup')===k?'selected':'')+'>'+label+'</option>').join('')}
+          ${[['startup','每次启动时静默检查并安装（启动后 30 分钟空闲窗口）'],['immediate','立即静默更新（需满足允许重启时段且无人操作）'],['window','仅指定时段静默安装'],['confirm','需要老师确认']].map(([k,label]) => '<option value="'+k+'" '+((pol.timing || 'startup')===k?'selected':'')+'>'+label+'</option>').join('')}
           </select></div>
           <div class="field"><label>允许自动重启的时段（可跨午夜，指定时段模式始终遵守）</label>
             <input type="time" required name="windowStart" value="${esc(pol.windowStart || '18:00')}" />
@@ -1231,7 +1259,8 @@ function renderUpdates() {
           <div><div class="switch-title">包含预览版（Pre-release）</div><div class="switch-sub">允许同步并推送测试构建版本</div></div>
           <label class="md-switch"><input type="checkbox" name="includePreRelease" ${pol.includePreRelease ? 'checked' : ''} /><span class="md-switch-track"></span></label>
         </div>
-        <div style="margin-top:14px;display:flex;justify-content:flex-end">
+        <div style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <small class="muted">注意：现有 v1.9 及更早教室机无静默更新能力，需先人工安装一次 2.0 或在各教室运行一行安装脚本，之后才支持自动静默更新。</small>
           <button type="submit" class="btn filled">保存并下发更新策略</button>
         </div>
       </form>
@@ -1444,7 +1473,7 @@ function renderSystem() {
             当前占用：数据库 <strong>${fmtBytes(disk.dbBytes)}</strong> · 安装包缓存 <strong>${fmtBytes(disk.updatesBytes)}</strong> · 插件 <strong>${fmtBytes(disk.pluginsBytes)}</strong> · 日志 <strong>${fmtBytes(disk.logsBytes)}</strong>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
-            <p class="muted">备份含班级数据和设备签名私钥，下载后请加密保管。恢复后需重新缓存或上传安装包。</p>
+            <p class="muted">备份含班级数据、插件包和设备签名私钥，下载后请加密保管。注意：备份<strong>不含</strong> <code>server-secret.key</code>，迁移到新服务器时如需保留已加密的 AI 上游密钥，请一并复制该文件或恢复后重新填写；恢复后所有现有会话会注销，并需重新缓存或上传安装包。</p>
             <a class="btn filled sm" href="/api/v1/admin/backup">导出全量 WAL 一致备份 (.zytbak.gz)</a>
             <label class="btn tonal sm" style="cursor:pointer">
               上传备份包在线恢复
@@ -2431,10 +2460,10 @@ function openInviteModal() {
         </select>
       </div>
       <div class="form-row">
-        <div class="field"><label>最大可用次数（0 为不限）</label><input type="number" name="maxUses" min="0" value="0" /></div>
-        <div class="field"><label>有效期（小时，0 为永久）</label><input type="number" name="expiresHours" min="0" value="168" /></div>
+        <div class="field"><label>最大可用次数（0 为不限）</label><input type="number" name="maxUses" min="0" value="5" /></div>
+        <div class="field"><label>有效期（小时，0 为永久）</label><input type="number" name="expiresHours" min="0" value="24" /></div>
       </div>
-      <div class="modal-actions"><button type="submit" class="btn filled">生成接入邀请</button></div>
+      <div class="modal-actions"><button type="submit" class="btn filled">生成接入邀请</button><small>邀请码可下载部署包。部署完成请立即吊销，解绑设备不会撤销邀请码。</small></div>
     </form>
   `, {
     onMount: (close) => {

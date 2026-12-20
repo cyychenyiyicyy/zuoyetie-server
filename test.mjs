@@ -124,7 +124,7 @@ test('v1 legacy: AI proxy keeps upstream keys on server and supports file-only A
   const data = new FormData();
   data.append('file', new Blob(['sample']), 'voice.wav');
   assert.equal((await post('speech_to_text', data)).text, '数学');
-  assert.equal((await post('chat/completions', JSON.stringify({ messages: [] }))).answer, 'ok');
+  assert.equal((await post('chat/completions', JSON.stringify({ messages: [{role:'user',content:'hi'}] }))).answer, 'ok');
 });
 
 test('v1 legacy: public board privacy projection, changes, six digit code & non-DoS rate limiter', async (t) => {
@@ -135,7 +135,7 @@ test('v1 legacy: public board privacy projection, changes, six digit code & non-
   const base = await startServer(t, env);
   const get = globalThis.fetch;
   const call = (path, init = {}) => get(base + path, init);
-  assert.equal(await (await call('/')).text(), '作业帖');
+  assert.match(await (await call('/')).text(), /board-root/);
   assert.equal((await call('/ai-signing.key')).status, 404);
   const pub0 = await (await call('/v1/public')).json();
   assert.equal(pub0.checkin, undefined, 'public board must strip checkin');
@@ -611,7 +611,11 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
     headers: { Cookie: adminCookie, 'Content-Type': 'application/octet-stream' },
     body: bakBuf,
   });
-  assert.equal(restoreRes.status, 200);
+  assert.equal(restoreRes.status, 200, await restoreRes.text());
+  assert.equal((await adminCall('GET','/api/v1/admin/dashboard')).status,401);
+  const login = await adminCall('POST','/api/v1/admin/login',{username:'admin',password:'strong-password-2026'});
+  assert.equal(login.status,200);
+  adminCookie = login.headers.get('set-cookie').split(';')[0];
 
   // 10. L5: Admin password change immediately revokes old sessions!
   const oldCookie = adminCookie;
@@ -632,20 +636,220 @@ test('upgrade old schema and restore signing identity on another machine', () =>
   const dir = mkdtempSync(join(tmpdir(), 'zyt-old-'));
   const original = openDatabase(dir);
   const key = original.signing.publicKeyBase64;
-  original.db.exec(`DROP INDEX idx_devices_mac;
+  // Seed authentic admin, classes, devices, and homework rows before downgrading schema to v2
+  const now = Date.now();
+  original.db.prepare(
+    `INSERT INTO admins (id, username, password_hash, role, created_at)
+     VALUES ('adm_legacy', 'admin', 'scrypt$legacy$hash', 'superadmin', ?)`
+  ).run(now);
+  original.db.prepare(
+    `INSERT INTO classes (id, name, slug, join_code, read_code, edit_code, enroll_code, public_read, revision, board_json, created_at, updated_at)
+     VALUES ('cls_legacy', '高二(8)班', 'g2-8', 'J11111', 'R11111', 'E11111', 'N11111', 0, 3, '{"revision":3,"subjects":[],"archivedSubjects":[],"days":{"2026-12-20":{"math":[{"id":"i1","book":"导学案"}]}}}', ?, ?)`
+  ).run(now, now);
+  original.db.prepare(
+    `INSERT INTO devices (id, name, class_id, token_hash, status, enrolled_at, last_seen_at)
+     VALUES ('dev_legacy', '高二8班大屏', 'cls_legacy', 'legacyhash', 'active', ?, ?)`
+  ).run(now, now);
+  original.db.exec(`DROP INDEX idx_devices_machine; ALTER TABLE devices DROP COLUMN machine_id; DROP INDEX idx_devices_mac;
     ALTER TABLE devices DROP COLUMN mac_address;
     PRAGMA user_version = 2;`);
   original.db.close();
   const upgraded = openDatabase(dir);
   assert.ok(upgraded.db.prepare('PRAGMA table_info(devices)').all().some(c=>c.name==='mac_address'));
+  assert.ok(upgraded.db.prepare('PRAGMA table_info(devices)').all().some(c=>c.name==='machine_id'));
+  assert.equal(upgraded.db.prepare("SELECT name FROM classes WHERE id='cls_legacy'").get().name, '高二(8)班');
+  assert.equal(upgraded.db.prepare("SELECT name FROM devices WHERE id='dev_legacy'").get().name, '高二8班大屏');
+  assert.match(upgraded.db.prepare("SELECT board_json FROM classes WHERE id='cls_legacy'").get().board_json, /导学案/);
   const other = openDatabase(mkdtempSync(join(tmpdir(),'zyt-new-')));
-  assert.notEqual(key,other.signing.publicKeyBase64);
+  const otherOriginalKey = other.signing.publicKeyBase64;
+  assert.notEqual(key, otherOriginalKey);
+  // Failed/corrupted restore must leave existing DB & signing identity untouched
+  assert.throws(() => other.restoreFullBackupBuffer(Buffer.from('{"version":2,"dbBase64":"bad"}')));
+  assert.equal(other.signing.publicKeyBase64, otherOriginalKey);
+  const brokenPayload = JSON.stringify({
+    version: 2,
+    dbBase64: Buffer.from('not-sqlite').toString('base64'),
+    signingPem: 'invalid-pem',
+    pluginBundles: {},
+  });
+  assert.throws(() => other.restoreFullBackupBuffer(Buffer.from(brokenPayload)));
+  assert.equal(other.signing.publicKeyBase64, otherOriginalKey);
+  // Valid restore succeeds and preserves data + signing key
   other.restoreFullBackupBuffer(upgraded.createFullBackupBuffer());
-  assert.equal(other.signing.publicKeyBase64,key);
+  assert.equal(other.signing.publicKeyBase64, key);
+  assert.equal(other.db.prepare("SELECT name FROM classes WHERE id='cls_legacy'").get().name, '高二(8)班');
   const payload = 'device-state';
   assert.ok(upgraded.signing.verify(payload,other.signing.sign(payload)));
   upgraded.db.close();
   other.db.close();
+});
+
+test('security regressions: enroll identity, PUBLIC_READ override, AI policy/quota, readOnlyMode, policy JSON validation & command bounds', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'zyt-sec-'));
+  const base = await startServer(t, {
+    DATA_DIR: dir,
+    AUTH_CODE: '123456',
+    PUBLIC_READ: '1',
+    AI_UPSTREAM_URL: 'https://llm.example/v1/chat/completions',
+    AI_UPSTREAM_KEY: 'sk-test-key',
+    AI_MODEL: 'test-model',
+  });
+  const setupRes = await fetch(base + '/api/v1/admin/setup', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      orgName: '安全测试中学',
+      username: 'admin',
+      password: 'strong-password-2026',
+      initialClasses: ['高三(1)班'],
+    }),
+  });
+  assert.equal(setupRes.status, 200);
+  const cookie = setupRes.headers.get('set-cookie').split(';')[0];
+  const adminCall = async (method, path, body) => {
+    const res = await fetch(base + path, {
+      method,
+      headers: { Cookie: cookie, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, json: await res.json().catch(() => ({})) };
+  };
+  const allCls = (await adminCall('GET', '/api/v1/admin/classes')).json;
+  const cls = allCls.find((c) => c.name === '高三(1)班') || allCls[0];
+  const defaultCls = allCls.find((c) => c.id === 'default');
+  assert.ok(defaultCls);
+
+  // 1. Empty machineId + macAddress rejected on all enrollment paths
+  const inv = (await adminCall('POST', '/api/v1/admin/invites', { classId: cls.id, maxUses: 2, expiresHours: 24 })).json;
+  assert.equal((await fetch(base + '/api/v1/enroll/invite', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ inviteCode: inv.code, deviceName: '空标识机' }),
+  })).status, 400);
+  assert.equal((await fetch(base + '/api/v1/enroll/class', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ classId: cls.id, enrollCode: cls.enrollCode, deviceName: '空标识机' }),
+  })).status, 400);
+  assert.equal((await fetch(base + '/api/v1/enroll/pair/request', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ deviceName: '空标识机' }),
+  })).status, 400);
+
+  // Enroll a real device with hardware identity
+  const enr = await (await fetch(base + '/api/v1/enroll/invite', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ inviteCode: inv.code, machineId: 'M-SEC-1', macAddress: 'aa:bb:cc:dd:ee:01', deviceName: '测试机1' }),
+  })).json();
+  assert.ok(enr.deviceToken);
+
+  // 2. PUBLIC_READ=1 must NOT override admin disabling publicRead / publicWebBoard
+  assert.equal((await fetch(base + '/v1/public')).status, 200);
+  await adminCall('PATCH', `/api/v1/admin/classes/${defaultCls.id}`, { publicRead: false });
+  assert.equal((await fetch(base + '/v1/public')).status, 403);
+  assert.equal((await fetch(base + '/v1/changes')).status, 404);
+  await adminCall('PATCH', `/api/v1/admin/classes/${defaultCls.id}`, { publicRead: true });
+  assert.equal((await fetch(base + '/v1/public')).status, 200);
+  await adminCall('PUT', '/api/v1/admin/org', { publicWebBoard: false });
+  assert.equal((await fetch(base + '/v1/public')).status, 403);
+  assert.equal((await fetch(base + '/v1/changes')).status, 404);
+  await adminCall('PUT', '/api/v1/admin/org', { publicWebBoard: true });
+
+  // 3. Edit code cannot invoke AI; allowAiLab=false blocks device AI; concurrent quota enforced
+  const editAi = await fetch(base + '/v1/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + cls.editCode, 'content-type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(editAi.status, 403);
+
+  await adminCall('PUT', '/api/v1/admin/ai/config', {
+    enabled: true,
+    allowAiLab: true,
+    dailyQuotaPerClass: 1,
+    llmProviders: [{ name: 'test', baseUrl: 'https://llm.example/v1', apiKey: 'sk-test-key', model: 'test-model', enabled: true }],
+  });
+  await adminCall('PUT', '/api/v1/admin/policies?scope=global', { allowAiLab: false });
+  const blockedAi = await fetch(base + '/api/v1/device/ai/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + enr.deviceToken, 'content-type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(blockedAi.status, 403);
+
+  await adminCall('PUT', '/api/v1/admin/policies?scope=global', { allowAiLab: true });
+  const nativeFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    if (String(url).startsWith('https://llm.example/')) {
+      await new Promise((r) => setTimeout(r, 40));
+      return Response.json({ choices: [{ message: { content: 'ok' } }] });
+    }
+    return nativeFetch(url, opts);
+  });
+  const callAi = () => nativeFetch(base + '/api/v1/device/ai/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + enr.deviceToken, 'content-type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  const [ai1, ai2] = await Promise.all([callAi(), callAi()]);
+  assert.deepEqual([ai1.status, ai2.status].sort((a, b) => a - b), [200, 429]);
+
+  // 4. readOnlyMode blocks mobile/web/v1 writes
+  await adminCall('PUT', '/api/v1/admin/policies?scope=global', { readOnlyMode: true });
+  const unlock = await (await nativeFetch(base + `/api/v1/public/classes/${cls.id}/unlock`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code: cls.editCode }),
+  })).json();
+  assert.ok(unlock.token);
+  const roPut = await nativeFetch(base + `/api/v1/public/classes/${cls.id}/board`, {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer ' + unlock.token, 'content-type': 'application/json' },
+    body: JSON.stringify({ revision: 0, subjects: [], archivedSubjects: [], days: {} }),
+  });
+  assert.equal(roPut.status, 403);
+  const roV1 = await nativeFetch(base + '/v1/homework', {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer ' + cls.editCode, 'content-type': 'application/json' },
+    body: JSON.stringify({ revision: 0, subjects: [], archivedSubjects: [], days: {} }),
+  });
+  assert.equal(roV1.status, 403);
+
+  // 5. Invalid managedSubjects / managedWords / cardStyleCustom JSON rejected with 400
+  assert.equal((await adminCall('PUT', '/api/v1/admin/policies?scope=global', {
+    managedSubjects: [{ id: 'bad id!', name: '' }],
+  })).status, 400);
+  assert.equal((await adminCall('PUT', '/api/v1/admin/policies?scope=global', {
+    managedWords: { math: [123] },
+  })).status, 400);
+  assert.equal((await adminCall('PUT', '/api/v1/admin/policies?scope=global', {
+    cardStyleCustom: { radius: -99 },
+  })).status, 400);
+
+  // 6. Command ttlSec=-1 rejected, missing targetId rejected, cross-device ack rejected
+  assert.equal((await adminCall('POST', '/api/v1/admin/commands', {
+    scope: 'global', type: 'sync_now', ttlSec: -1,
+  })).status, 400);
+  assert.equal((await adminCall('POST', '/api/v1/admin/commands', {
+    scope: 'device', targetId: 'nonexistent-dev', type: 'sync_now',
+  })).status, 404);
+  const cmdRes = await adminCall('POST', '/api/v1/admin/commands', {
+    scope: 'device', targetId: enr.deviceId, type: 'sync_now', ttlSec: 60,
+  });
+  assert.equal(cmdRes.status, 201);
+  const enr2 = await (await nativeFetch(base + '/api/v1/enroll/invite', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ inviteCode: inv.code, machineId: 'M-SEC-2', macAddress: 'aa:bb:cc:dd:ee:02', deviceName: '测试机2' }),
+  })).json();
+  const badAck = await nativeFetch(base + `/api/v1/device/commands/${cmdRes.json.id}/ack`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + enr2.deviceToken, 'content-type': 'application/json' },
+    body: JSON.stringify({ ok: true }),
+  });
+  assert.equal(badAck.status, 403);
 });
 
 test('only one overlapping setup request can commit', async t => {

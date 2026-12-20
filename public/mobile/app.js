@@ -103,7 +103,7 @@ import { winterScene } from '/winter.js';
     requestedSlug: new URLSearchParams(location.search).get('class') || '',
     board: null,
     announcements: [],
-    sessionToken: '', // Strictly in-memory only; never persisted
+    sessionToken: '', // Per-tab session, never store class codes.
     role: 'public', // 'public' | 'read' | 'edit'
     lockedOnly: false,
     mode: 'board', // 'board' | 'checkin'
@@ -280,7 +280,11 @@ class BoardEvents extends EventTarget {
   }
   close() { this.abort.abort(); clearTimeout(this.timer); }
   async connect(url, token, delay = 1000) {
-    const {signal} = this.abort;
+    const attempt = new AbortController();
+    const {signal} = attempt;
+    const stop = () => attempt.abort();
+    this.abort.signal.addEventListener('abort',stop,{once:true});
+    let watchdog = setTimeout(stop, 20000);
     try {
       const headers = {Accept:'text/event-stream'};
       if (token) headers.Authorization = 'Bearer ' + token;
@@ -291,6 +295,8 @@ class BoardEvents extends EventTarget {
       const decoder = new TextDecoder();
       let line = '';
       while (!signal.aborted) {
+        clearTimeout(watchdog);
+        watchdog = setTimeout(stop, 65000);
         const chunk = await reader.read();
         if (chunk.done) break;
         const parts = (line + decoder.decode(chunk.value,{stream:true})).split('\n');
@@ -301,7 +307,9 @@ class BoardEvents extends EventTarget {
         }
       }
     } catch { /* reconnect unless explicitly closed */ }
-    if (!signal.aborted) {
+    clearTimeout(watchdog);
+    this.abort.signal.removeEventListener('abort',stop);
+    if (!this.abort.signal.aborted) {
       this.onerror?.();
       this.timer = setTimeout(()=>this.connect(url, token, Math.min(60000, delay * 2)), delay + Math.random()*600);
     }
@@ -348,7 +356,24 @@ function closeSse() {
 
   let boardRequest = 0;
   let sessionEpoch = 0;
+  function saveSession() {
+    try {
+      const {activeClass:c, sessionToken:token} = state;
+      if (c && token) sessionStorage.setItem('zyt-mobile', JSON.stringify({id:c.id,slug:c.slug,token}));
+    } catch {}
+  }
+  function restoreSession() {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem('zyt-mobile') || 'null');
+      if (!saved?.token || (state.requestedSlug && ![saved.id,saved.slug].includes(state.requestedSlug))) return;
+      state.requestedSlug = saved.slug || saved.id;
+      state.sessionToken = saved.token;
+    } catch {}
+  }
   function clearSession() {
+    try { sessionStorage.removeItem('zyt-mobile'); } catch {}
+    state.badge = '';
+    document.documentElement.style.removeProperty('--board-scale');
     ++boardRequest;
     ++sessionEpoch;
     closeSse();
@@ -375,7 +400,8 @@ function closeSse() {
         updateStatusBadge();
         return;
       }
-      if (res.status === 403) {
+      if (res.status === 403 || res.status === 401) {
+        if (state.sessionToken) showToast('授权已过期，请重新输入班级码');
         clearSession();
         state.lockedOnly = true;
         state.syncStatus = 'locked';
@@ -390,13 +416,29 @@ function closeSse() {
       if (typeof data.serverTime === 'number') {
         state.clockOffsetMs = data.serverTime - Date.now();
       }
+      if (state.sessionToken && data.role === 'public') {
+        clearSession();
+        state.lockedOnly = true;
+        state.syncStatus = 'locked';
+        render();
+        showToast('授权已过期，请重新输入班级码');
+        return;
+      }
+      const policy = data.policy || {};
+      if (policy.theme && state.policyTheme !== policy.theme) {
+        document.documentElement.classList.toggle('dark',policy.theme === 'dark');
+        state.policyTheme = policy.theme;
+      }
+      state.badge = policy.customTitleBadge || '';
+      document.documentElement.style.setProperty('--board-scale',String(Math.min(1.5,Math.max(.8,Number(policy.scale)||1))));
       state.etag = nextEtag;
       state.org = data.org || state.org;
       state.winter = (data.policy?.theme || state.org.defaultTheme) === 'christmas';
       state.activeClass = data.class || state.activeClass;
       state.board = data.board || { revision: 0, subjects: [], archivedSubjects: [], days: {} };
       state.announcements = Array.isArray(data.announcements) ? data.announcements : [];
-      state.role = data.role || (data.editable ? 'edit' : 'public');
+      state.role = data.role === 'edit' && data.editable === false ? 'read' : data.role || (data.editable ? 'edit' : 'public');
+      saveSession();
       state.lockedOnly = false;
       state.syncStatus = canEdit() ? 'unlocked' : state.role === 'read' ? 'read' : 'live';
       if (!state.checkinDateTouched) state.checkinDate = defaultCheckinDateKey();
@@ -416,6 +458,7 @@ function closeSse() {
     state.syncStatus = 'connecting';
     updateStatusBadge();
     try {
+      restoreSession();
       const res = await fetch('/api/v1/public/classes', { headers: authHeaders(), cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
@@ -666,7 +709,7 @@ function closeSse() {
   function renderTopbar() {
     updateStatusBadge();
     const titleEl = document.getElementById('brand-title');
-    if (titleEl) titleEl.textContent = state.org.name || '作业帖';
+    if (titleEl) titleEl.textContent = [state.org.name || '作业帖', state.badge].filter(Boolean).join(' · ');
 
     const clsWrap = document.getElementById('class-picker-wrap');
     if (clsWrap) {
@@ -695,6 +738,8 @@ function closeSse() {
     if (annBar) {
       if (state.announcements.length > 0) {
         const top = state.announcements[0];
+        annBar.onclick = () => window.alert(state.announcements.map(a => [a.text,a.detail].filter(Boolean).join('\n')).join('\n\n'));
+        annBar.title = '点击查看公告详情';
         annBar.className = 'ann-banner show tone-' + esc(top.tone || 'info');
         annBar.innerHTML =
           '<span class="ann-pill">公告</span>' +
@@ -1368,6 +1413,7 @@ function closeSse() {
       };
       renderModal();
     } else if (act === 'delete-hw') {
+      if (!window.confirm('确定删除这项作业及对应缺交记录吗？')) return;
       const subId = btn.dataset.subject;
       const id = btn.dataset.id;
       const dateKey = state.boardDate;
@@ -1375,6 +1421,9 @@ function closeSse() {
         const day = b.days[dateKey];
         if (!day || !Array.isArray(day[subId])) return;
         day[subId] = day[subId].filter((it) => it.id !== id);
+        const rec = b.checkin?.days?.[dateKey];
+        if (rec?.missing) delete rec.missing[id];
+        if (Array.isArray(rec?.registered)) rec.registered = rec.registered.filter(x=>x!==id);
         if (day[subId].length === 0) delete day[subId];
         if (Object.keys(day).length === 0) delete b.days[dateKey];
       }, '已删除作业');
@@ -1501,7 +1550,7 @@ function closeSse() {
           b.days[dateKey][origSubjectId] = origList.filter((it) => it.id !== editId);
           if (b.days[dateKey][origSubjectId].length === 0) delete b.days[dateKey][origSubjectId];
           const nextItem = {
-            id: editId,
+            ...old, id: editId,
             book,
             detail,
             due,
@@ -1512,7 +1561,9 @@ function closeSse() {
             ...(old?.source ? { source: old.source } : {}),
           };
           if (!b.days[dateKey][subjectId]) b.days[dateKey][subjectId] = [];
-          b.days[dateKey][subjectId].push(nextItem);
+          const index = origList.findIndex(it=>it.id===editId);
+          if (origSubjectId === subjectId && index >= 0) b.days[dateKey][subjectId].splice(index,0,nextItem);
+          else b.days[dateKey][subjectId].push(nextItem);
         } else {
           if (!b.days[dateKey][subjectId]) b.days[dateKey][subjectId] = [];
           b.days[dateKey][subjectId].push({ id: makeItemId(), book, detail, due, note, ts: Date.now(), manual: true });

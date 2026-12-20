@@ -397,19 +397,24 @@ export function createUpdateService(store, events) {
             continue;
           }
           const cl = Number(res.headers.get('content-length') || 0);
+          const cap = Math.min(asset.size || Infinity, 1024 * 1024 * 1024);
+          if (cl > cap) { await res.body.cancel(); throw Error('更新包超出大小上限'); }
           if (cl > 0) progress.total = cl;
 
           const hasher = createHash('sha256');
           const ws = createWriteStream(partPath);
           const started = Date.now();
           const nodeStream = Readable.fromWeb(res.body);
-          nodeStream.on('data', (chunk) => {
+          const limit = new Transform({transform(chunk, encoding, done) {
+            if (progress.received + chunk.length > cap) return done(Error('更新包超出大小上限'));
             hasher.update(chunk);
             progress.received += chunk.length;
             const sec = Math.max(0.1, (Date.now() - started) / 1000);
             progress.speed = Math.round(progress.received / sec);
-          });
-          await pipeline(nodeStream, ws);
+            done(null, chunk);
+          }});
+          await pipeline(nodeStream, limit, ws);
+          if (asset.size && progress.received !== asset.size) throw Error('更新包大小与清单不符');
 
           const actualSha = hasher.digest('hex');
           if (expectedSha && expectedSha !== actualSha) {
@@ -594,7 +599,7 @@ export function createUpdateService(store, events) {
    * - Includes server Ed25519 signature over canonical update payload so clients on LAN HTTP
    *   verify both directive integrity and installer SHA-256.
    */
-  function resolveForDevice({ classId = '', platform = '' } = {}) {
+  function resolveForDevice({ classId = '', platform = '', forInstaller = false } = {}) {
     const policy = getPolicy();
     const releases = listReleases();
     const appliesToClass =
@@ -625,14 +630,14 @@ export function createUpdateService(store, events) {
       });
     };
 
-    if (!appliesToClass && classId) chosen = null;
+    if (!forInstaller && (!appliesToClass || policy.mode === 'off')) chosen = null;
     const effectiveMode = appliesToClass ? policy.mode : 'off';
     const filteredAssets = chosen ? filterAssets(chosen.assets) : [];
-    const targetVersion =
+    const targetVersion = !chosen ? '' :
       policy.mode === 'pinned' || policy.mode === 'rollback'
         ? policy.targetVersion || chosen?.version || ''
         : chosen?.version || '';
-    const targetTag =
+    const targetTag = !chosen ? '' :
       policy.mode === 'pinned' || policy.mode === 'rollback'
         ? policy.targetTag || chosen?.tagName || ''
         : chosen?.tagName || '';

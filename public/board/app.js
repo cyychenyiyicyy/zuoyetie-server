@@ -160,7 +160,11 @@ class BoardEvents extends EventTarget {
   }
   close() { this.abort.abort(); clearTimeout(this.timer); }
   async connect(url, token, delay = 1000) {
-    const {signal} = this.abort;
+    const attempt = new AbortController();
+    const {signal} = attempt;
+    const stop = () => attempt.abort();
+    this.abort.signal.addEventListener('abort',stop,{once:true});
+    let watchdog = setTimeout(stop, 20000);
     try {
       const headers = {Accept:'text/event-stream'};
       if (token) headers.Authorization = 'Bearer ' + token;
@@ -171,6 +175,8 @@ class BoardEvents extends EventTarget {
       const decoder = new TextDecoder();
       let line = '';
       while (!signal.aborted) {
+        clearTimeout(watchdog);
+        watchdog = setTimeout(stop, 65000);
         const chunk = await reader.read();
         if (chunk.done) break;
         const parts = (line + decoder.decode(chunk.value,{stream:true})).split('\n');
@@ -181,7 +187,9 @@ class BoardEvents extends EventTarget {
         }
       }
     } catch { /* reconnect unless explicitly closed */ }
-    if (!signal.aborted) {
+    clearTimeout(watchdog);
+    this.abort.signal.removeEventListener('abort',stop);
+    if (!this.abort.signal.aborted) {
       this.onerror?.();
       this.timer = setTimeout(()=>this.connect(url, token, Math.min(60000, delay * 2)), delay + Math.random()*600);
     }
@@ -247,7 +255,7 @@ async function fetchClassBoard(classSlugOrId, { fromSse = false } = {}) {
       leaveBoard();
       // H13: Remember requested class so unlock modal works immediately!
       const known = state.classes.find((c) => c.slug === classSlugOrId || c.id === classSlugOrId);
-      state.activeClass = known || state.activeClass || { id: classSlugOrId, slug: classSlugOrId, name: classSlugOrId, publicRead: false };
+      state.activeClass = known || { id: classSlugOrId, slug: classSlugOrId, name: classSlugOrId, publicRead: false };
       state.needsAuth = true;
       state.connected = false;
       closeSse();

@@ -53,6 +53,38 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
   const out = {};
   const has = (k) => Object.prototype.hasOwnProperty.call(raw, k);
 
+  const invalid = field => { throw Object.assign(new Error(field + ' 格式无效，请检查 JSON 结构及字段范围'),{status:400}); };
+  const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const validId = v => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(v) && !['__proto__','constructor','prototype'].includes(v);
+  const index = (v,limit) => v === undefined || (Number.isInteger(v) && v >= 0 && v < limit);
+  if (raw.managedSubjects != null) {
+    const list = raw.managedSubjects;
+    if (!Array.isArray(list) || list.length > 30 || list.some(x => !object(x) || !validId(x.id) ||
+        typeof x.name !== 'string' || !x.name.trim() || x.name.length > 24 ||
+        (x.short !== undefined && (typeof x.short !== 'string' || x.short.length > 8)) ||
+        !index(x.icon,19) || !index(x.color,10)) || new Set(list.map(x=>x.id)).size !== list.length) invalid('统一科目');
+  }
+  if (raw.managedWords != null) {
+    if (!object(raw.managedWords) || Object.keys(raw.managedWords).length > 64 ||
+        Object.entries(raw.managedWords).some(([id,list]) => !validId(id) || !Array.isArray(list) || list.length > 200 ||
+          list.some(word=>typeof word !== 'string' || !word.trim() || word.length > 80))) invalid('常用词库');
+  }
+  if (raw.cardStyleCustom != null) {
+    const style = raw.cardStyleCustom;
+    const props = {
+      radius:'number',border:'number',shadow:'number',padding:'number',gap:'number',texture:'number',heading:'number',
+      fill:'number',accent:'number',caption:'string',divider:'boolean',stripe:'boolean',reserveSpace:'boolean'
+    };
+    if (!object(style) || Object.keys(style).length === 0 ||
+        Object.entries(style).some(([k,v]) => {
+          if (k === 'parts') return !object(v) || Object.values(v).some(part=>!object(part) || Object.values(part).some(x=>x != null && !['number','boolean','string'].includes(typeof x)));
+          if (k === 'stickers') return !Array.isArray(v) || v.length > 12 || v.some(layer=>!object(layer) || !['png','asset'].some(field=>typeof layer[field]==='string'));
+          if (k === 'caption') return typeof v !== 'string' || v.length > 40;
+          if (k === 'fill' || k === 'accent') return v != null && !index(v,4294967296);
+          return !Object.hasOwn(props,k) || typeof v !== props[k] || (typeof v === 'number' && (!Number.isFinite(v) || v<0 || v>256));
+        })) invalid('自定义卡片');
+  }
+
   if (has('theme')) {
     if (raw.theme === null && !isGlobal) out.theme = null;
     else {

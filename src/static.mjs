@@ -25,7 +25,7 @@ const MAX_CACHE_FILE_BYTES = 1024 * 1024;
 
 // H9: Content Security Policy restricting inline event vectors & framing while supporting local SPA assets
 const HTML_CSP =
-  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
 export function createStaticHandler(rootDir, { spaFallback = null } = {}) {
   if (!rootDir || !existsSync(rootDir)) return null;

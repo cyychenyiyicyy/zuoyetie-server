@@ -41,11 +41,11 @@ jobs:
           npm install --no-save --ignore-scripts playwright-core@1.55.0
           node --env-file=.env web-e2e.mjs
           image="$(docker inspect --format '{{.Config.Image}}' "$(docker compose ps -q central)")"
-          docker tag "$image" zuoyetie-server:2.0.0
-          docker image save --output "$RUNNER_TEMP/server.tar" zuoyetie-server:2.0.0
+          docker tag "$image" zuoyetie-server:ci
+          docker image save --output "$RUNNER_TEMP/server.tar" zuoyetie-server:ci
           gzip -c "$RUNNER_TEMP/server.tar" > zuoyetie-server.tar.gz
           docker image load --input zuoyetie-server.tar.gz
-          docker run --rm --network none zuoyetie-server:2.0.0 node --check /app/server.mjs
+          docker run --rm --network none zuoyetie-server:ci node --check /app/server.mjs
           sha256sum zuoyetie-server.tar.gz > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v6
@@ -73,7 +73,7 @@ jobs:
           grep -Fq "SERVER_VERSION = '$ver'" src/db.mjs
           sha256sum -c SHA256SUMS
           cat > release-notes.md <<'EOF'
-          ## 作业帖集控服务器 v2.0.0
+          ## 作业帖集控服务器 ${{ github.ref_name }}
 
           - **AGPL-3.0 开源协议**：自 v2.0.0 起本仓库采用 GNU AGPL-3.0 协议（v1.x 历史版本永久保持 MIT 协议）。
           - **单一服务端 + 双端自适应网页看板**：内置标准 MD3 桌面端作业看板（`/`）、需要联网的多班移动看板（`/m/`），以及分层中文 MD3 集控管理后台（`/admin/`）。

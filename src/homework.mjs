@@ -265,9 +265,9 @@ export function sanitizeBoardForImport(raw) {
 export function projectPublicBoard(board, { recentDays = 7 } = {}) {
   const today = shanghaiTodayKey();
   const todayMs = Date.parse(today + 'T00:00:00Z');
-  const windowMs = Math.max(1, Math.min(30, recentDays)) * 24 * 3600 * 1000;
+  const windowMs = (Math.max(1, Math.min(30, recentDays)) - 1) * 24 * 3600 * 1000;
   const minMs = todayMs - windowMs;
-  const maxMs = todayMs + 3 * 24 * 3600 * 1000;
+  const maxMs = todayMs;
 
   const filteredDays = {};
   for (const [dk, dayMap] of Object.entries(board.days || {})) {
@@ -379,7 +379,7 @@ export function createHomeworkService(store, events) {
       if (dk < beforeDate) archivedDays[dk] = current.days[dk];
       else keptDays[dk] = current.days[dk];
     }
-    const archivedDateKeys = Object.keys(archivedDays).sort();
+    const archivedDateKeys = [...new Set([...Object.keys(archivedDays),...Object.keys(current.checkin?.days || {}).filter(d=>d < beforeDate)])].sort();
     if (archivedDateKeys.length === 0) {
       return { ok: true, archivedDaysCount: 0, message: `${beforeDate} 之前没有可归档的历史记录` };
     }
@@ -394,7 +394,7 @@ export function createHomeworkService(store, events) {
     }
 
     const archivePayload = {
-      subjects: current.subjects,
+      subjects: current.subjects, archivedSubjects: current.archivedSubjects || [],
       days: archivedDays,
       ...(current.checkin ? { checkin: { ...current.checkin, days: archivedCheckinDays } } : {}),
     };
@@ -450,6 +450,7 @@ export function createHomeworkService(store, events) {
       current.checkin ??= { ...archive.checkin, days: {} };
       merge(current.checkin.days ??= {}, archive.checkin.days);
     }
+    current.archivedSubjects = [...new Set([...(current.archivedSubjects || []), ...(archive.archivedSubjects || []).filter(id=>!current.subjects.some(x=>x.id===id))])];
     for (const subject of archive.subjects || []) {
       if (!current.subjects.some(x => x.id === subject.id)) current.subjects.push(subject);
     }

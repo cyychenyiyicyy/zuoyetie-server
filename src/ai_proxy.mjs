@@ -1,3 +1,4 @@
+import { resolveEffectivePolicy } from './policy.mjs';
 import { shanghaiDayStartMs } from './db.mjs';
 
 const FREE_GLM_MODELS = ['glm-4.7-flash', 'glm-4.5-flash'];
@@ -179,6 +180,25 @@ export function createAiProxyService(store, env = {}) {
     };
   }
 
+  function authorize(meta, cfg, voice = false) {
+    if (meta.deviceId === 'admin-test') return;
+    if (!meta.classId || !db.prepare('SELECT 1 FROM classes WHERE id=? AND archived=0').get(meta.classId)) {
+      throw httpError(403, 'AI 服务需要已分班设备');
+    }
+    const {policy} = resolveEffectivePolicy(db, meta);
+    if (!cfg.enabled || !cfg.allowAiLab || policy.allowAiLab === false ||
+        (voice && (!cfg.allowVoiceAi || policy.allowVoiceAi === false))) throw httpError(403, '管理员已关闭此 AI 服务');
+  }
+
+  function reserve(meta, cfg, kind) {
+    checkRateLimit(meta, cfg);
+    checkDailyQuota(meta.classId, cfg.dailyQuotaPerClass);
+    // Reserve synchronously before any upstream await, including provider fallback.
+    const row = db.prepare("INSERT INTO ai_usage_logs (device_id,class_id,kind,provider,model,ok,latency_ms,created_at) VALUES (?,?,?,'','',0,0,?)")
+      .run(meta.deviceId || '', meta.classId || '', kind, Date.now());
+    return {...meta, usageId: row.lastInsertRowid};
+  }
+
   function checkDailyQuota(classId, quota) {
     if (!quota || quota <= 0 || !classId) return;
     // M21: Use Asia/Shanghai midnight instead of container UTC midnight
@@ -191,14 +211,9 @@ export function createAiProxyService(store, env = {}) {
     }
   }
 
-  function recordUsage({ deviceId = '', classId = '', kind, provider = '', model = '', ok = true, latencyMs = 0 }) {
-    try {
-      db.prepare(
-        'INSERT INTO ai_usage_logs (device_id, class_id, kind, provider, model, ok, latency_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-      ).run(deviceId, classId, kind, provider, model, ok ? 1 : 0, Math.round(latencyMs), Date.now());
-    } catch {
-      // Never fail user requests due to telemetry insert error
-    }
+  function recordUsage({ usageId, provider = '', model = '', ok = true, latencyMs = 0 }) {
+    db.prepare('UPDATE ai_usage_logs SET provider=?, model=?, ok=?, latency_ms=? WHERE id=?')
+      .run(provider, model, ok ? 1 : 0, Math.round(latencyMs), usageId);
   }
 
   async function callGlmFree(input, glmKey, meta) {
@@ -223,7 +238,7 @@ export function createAiProxyService(store, env = {}) {
             messages: messages.map(({ role, content }) => ({ role, content })),
             thinking: { type: 'disabled' },
             stream: false,
-            max_tokens: 4096,
+            max_tokens: input.max_tokens,
             response_format: response_format?.type === 'json_object' ? { type: 'json_object' } : undefined,
           }),
         });
@@ -253,10 +268,18 @@ export function createAiProxyService(store, env = {}) {
 
   async function proxyChat(input, meta = {}) {
     const cfg = getEffectiveConfig();
+    authorize(meta, cfg);
     if (!cfg.enabled || !cfg.llmReady) throw httpError(503, 'AI chat service not configured');
-    checkRateLimit(meta, cfg);
-    checkDailyQuota(meta.classId, cfg.dailyQuotaPerClass);
-
+    if (!Array.isArray(input?.messages) || !input.messages.length || input.messages.length > 120 ||
+        input.messages.some(m => !['user','assistant','system'].includes(m?.role) || typeof m.content !== 'string') ||
+        input.messages.reduce((n,m)=>n+m.content.length,0) > 64000) throw httpError(400, 'Invalid messages');
+    input = {
+      messages: input.messages.map(({role,content}) => ({role,content})),
+      max_tokens: Number.isInteger(input.max_tokens) ? Math.min(4096, Math.max(1,input.max_tokens)) : 4096,
+      temperature: Number.isFinite(input.temperature) ? Math.min(2, Math.max(0,input.temperature)) : undefined,
+      response_format: input.response_format?.type === 'json_object' ? {type:'json_object'} : undefined,
+    };
+    meta = reserve(meta, cfg, 'llm');
     if (cfg.useGlmFree) {
       return callGlmFree(input, cfg.glmKey, meta);
     }
@@ -287,6 +310,7 @@ export function createAiProxyService(store, env = {}) {
             messages: input.messages,
             model: provider.model,
             temperature: input.temperature,
+            max_tokens: input.max_tokens,
             response_format: input.response_format,
             stream: false,
           }),
@@ -322,11 +346,9 @@ export function createAiProxyService(store, env = {}) {
 
   async function proxyAudio(rawBytes, contentType, meta = {}) {
     const cfg = getEffectiveConfig();
+    authorize(meta, cfg, true);
     if (!cfg.enabled || !cfg.asrReady) throw httpError(503, 'AI ASR service not configured');
     if (rawBytes.length > MAX_AUDIO_BYTES) throw httpError(413, 'Audio exceeds limit');
-    checkRateLimit(meta, cfg);
-    checkDailyQuota(meta.classId, cfg.dailyQuotaPerClass);
-
     let file;
     try {
       const formData = await new Response(rawBytes, { headers: { 'content-type': contentType || '' } }).formData();
@@ -337,6 +359,7 @@ export function createAiProxyService(store, env = {}) {
     if (!(file instanceof Blob) || file.size > 8 * 1024 * 1024) throw httpError(400, 'Invalid audio file');
 
     const start = Date.now();
+    meta = reserve(meta, cfg, 'asr');
     for (const provider of cfg.asrProviders) {
       const endpoint = resolveAsrUrl(provider.baseUrl, provider.endpointPath, Boolean(provider.exactUrl));
       if (!endpoint) continue;

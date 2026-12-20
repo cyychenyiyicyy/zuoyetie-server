@@ -56,7 +56,7 @@ export function createEventHub() {
     const cleanup = () => {
       clearInterval(ping);
       if (bucket.delete(entry)) deviceStreamCount = Math.max(0, deviceStreamCount - 1);
-      if (bucket.size === 0) deviceClients.delete(deviceId);
+      if (bucket.size === 0 && deviceClients.get(deviceId) === bucket) deviceClients.delete(deviceId);
     };
     req.once('close', cleanup);
     res.once('close', cleanup);
@@ -102,7 +102,7 @@ export function createEventHub() {
         if (cur <= 0) publicIpCounts.delete(ip);
         else publicIpCounts.set(ip, cur);
       }
-      if (bucket.size === 0) classWebClients.delete(classId);
+      if (bucket.size === 0 && classWebClients.get(classId) === bucket) classWebClients.delete(classId);
     };
     req.once('close', cleanup);
     res.once('close', cleanup);
@@ -187,6 +187,18 @@ export function createEventHub() {
     return deviceClients.size;
   }
 
+  function disconnectDevice(id) {
+    for (const entry of [...(deviceClients.get(id) || [])]) entry.res.end();
+    deviceClients.delete(id);
+  }
+  function disconnectPublic(id) {
+    for (const cid of id ? [id] : new Set([...classWebClients.keys(), ...legacyWaiters.keys()])) {
+      for (const entry of [...(classWebClients.get(cid) || [])]) entry.res.end();
+      classWebClients.delete(cid);
+      for (const wake of [...(legacyWaiters.get(cid) || [])]) wake();
+    }
+  }
+
   function closeAll() {
     for (const bucket of deviceClients.values()) {
       for (const entry of bucket) { try { entry.res.end(); } catch {} }
@@ -219,6 +231,6 @@ export function createEventHub() {
     pushCommand,
     isDeviceConnected,
     onlineStreamCount,
-    closeAll,
+    disconnectDevice, disconnectPublic, closeAll,
   };
 }

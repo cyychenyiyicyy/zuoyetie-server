@@ -5,7 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
+  renameSync, rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -155,10 +155,7 @@ function loadOrCreateEd25519(dataDir) {
     get publicKeyBase64() {
       return publicKeyObj.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');
     },
-    restore(key) {
-      const tmp = privFile + '.' + randomBytes(8).toString('hex');
-      writeFileSync(tmp, key.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
-      renameSync(tmp, privFile);
+    activate(key) {
       privateKeyObj = key;
       publicKeyObj = createPublicKey(key);
     },
@@ -224,7 +221,7 @@ export function openDatabase(dataDir, env = {}) {
   }
   const legacyAiSecretKey = existsSync(legacyKeyFile) ? readFileSync(legacyKeyFile) : secretKey;
 
-  const signing = loadOrCreateEd25519(dataDir);
+
 
   const dbPath = join(dataDir, 'control.db');
   const db = new DatabaseSync(dbPath);
@@ -328,7 +325,7 @@ export function openDatabase(dataDir, env = {}) {
     );
     CREATE INDEX IF NOT EXISTS idx_devices_class ON devices(class_id);
     CREATE INDEX IF NOT EXISTS idx_devices_token ON devices(token_hash);
-    CREATE INDEX IF NOT EXISTS idx_devices_machine ON devices(machine_id);
+
 
 
     CREATE TABLE IF NOT EXISTS provisioning_rules (
@@ -522,7 +519,30 @@ export function openDatabase(dataDir, env = {}) {
   `);
 
   // M16: Schema migrations for existing v2.0-alpha DBs upgrading to SCHEMA_VERSION 4
+  // A crash between file replacement and SQLite COMMIT leaves the old files
+  // in the journal. The committed generation decides which copy to keep.
+  const journal = join(dataDir, '.restore-journal');
+  const pluginPath = join(dataDir, 'plugins-store');
+  const signingPath = join(dataDir, 'central-signing.pem');
+  function settleRestore() {
+    if (!existsSync(journal)) return;
+    const generation = join(journal, 'generation');
+    const committed = db.prepare("SELECT value_json FROM kv_settings WHERE key='restore_generation'").get()?.value_json;
+    if (!existsSync(generation) || committed !== readFileSync(generation, 'utf8')) {
+      if (existsSync(join(journal,'previous-plugins'))) {
+        if (existsSync(pluginPath)) renameSync(pluginPath, join(journal,'discarded'));
+        renameSync(join(journal,'previous-plugins'), pluginPath);
+      }
+      if (existsSync(join(journal,'previous.pem'))) renameSync(join(journal,'previous.pem'), signingPath);
+    }
+    rmSync(journal, {recursive:true, force:true});
+  }
+  settleRestore();
+  const signing = loadOrCreateEd25519(dataDir);
   const curSchema = db.prepare('PRAGMA user_version').get().user_version || 0;
+  ensureColumn(db, 'devices', 'machine_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'pairings', 'machine_id', "TEXT NOT NULL DEFAULT ''");
+  db.exec('CREATE INDEX IF NOT EXISTS idx_devices_machine ON devices(machine_id)');
   ensureColumn(db, 'devices', 'mac_address', "TEXT NOT NULL DEFAULT ''");
   db.exec('CREATE INDEX IF NOT EXISTS idx_devices_mac ON devices(mac_address)');
   if (curSchema < SCHEMA_VERSION) {
@@ -803,7 +823,7 @@ export function openDatabase(dataDir, env = {}) {
     let parsed;
     try {
       const text = rawBytes[0] === 0x1f && rawBytes[1] === 0x8b
-        ? gunzipSync(rawBytes).toString('utf8')
+        ? gunzipSync(rawBytes, {maxOutputLength: 512 * 1024 * 1024}).toString('utf8')
         : rawBytes.toString('utf8');
       parsed = JSON.parse(text);
     } catch {
@@ -817,14 +837,17 @@ export function openDatabase(dataDir, env = {}) {
       throw Object.assign(new Error('备份中的 SQLite 数据校验失败'), { status: 400 });
     }
     let restoredKey;
-    if (parsed.signingPem !== undefined) {
+    if (typeof parsed.signingPem !== 'string' || !parsed.pluginBundles || typeof parsed.pluginBundles !== 'object' || Array.isArray(parsed.pluginBundles)) {
+      throw Object.assign(new Error('备份缺少签名身份或插件清单'), {status:400});
+    }
+    {
       try {
         restoredKey = createPrivateKey(parsed.signingPem);
         if (restoredKey.asymmetricKeyType !== 'ed25519') throw Error();
       } catch { throw Object.assign(new Error('备份签名身份无效'), {status:400}); }
     }
     const tmpDb = join(dataDir, `.restore-${Date.now()}.db`);
-    writeFileSync(tmpDb, dbBuf);
+    writeFileSync(tmpDb, dbBuf, {mode:0o600,flag:'wx'});
     try {
       // Verify SQLite integrity before restoring tables
       const src = new DatabaseSync(tmpDb, { readOnly: true });
@@ -846,15 +869,15 @@ export function openDatabase(dataDir, env = {}) {
       const tables = [
         'kv_settings', 'admins', 'classes', 'archived_boards', 'devices', 'provisioning_rules',
         'invites', 'policies', 'policy_history', 'announcements', 'commands', 'command_acks',
-        'plugins', 'plugin_assignments', 'update_releases', 'update_assets', 'audit_logs',
+        'plugins', 'plugin_assignments', 'update_releases', 'update_assets', 'audit_logs', 'ai_usage_logs',
       ];
       for (const tbl of tables) {
         const exists = db.prepare("SELECT 1 FROM restore_src.sqlite_master WHERE type='table' AND name=?").get(tbl);
-        if (!exists) continue;
+        if (!exists) throw Object.assign(new Error('备份缺少数据表 ' + tbl), {status:400});
         const dstCols = db.prepare(`PRAGMA main.table_info(${tbl})`).all().map((c) => c.name);
         const srcCols = db.prepare(`PRAGMA restore_src.table_info(${tbl})`).all().map((c) => c.name);
         const common = dstCols.filter((c) => srcCols.includes(c));
-        if (!common.length) continue;
+        if (common.length !== dstCols.length) throw Object.assign(new Error('备份表结构不完整 ' + tbl), {status:400});
         const colList = common.join(', ');
         db.exec(`DELETE FROM main.${tbl}; INSERT INTO main.${tbl} (${colList}) SELECT ${colList} FROM restore_src.${tbl};`);
       }
@@ -862,27 +885,45 @@ export function openDatabase(dataDir, env = {}) {
       if (db.prepare('PRAGMA restore_src.user_version').get().user_version < 4) {
         db.exec("UPDATE update_assets SET sha256='' WHERE upstream_url<>''");
       }
-      if (restoredKey) signing.restore(restoredKey);
-      db.exec('COMMIT; PRAGMA foreign_keys = ON;');
+      db.exec('DELETE FROM admin_sessions; DELETE FROM web_sessions; DELETE FROM pairings;');
+      const invalid = message => Object.assign(new Error(message), {status:400});
+      if (db.prepare('PRAGMA main.foreign_key_check').get()) throw invalid('备份存在无效关联');
+      if (!db.prepare('SELECT 1 FROM admins').get() && db.prepare('SELECT 1 FROM classes').get()) throw invalid('备份缺少管理员');
+      const generation = JSON.stringify(randomBytes(16).toString('hex'));
+      mkdirSync(journal, {mode:0o700});
+      writeFileSync(join(journal, 'generation'), generation);
+      const staged = join(journal, 'next');
+      mkdirSync(staged);
+      for (const row of db.prepare('SELECT id,bundle_sha256 FROM plugins').all()) {
+        const json = parsed.pluginBundles[row.id];
+        if (!/^[a-z0-9][a-z0-9._-]{2,64}$/i.test(row.id) || row.id.includes('..') || typeof json !== 'string') throw invalid('插件包缺失或标识无效');
+        let bundle;
+        try { bundle = JSON.parse(json); } catch { throw invalid('插件包格式错误'); }
+        const {id, version, hasNodeRuntime, manifest, files} = bundle;
+        if (id !== row.id || sha256Hex(JSON.stringify({id,version,hasNodeRuntime,manifest,files})) !== row.bundle_sha256) throw invalid('插件包与数据库不匹配');
+        mkdirSync(join(staged,id));
+        writeFileSync(join(staged,id,'bundle.json'), json);
+      }
+      db.prepare("INSERT OR REPLACE INTO kv_settings (key,value_json,updated_at) VALUES ('restore_generation',?,?)").run(generation, Date.now());
+      writeFileSync(join(journal,'next.pem'),restoredKey.export({type:'pkcs8',format:'pem'}),{mode:0o600});
+      mkdirSync(pluginPath, {recursive:true});
+      renameSync(pluginPath,join(journal,'previous-plugins'));
+      renameSync(staged,pluginPath);
+      renameSync(signingPath,join(journal,'previous.pem'));
+      renameSync(join(journal,'next.pem'),signingPath);
+      db.exec('COMMIT');
+      signing.activate(restoredKey);
     } catch (err) {
-      try { db.exec('ROLLBACK; PRAGMA foreign_keys = ON;'); } catch {}
-      throw Object.assign(new Error(`恢复失败：${err.message}`), { status: 500 });
+      try { db.exec('ROLLBACK'); } catch {}
+      settleRestore();
+      if (err.status === 400) throw err;
+      throw Object.assign(new Error('恢复失败：' + err.message), { status: 500 });
     } finally {
+      db.exec('PRAGMA foreign_keys = ON');
       try { db.exec('DETACH DATABASE restore_src'); } catch {}
       try { unlinkSync(tmpDb); } catch {}
     }
-
-    // Restore plugin bundles safely
-    if (parsed.pluginBundles && typeof parsed.pluginBundles === 'object') {
-      const pluginsStore = join(dataDir, 'plugins-store');
-      mkdirSync(pluginsStore, { recursive: true });
-      for (const [dirName, jsonStr] of Object.entries(parsed.pluginBundles)) {
-        if (!/^[a-z0-9][a-z0-9._-]{2,64}$/i.test(dirName) || dirName.includes('..') || typeof jsonStr !== 'string') continue;
-        const pdir = join(pluginsStore, dirName);
-        mkdirSync(pdir, { recursive: true });
-        writeFileSync(join(pdir, 'bundle.json'), jsonStr, 'utf8');
-      }
-    }
+    settleRestore();
     logger.info('Restored full central control backup', { exportedAt: parsed.exportedAt });
     return { ok: true, exportedAt: parsed.exportedAt };
   }
