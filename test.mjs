@@ -90,30 +90,33 @@ test('v1 legacy: auth, mobile append, desktop CAS, checkin registered, invalid w
   assert.deepEqual(await get(), { ...board, revision: 5 });
 });
 
-test('v1 legacy: AI proxy keeps upstream keys on server and supports file-only ASR', async (t) => {
+test('OpenAI compatible chat and multipart transcription use configured routes and models', async (t) => {
   const code = randomBytes(24).toString('hex');
   const originalFetch = globalThis.fetch;
-  const llmEndpoint = 'https://opencode.ai/example';
+  const llmEndpoint = 'https://gateway.example/custom/v1/chat/completions';
   const base = await startServer(t, {
     AUTH_CODE: code,
     DATA_DIR: mkdtempSync(join(tmpdir(), 'zyt-')),
     LLM_URL: llmEndpoint,
-    LLM_SESSION: 'session',
+
     LLM_KEY: 'chat',
     LLM_MODEL: 'model',
-    ASR_URL: 'https://api.deepseek.com/v1/tools/asr',
+    ASR_URL: 'https://audio.example',
     ASR_KEY: 'voice',
     ASR_MODEL: 'asr',
-    ASR_FORMAT: 'deepseek',
+
   });
   t.mock.method(globalThis, 'fetch', async (endpoint, { headers, body }) => {
     if (endpoint === llmEndpoint) {
-      assert.equal(headers['x-opencode-session'], 'session');
+      assert.deepEqual(Object.keys(headers).sort(), ['Authorization', 'Content-Type']);
+      assert.equal(JSON.parse(body).model, 'model');
       assert.equal(headers.Authorization, 'Bearer chat');
-      return Response.json({ answer: 'ok' });
+      return Response.json({ choices: [{ message: { content: 'ok' } }] });
     }
     assert.equal(headers.Authorization, 'Bearer voice');
-    assert.deepEqual([...body.keys()], ['file']);
+    assert.equal(endpoint, 'https://audio.example/v1/audio/transcriptions');
+    assert.deepEqual([...body.keys()], ['file','model']);
+    assert.equal(body.get('model'), 'asr');
     return Response.json({ text: '数学' });
   });
   const post = async (route, body) =>
@@ -124,15 +127,19 @@ test('v1 legacy: AI proxy keeps upstream keys on server and supports file-only A
     })).json();
   const data = new FormData();
   data.append('file', new Blob(['sample']), 'voice.wav');
-  assert.equal((await post('speech_to_text', data)).text, '数学');
-  assert.equal((await post('chat/completions', JSON.stringify({ messages: [{role:'user',content:'hi'}] }))).answer, 'ok');
+  assert.equal((await post('audio/transcriptions', data)).text, '数学');
+  assert.equal((await post('chat/completions', JSON.stringify({ messages: [{role:'user',content:'hi'}] }))).choices[0].message.content, 'ok');
 });
 
 test('v1 legacy: public board privacy projection, changes, six digit code & non-DoS rate limiter', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'web-'));
   const dir = mkdtempSync(join(tmpdir(), 'private-'));
   writeFileSync(join(root, 'index.html'), '作业帖');
-  const env = { AUTH_CODE: '032719', PUBLIC_READ: '1', WEB_ROOT: root, DATA_DIR: dir, GLM_KEY: 'mock-only' };
+  const env = { AUTH_CODE: '032719', PUBLIC_READ: '1', WEB_ROOT: root, DATA_DIR: dir };
+  const store = openDatabase(dir, env);
+  store.setKv('ai_config', {enabled:true, llmProviders: ['first','second'].map(model =>
+    ({id:model,baseUrl:'https://gateway.example/openai',apiKey:'test',model}))});
+  store.close();
   const base = await startServer(t, env);
   const get = globalThis.fetch;
   const call = (path, init = {}) => get(base + path, init);
@@ -168,7 +175,7 @@ test('v1 legacy: public board privacy projection, changes, six digit code & non-
 
   const tried = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(url, 'https://open.bigmodel.cn/api/paas/v4/chat/completions');
+    assert.equal(url, 'https://gateway.example/openai/chat/completions');
     const model = JSON.parse(options.body).model;
     tried.push(model);
     return tried.length === 1 ? new Response('', { status: 429 }) : Response.json({ choices: [{ message: { content: 'ok' } }] });
@@ -179,7 +186,7 @@ test('v1 legacy: public board privacy projection, changes, six digit code & non-
     body: JSON.stringify({ model: 'unexpected', messages: [{ role: 'user', content: 'test' }] }),
   });
   assert.equal(reply.status, 200);
-  assert.deepEqual(tried, ['glm-4.7-flash', 'glm-4.5-flash']);
+  assert.deepEqual(tried, ['first', 'second']);
 
   for (let i = 0; i < 8; i++) {
     assert.equal((await call('/v1/homework', { headers: { Authorization: 'Bearer wrong' } })).status, 401);
@@ -199,7 +206,7 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   // M7: /health must NOT leak orgName, classCount or onlineDevices
   const health = await (await fetch(base + '/health')).json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, '2.0.0');
+  assert.equal(health.version, '2.0.1');
   assert.equal(health.mode, 'central-control');
   assert.equal(health.classCount, undefined);
   assert.equal(health.orgName, undefined);
@@ -552,15 +559,36 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   // 8. H4: AI config NEVER leaks plaintext API keys
   await adminCall('PUT', '/api/v1/admin/ai/config', {
     enabled: true,
-    useGlmFree: false,
-    glmKey: 'secret-glm-key-9999',
+    dailyQuotaPerClass: null,
     llmProviders: [{ id: 'p1', name: 'TestLLM', baseUrl: 'https://llm.local/v1', apiKey: 'sk-super-secret-1234', model: 'm1' }],
   });
   const safeAi = (await adminCall('GET', '/api/v1/admin/ai/config')).json;
-  assert.equal(JSON.stringify(safeAi).includes('secret-glm-key-9999'), false);
+  assert.equal(safeAi.dailyQuotaPerClass, null);
   assert.equal(JSON.stringify(safeAi).includes('sk-super-secret-1234'), false);
-  assert.equal(safeAi.hasGlmKey, true);
+
   assert.equal(safeAi.llmProviders[0].hasApiKey, true);
+  const imagePath = '/api/v1/public/splash';
+  const splashPath = '/api/v1/admin/splash';
+  assert.equal((await fetch(base + imagePath)).status, 204);
+  assert.equal((await fetch(base + splashPath, {method:'PUT'})).status, 401);
+  assert.equal((await adminCall('PUT', splashPath, {invalid:true})).status, 400);
+  const logo = readFileSync(new URL('./public/board/logo.png', import.meta.url));
+  const upload = await fetch(base + splashPath,{method:'PUT',headers:{Cookie:adminCookie},body:logo});
+  assert.equal(upload.status,200);
+  const cover = await fetch(base + imagePath);
+  assert.equal(cover.headers.get('content-type'),'image/png');
+  assert.deepEqual(Buffer.from(await cover.arrayBuffer()),logo);
+  assert.equal((await fetch(base + imagePath,{headers:{'if-none-match':cover.headers.get('etag')}})).status,304);
+  assert.equal((await adminCall('DELETE',splashPath)).status,200);
+  assert.equal((await fetch(base + imagePath)).status,204);
+  const patchDev = await adminCall('PATCH', `/api/v1/admin/devices/${encodeURIComponent(dev1Id)}`, {
+    name: '教室大屏 1 号',
+    clearCloneAlert: true,
+  });
+  assert.equal(patchDev.status, 200);
+  assert.equal((await adminCall('PUT','/api/v1/admin/ai/config',{llmProviders:[
+    {...safeAi.llmProviders[0],baseUrl:'https://other.example/v1'}
+  ]})).status,400);
 
   // 9. H20: Full Consistent WAL-Safe Backup & Online Atomic Restore + M19 Semester Archive
   const importRes = await adminCall('POST', `/api/v1/admin/classes/${class1.id}/import-legacy`, {

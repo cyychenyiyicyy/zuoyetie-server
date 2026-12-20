@@ -24,7 +24,7 @@ import {
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
-export const SERVER_VERSION = '2.0.0';
+export const SERVER_VERSION = '2.0.1';
 const SCHEMA_VERSION = 4;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const SHANGHAI_OFFSET_MS = 8 * 3600 * 1000;
@@ -756,10 +756,8 @@ export function openDatabase(dataDir, env = {}) {
         id: 'env-llm',
         name: '环境变量 LLM',
         baseUrl: env.LLM_URL,
-        exactUrl: true,
         apiKey: env.LLM_KEY,
         model: env.LLM_MODEL,
-        session: env.LLM_SESSION || '',
         enabled: true,
       });
     }
@@ -769,17 +767,13 @@ export function openDatabase(dataDir, env = {}) {
         id: 'env-asr',
         name: '环境变量 ASR',
         baseUrl: env.ASR_URL,
-        exactUrl: true,
         apiKey: env.ASR_KEY,
         model: env.ASR_MODEL,
-        format: env.ASR_FORMAT || 'openai',
         enabled: true,
       });
     }
     setKv('ai_config', {
-      enabled: Boolean(env.GLM_KEY || llmProviders.length || asrProviders.length),
-      glmKey: env.GLM_KEY || '',
-      useGlmFree: Boolean(env.GLM_KEY),
+      enabled: Boolean(llmProviders.length || asrProviders.length),
       llmProviders,
       asrProviders,
       dailyQuotaPerClass: 300,

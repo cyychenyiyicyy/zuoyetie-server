@@ -27,7 +27,7 @@ const MAX_CACHE_FILE_BYTES = 1024 * 1024;
 const HTML_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
-export function createStaticHandler(rootDir, { spaFallback = null } = {}) {
+export function createStaticHandler(rootDir, { spaFallback = null, publicPath = '' } = {}) {
   if (!rootDir || !existsSync(rootDir)) return null;
   const realRoot = realpathSync(rootDir);
   const memCache = new Map();
@@ -40,7 +40,10 @@ export function createStaticHandler(rootDir, { spaFallback = null } = {}) {
     const ext = extname(filePath).toLowerCase();
     const contentType = MEDIA_TYPES[ext] || 'application/octet-stream';
     if (st.size <= MAX_CACHE_FILE_BYTES) {
-      const raw = readFileSync(filePath);
+      let raw = readFileSync(filePath);
+      if (ext === '.html' && publicPath) {
+        raw = Buffer.from(raw.toString('utf8').replace(/(href|src)="\//g, (_, attr) => attr + '="' + publicPath + '/'));
+      }
       const etag = '"' + createHash('sha1').update(raw).digest('base64url') + '"';
       const gz = COMPRESSIBLE.has(ext) && raw.length > 512 ? gzipSync(raw, { level: 6 }) : null;
       const entry = { mtimeMs: st.mtimeMs, size: st.size, etag, contentType, raw, gz };
@@ -103,7 +106,7 @@ export function createStaticHandler(rootDir, { spaFallback = null } = {}) {
     const headers = {
       'content-type': entry.contentType,
       etag: entry.etag,
-      'cache-control': isHtml ? 'no-cache' : 'public, max-age=3600',
+      'cache-control': isHtml || /\.(?:js|css)$/.test(filePath) ? 'no-cache' : 'public, max-age=3600',
       'x-content-type-options': 'nosniff',
       'x-frame-options': 'DENY',
       'referrer-policy': 'no-referrer',

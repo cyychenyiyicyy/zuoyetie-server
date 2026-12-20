@@ -202,9 +202,9 @@ export function legacyAiToken(secretKey, authCode) {
   return createHmac('sha256', secretKey).update('ai:' + authCode).digest('hex');
 }
 
-export function adminCookieHeader(token, req, maxAgeSec = 604800) {
-  const secure = isHttpsRequest(req) ? '; Secure' : '';
-  return `zyt_admin=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSec}${secure}`;
+export function adminCookieHeader(token, req, maxAgeSec = 604800, path = '/', https = false) {
+  const secure = https || isHttpsRequest(req) ? '; Secure' : '';
+  return `zyt_admin=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=${path}; Max-Age=${maxAgeSec}${secure}`;
 }
 
 export function createAuthHelpers(store, env = {}) {

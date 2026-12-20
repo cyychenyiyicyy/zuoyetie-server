@@ -98,7 +98,7 @@ export const OFFICIAL_STARTER_PLUGINS = [
       name: '校园作息与班务时间轴',
       version: '2.0.0',
       author: 'Zuoyetie Central Official',
-      description: '标准 MD3 时间轴与作息表插件，展示全校统一上下课铃声时间、大课间与晚自习安排。',
+      description: '展示上课、课间和晚自习时间。',
       icon: 'clock',
       permissions: ['dock:page', 'dock:capsule', 'settings:register'],
       dockCapsules: [

@@ -1,4 +1,4 @@
-/* Zuoyetie 1:1 Standard MD3 Web Homework Board — exact ZuoyetieTokens parity */
+/* Zuoyetie Web Homework Board */
 :root, [data-theme="light"] {
   --surface: rgb(244, 248, 246);
   --surface-low: rgb(255, 255, 255);
@@ -415,7 +415,7 @@ body {
 .seat-chip.missing { background: var(--error-container); color: var(--on-error-container); border-color: transparent; }
 .seat-chip.leave { background: var(--tertiary-container); color: var(--on-tertiary-container); border-color: transparent; }
 
-/* Fixed 68px 3-Segment MD3 Bottom Dock — 1:1 with Flutter BottomDock */
+/* Fixed 68px 3-Segment Bottom Dock — 1:1 with Flutter BottomDock */
 .bottom-dock {
   position: fixed;
   left: 20px;

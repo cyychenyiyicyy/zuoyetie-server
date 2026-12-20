@@ -52,6 +52,47 @@ async function run() {
       if(failed.length) throw Error(failed.join(', '));
     }
 
+    for (const [tab, editors] of Object.entries({
+      policies:['policy-form'], announcements:['popup-form','quick-cmd-form'],
+      updates:['update-policy-form'], system:['org-form','pwd-change-form'],
+    })) {
+      await page.locator('.nav-item[data-nav="'+tab+'"]').click();
+      for (const id of editors) {
+        await page.locator('[data-editor="'+id+'"]').click();
+        await page.waitForSelector('.modal-dialog #'+id, {timeout:3000});
+        await page.keyboard.press('Escape');
+        assert.equal(await page.locator('#'+id).count(),0);
+      }
+    }
+    await page.locator('#edit-splash').click();
+    await page.locator('#settings-editor input').setInputFiles({
+      name:'sample.png', mimeType:'image/png', buffer:Buffer.from(await (await fetch(BASE+'/logo.png')).arrayBuffer())
+    });
+    await page.locator('.splash-preview').waitFor({state:'visible'});
+    await page.locator('#settings-editor button[type=submit]').click();
+    await page.locator('#reset-splash').waitFor();
+    assert.equal((await fetch(BASE+'/api/v1/public/splash')).status,200);
+    const splashPage = await ctx.newPage();
+    await splashPage.goto(BASE+'/',{waitUntil:'domcontentloaded'});
+    await splashPage.getByText(/HidaTerm/).first().waitFor({timeout:5000});
+    await splashPage.close();
+    await page.locator('#reset-splash').click();
+    await page.locator('#cfm-ok').click();
+    await page.locator('#reset-splash').waitFor({state:'detached'});
+    assert.equal((await fetch(BASE+'/api/v1/public/splash')).status,204);
+    await page.locator('.nav-item[data-nav="ai"]').click();
+    await page.locator('[data-provider="llmProviders"]').first().click();
+    await page.fill('#settings-editor [name=name]','线路一');
+    await page.fill('#settings-editor [name=baseUrl]','https://gateway.example/v1');
+    await page.fill('#settings-editor [name=model]','example');
+    await page.fill('#settings-editor [name=apiKey]','mock-token');
+    await page.locator('#settings-editor button[type=submit]').click();
+    await page.getByText('线路一',{exact:true}).waitFor();
+    await page.locator('[data-remove-provider]').first().click();
+    await page.locator('#cfm-ok').click();
+    await page.getByText('线路一',{exact:true}).waitFor({state:'detached'});
+    if(failed.length) throw Error(failed.join(', '));
+
     // Create a class with publicRead enabled via API using authenticated cookies
     const cookies = await ctx.cookies();
     const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');

@@ -1,4 +1,13 @@
-import { winterScene, winterValley } from '/winter.js';
+import { winterScene, winterValley } from './winter.js';
+const mount = new URL('./', import.meta.url).pathname.replace(/\/$/, '');
+function boardFetch(path, options = {}) {
+  if (options.signal || options.method) return fetch(mount + path, options);
+  const controller = new AbortController();
+  // Keep the deadline active until the response body has arrived, too.
+  setTimeout(() => controller.abort(), 15000);
+  return fetch(mount + path, { ...options, signal: controller.signal });
+}
+
 const BUILTIN_SUBJECTS = [
   { id: 'chinese', name: '语文', short: '语', light: '#B3261E', dark: '#FF8A80', books: ['同步学与练', '导学案', '默写', '背诵', '作文'] },
   { id: 'math', name: '数学', short: '数', light: '#0B57D0', dark: '#82B1FF', books: ['导学案', '校本作业', '优化学案', '练习册', '试卷'] },
@@ -15,6 +24,10 @@ const BUILTIN_SUBJECTS = [
 const DUE_PRESETS = ['明天交', '晚自习下课交', '今天放学前交', '明天默写', '明天早读交', '下周一交', '明天不交'];
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
+const preferences = {
+  getItem(key) { try { return localStorage.getItem(key); } catch { return null; } },
+  setItem(key, value) { try { localStorage.setItem(key, value); } catch {} },
+};
 const state = {
   org: { name: '作业帖', subtitle: '' },
   classes: [],
@@ -26,8 +39,8 @@ const state = {
   lastTodayKey: dateKeyOf(new Date()),
   clockOffsetMs: 0,
   mode: 'board', // 'board' | 'checkin'
-  theme: localStorage.getItem('zyt_web_theme') || '',
-  scale: Number(localStorage.getItem('zyt_web_scale') || 1) || 1,
+  theme: preferences.getItem('zyt_web_theme') || '',
+  scale: Number(preferences.getItem('zyt_web_scale') || 1) || 1,
   zoomOpen: false,
   sessionToken: '', // In-memory only
   role: 'public', // 'public' | 'read' | 'edit'
@@ -168,7 +181,7 @@ class BoardEvents extends EventTarget {
     try {
       const headers = {Accept:'text/event-stream'};
       if (token) headers.Authorization = 'Bearer ' + token;
-      const res = await fetch(url, {headers,signal,cache:'no-store',redirect:'error'});
+      const res = await boardFetch(url, {headers,signal,cache:'no-store',redirect:'error'});
       if (!res.ok || !res.body) throw Error('HTTP '+res.status);
       this.onopen?.();
       const reader = res.body.getReader();
@@ -246,7 +259,7 @@ async function fetchClassBoard(classSlugOrId, { fromSse = false } = {}) {
   if (!fromSse) state.needsAuth = false;
   try {
     const hdrs = headersWithAuth(fromSse && state.etag ? { 'If-None-Match': state.etag } : {});
-    const res = await fetch(`/api/v1/public/classes/${encodeURIComponent(classSlugOrId)}/board`, {
+    const res = await boardFetch(`/api/v1/public/classes/${encodeURIComponent(classSlugOrId)}/board`, {
       headers: hdrs,
       cache: 'no-store',
     });
@@ -284,7 +297,8 @@ async function fetchClassBoard(classSlugOrId, { fromSse = false } = {}) {
     if (request !== boardRequest) return;
     state.connected = false;
     updateLiveDot();
-    if (!fromSse) render();
+    if (!fromSse && !state.activeClass) showRetry();
+    else if (!fromSse) render();
   }
 }
 
@@ -306,7 +320,7 @@ function updateLiveDot() {
 async function saveBoardChanges(nextBoard) {
   if (!state.activeClass || !state.editable) return false;
   const session = sessionEpoch;
-  const res = await fetch(`/api/v1/public/classes/${encodeURIComponent(state.activeClass.id)}/board`, {
+  const res = await boardFetch(`/api/v1/public/classes/${encodeURIComponent(state.activeClass.id)}/board`, {
     method: 'PUT',
     headers: headersWithAuth({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(nextBoard),
@@ -373,7 +387,7 @@ function openUnlockModal() {
         const endpoint = state.activeClass
           ? `/api/v1/public/classes/${encodeURIComponent(state.activeClass.id)}/unlock`
           : '/api/v1/public/unlock-by-code';
-        const res = await fetch(endpoint, {
+        const res = await boardFetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ code }),
@@ -511,7 +525,7 @@ function openHomeworkModal({ subjectId = '', editItem = null } = {}) {
         manual: true,
       };
       const session = sessionEpoch;
-      const res = await fetch(`/api/v1/public/classes/${encodeURIComponent(state.activeClass.id)}/items`, {
+      const res = await boardFetch(`/api/v1/public/classes/${encodeURIComponent(state.activeClass.id)}/items`, {
         method: 'POST',
         headers: headersWithAuth({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ date: state.activeDate, subject: selectedSub, item }),
@@ -846,7 +860,7 @@ function render() {
   const isToday = state.activeDate === todayKey();
   const topAnn = state.announcements[0];
   const marqueeDur = topAnn?.speed === 'fast' ? '12s' : topAnn?.speed === 'slow' ? '26s' : '18s';
-  const mobileHref = state.activeClass ? `/m/?class=${encodeURIComponent(state.activeClass.slug)}` : '/m/';
+  const mobileHref = state.activeClass ? `${mount}/m/?class=${encodeURIComponent(state.activeClass.slug)}` : mount + '/m/';
 
   root.innerHTML = `
     <div class="app-frame">
@@ -935,7 +949,7 @@ function bindEvents() {
     leaveBoard();
     state.activeClass = state.classes.find(c => c.slug === slug);
     state.needsAuth = !state.activeClass?.publicRead;
-    history.replaceState(null, '', '/c/' + encodeURIComponent(slug));
+    history.replaceState(null, '', mount + '/c/' + encodeURIComponent(slug));
     render();
     fetchClassBoard(slug);
   };
@@ -988,7 +1002,7 @@ function bindEvents() {
   const zs = document.getElementById('zoom-slider');
   if (zs) zs.oninput = () => {
     state.scale = Number(zs.value);
-    localStorage.setItem('zyt_web_scale', String(state.scale));
+    preferences.setItem('zyt_web_scale', String(state.scale));
     applyThemeAndScale();
     const pct = `${Math.round(state.scale * 100)}%`;
     const p1 = document.getElementById('zoom-pct');
@@ -999,7 +1013,7 @@ function bindEvents() {
   const zr = document.getElementById('zoom-reset');
   if (zr) zr.onclick = () => {
     state.scale = 1;
-    localStorage.setItem('zyt_web_scale', '1');
+    preferences.setItem('zyt_web_scale', '1');
     applyThemeAndScale();
     if (zs) zs.value = '1';
     const p1 = document.getElementById('zoom-pct');
@@ -1011,7 +1025,7 @@ function bindEvents() {
   document.getElementById('btn-theme').onclick = () => {
     const cur = currentTheme();
     state.theme = cur === 'light' ? 'dark' : cur === 'dark' ? 'christmas' : 'light';
-    localStorage.setItem('zyt_web_theme', state.theme);
+    preferences.setItem('zyt_web_theme', state.theme);
     applyThemeAndScale();
     render();
   };
@@ -1105,15 +1119,22 @@ setInterval(() => {
 
 window.addEventListener('beforeunload', closeSse);
 
+function showRetry() {
+  const root = document.getElementById('board-root');
+  root.innerHTML = '<div class="board-loading">作业加载失败 <button class="btn" type="button">重新加载</button></div>';
+  root.querySelector('button').onclick = init;
+}
+
 async function init() {
   applyThemeAndScale();
   try {
-    const res = await fetch('/api/v1/public/classes', { cache: 'no-store' });
+    const res = await boardFetch('/api/v1/public/classes', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     if (typeof data.serverTime === 'number') state.clockOffsetMs = data.serverTime - Date.now();
     state.org = data.org || state.org;
     state.classes = data.classes || [];
-    const pathMatch = location.pathname.match(/^\/c\/([^/]+)/);
+    const pathMatch = location.pathname.slice(mount.length).match(/^\/c\/([^/]+)/);
     const requested = pathMatch ? decodeURIComponent(pathMatch[1]) : '';
     const picked =
       state.classes.find((c) => c.slug === requested || c.id === requested) ||
@@ -1130,7 +1151,7 @@ async function init() {
     state.needsAuth = true;
     render();
   } catch {
-    document.getElementById('board-root').innerHTML = '<div class="board-loading">无法连接到作业帖集控服务器，请稍后刷新重试</div>';
+    showRetry();
   }
 }
 

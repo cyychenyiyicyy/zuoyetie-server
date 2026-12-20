@@ -1,4 +1,4 @@
-/* Zuoyetie Central Control Admin Console — Standard Material Design 3 */
+/* Zuoyetie Central Control Admin Console */
 :root {
   --md-surface: #f4f8f6;
   --md-surface-container-lowest: #ffffff;
@@ -133,7 +133,7 @@ body {
 .brand-mark svg { width: 24px; height: 24px; }
 .brand-mark.lg svg { width: 32px; height: 32px; }
 
-/* App Shell Layout (MD3 Navigation Drawer + Top App Bar + Main Content) */
+/* App Shell Layout (Navigation Drawer + Top App Bar + Main Content) */
 .admin-shell {
   display: grid;
   grid-template-columns: 264px minmax(0, 1fr);
@@ -263,7 +263,7 @@ body {
   gap: 20px;
 }
 
-/* MD3 Cards & Grids */
+/* Cards & Grids */
 .card {
   background: var(--md-surface-container-low);
   border: 1px solid color-mix(in srgb, var(--md-outline-variant) 58%, transparent);
@@ -324,7 +324,7 @@ body {
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
 .grid-3 { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
 
-/* MD3 Buttons */
+/* Buttons */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -359,7 +359,7 @@ body {
 .btn.icon-btn { width: 38px; height: 38px; padding: 0; border-radius: 50%; background: var(--md-surface-container); color: var(--md-on-surface-variant); }
 .btn.icon-btn:hover { background: var(--md-surface-container-high); color: var(--md-on-surface); }
 
-/* MD3 Form Controls */
+/* Form Controls */
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
 .field label { font-size: 12.5px; font-weight: 700; color: var(--md-on-surface-variant); }
 .field .hint { font-size: 11.5px; color: var(--md-on-surface-variant); }
@@ -382,7 +382,7 @@ input:focus, select:focus, textarea:focus {
 textarea { resize: vertical; min-height: 82px; }
 .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
 
-/* MD3 Switch Row */
+/* Switch Row */
 .switch-row {
   display: flex;
   align-items: center;
@@ -435,7 +435,7 @@ textarea { resize: vertical; min-height: 82px; }
   transform: translate(18px, -50%);
 }
 
-/* MD3 Chips & Status Pills */
+/* Chips & Status Pills */
 .chip {
   display: inline-flex;
   align-items: center;
@@ -456,7 +456,7 @@ textarea { resize: vertical; min-height: 82px; }
 .dot.online { background: #22a05b; box-shadow: 0 0 0 3px rgba(34, 160, 91, 0.22); }
 .dot.offline { background: var(--md-outline); }
 
-/* MD3 Segmented Control */
+/* Segmented Control */
 .segmented {
   display: inline-flex;
   border: 1px solid var(--md-outline-variant);
@@ -702,3 +702,35 @@ table.md-table tr:last-child td { border-bottom: none; }
   opacity: 0.78;
 }
 .nav-agpl a { color: inherit; }
+
+.editor-row, .actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.editor-row { padding: 10px 0; overflow-wrap: anywhere; }
+.editor-row > :first-child:not(button) { margin-right:auto; }
+.editor-row + .editor-row { border-top:1px solid var(--md-outline-variant); }
+.switch-row { cursor:pointer; min-height:58px; }
+.switch-row:hover { background:color-mix(in srgb,var(--md-primary) 5%,transparent); }
+.md-switch input:focus-visible + .md-switch-track { outline:3px solid var(--md-primary); outline-offset:3px; }
+.md-switch:has(input:disabled) { opacity:.55; }
+.modal-scrim { grid-template-columns:minmax(0,1fr); }
+.modal-dialog { min-width:0; overscroll-behavior:contain; }
+.modal-dialog.wide { width:min(960px,100%); }
+.modal-body .grid-2 > *, .page-body .grid-2 > * { min-width:0; }
+.modal-body .sticky-save-bar, .modal-body .sticky-save-bar > div { flex-wrap:wrap; }
+.modal-body .field input, .modal-body .field select { max-width:100%; }
+.splash-preview { border-radius:14px; overflow:hidden; background:white; color:#172820; }
+.splash-preview > img { display:block; width:100%; max-height:36vh; object-fit:cover; }
+.splash-preview div { display:flex; align-items:center; justify-content:center; padding:14px; gap:8px; font-weight:700; }
+.splash-preview div img { width:30px; height:30px; border-radius:8px; }
+.splash-preview div img:last-child { border-radius:50%; margin-left:18px; }
+@media(max-width:680px) {
+  .modal-scrim { padding:10px; }
+  .modal-dialog { padding:16px; }
+  .modal-body .grid-2,.modal-body .form-row { grid-template-columns:minmax(0,1fr); }
+  .modal-body .sticky-save-bar { position:static; }
+  .card-head,.editor-row { flex-wrap:wrap; }
+}

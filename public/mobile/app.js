@@ -1,4 +1,13 @@
-import { winterScene } from '/winter.js';
+import { winterScene } from '../winter.js';
+const mount = new URL('../', import.meta.url).pathname.replace(/\/$/, '');
+function boardFetch(path, options = {}) {
+  if (options.signal || options.method) return fetch(mount + path, options);
+  const controller = new AbortController();
+  // Keep the deadline active until the response body has arrived, too.
+  setTimeout(() => controller.abort(), 15000);
+  return fetch(mount + path, { ...options, signal: controller.signal });
+}
+
 (function () {
   'use strict';
 
@@ -288,7 +297,7 @@ class BoardEvents extends EventTarget {
     try {
       const headers = {Accept:'text/event-stream'};
       if (token) headers.Authorization = 'Bearer ' + token;
-      const res = await fetch(url, {headers,signal,cache:'no-store',redirect:'error'});
+      const res = await boardFetch(url, {headers,signal,cache:'no-store',redirect:'error'});
       if (!res.ok || !res.body) throw Error('HTTP '+res.status);
       this.onopen?.();
       const reader = res.body.getReader();
@@ -390,7 +399,7 @@ function closeSse() {
     }
     try {
       const headers = authHeaders(state.etag ? { 'If-None-Match': state.etag } : {});
-      const res = await fetch('/api/v1/public/classes/' + encodeURIComponent(state.activeClass.id) + '/board', {
+      const res = await boardFetch('/api/v1/public/classes/' + encodeURIComponent(state.activeClass.id) + '/board', {
         headers,
         cache: 'no-store',
       });
@@ -464,7 +473,7 @@ function closeSse() {
     updateStatusBadge();
     try {
       restoreSession();
-      const res = await fetch('/api/v1/public/classes', { headers: authHeaders(), cache: 'no-store' });
+      const res = await boardFetch('/api/v1/public/classes', { headers: authHeaders(), cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       if (typeof data.serverTime === 'number') state.clockOffsetMs = data.serverTime - Date.now();
@@ -503,7 +512,7 @@ function closeSse() {
       const endpoint = state.activeClass
         ? '/api/v1/public/classes/' + encodeURIComponent(state.activeClass.id) + '/unlock'
         : '/api/v1/public/unlock-by-code';
-      const res = await fetch(endpoint, {
+      const res = await boardFetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: clean }),
@@ -568,7 +577,7 @@ function closeSse() {
       for (let attempt = 0; attempt < 2; attempt++) {
         mutator(base);
         const payload = sanitizeBoardForPut(base);
-        const res = await fetch('/api/v1/public/classes/' + encodeURIComponent(state.activeClass.id) + '/board', {
+        const res = await boardFetch('/api/v1/public/classes/' + encodeURIComponent(state.activeClass.id) + '/board', {
           method: 'PUT',
           headers: authHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify(payload),
@@ -585,7 +594,7 @@ function closeSse() {
           return true;
         }
         if (res.status === 409 && attempt === 0) {
-          const latest = await fetch('/api/v1/public/classes/' + encodeURIComponent(state.activeClass.id) + '/board', {
+          const latest = await boardFetch('/api/v1/public/classes/' + encodeURIComponent(state.activeClass.id) + '/board', {
             headers: authHeaders(),
             cache: 'no-store',
           });
@@ -1119,8 +1128,8 @@ function closeSse() {
 
     let nextBtn = '';
     if (flatItems.length > 0) {
-      if (isLeave) nextBtn = '<button class="btn btn-tonal" data-action="select-target" data-target="' + esc(flatItems[0].item.id) + '">登记作业 →</button>';
-      else if (currentIdx >= 0 && currentIdx < flatItems.length - 1) nextBtn = '<button class="btn btn-tonal" data-action="select-target" data-target="' + esc(flatItems[currentIdx + 1].item.id) + '">下一项 →</button>';
+      if (isLeave) nextBtn = '<button class="btn btn-tonal" data-action="select-target" data-target="' + esc(flatItems[0].item.id) + '">登记作业</button>';
+      else if (currentIdx >= 0 && currentIdx < flatItems.length - 1) nextBtn = '<button class="btn btn-tonal" data-action="select-target" data-target="' + esc(flatItems[currentIdx + 1].item.id) + '">下一项</button>';
       else nextBtn = '<button class="btn btn-primary" data-action="close-register">' + ICONS.check + ' 完成查看总览</button>';
     } else {
       nextBtn = '<button class="btn btn-primary" data-action="close-register">' + ICONS.check + ' 返回总览</button>';
@@ -1166,10 +1175,12 @@ function closeSse() {
     }
 
     mDock.innerHTML =
-      '<button class="tab-btn' + (state.mode === 'board' ? ' active' : '') + '" data-action="switch-mode" data-mode="board">' + ICONS.board + '<span>作业看板</span></button>' +
-      '<button class="tab-btn' + (state.mode === 'checkin' ? ' active' : '') + '" data-action="switch-mode" data-mode="checkin">' + ICONS.checkin + '<span>缺交登记</span></button>' +
       '<button class="mobile-primary-cta" data-action="' + ctaAction + '">' + ctaHtml + '</button>' +
-      '<button class="tab-btn" data-action="open-more">' + ICONS.more + '<span>更多</span></button>';
+      '<div class="md3-nav-bar">' +
+        '<button class="tab-btn' + (state.mode === 'board' ? ' active' : '') + '" data-action="switch-mode" data-mode="board"><span class="tab-pill">' + ICONS.board + '</span><span>作业看板</span></button>' +
+        '<button class="tab-btn' + (state.mode === 'checkin' ? ' active' : '') + '" data-action="switch-mode" data-mode="checkin"><span class="tab-pill">' + ICONS.checkin + '</span><span>缺交登记</span></button>' +
+        '<button class="tab-btn' + (state.modal?.type === 'more' ? ' active' : '') + '" data-action="open-more"><span class="tab-pill">' + ICONS.more + '</span><span>更多</span></button>' +
+      '</div>';
 
     const dark = isDark();
     dDock.innerHTML =
@@ -1273,7 +1284,7 @@ function closeSse() {
 
     if (m.type === 'more') {
       const dark = isDark();
-      const desktopHref = state.activeClass ? '/c/' + encodeURIComponent(state.activeClass.slug) + '?desktop=1' : '/?desktop=1';
+      const desktopHref = state.activeClass ? mount + '/c/' + encodeURIComponent(state.activeClass.slug) + '?desktop=1' : mount + '/?desktop=1';
       root.innerHTML =
         '<div class="backdrop" data-action="close-backdrop">' +
           '<div class="sheet">' +
@@ -1290,7 +1301,7 @@ function closeSse() {
                 ? '<button class="btn btn-danger" style="justify-content:flex-start" data-action="lock-edit">' + ICONS.lock + ' 退出班级授权</button>'
                 : '<button class="btn btn-tonal" style="justify-content:flex-start" data-action="open-auth">' + ICONS.unlock + ' 输入班级只读码 / 编辑码</button>') +
             '</div>' +
-            '<div class="agpl-foot">作业帖服务端 v2.0 · AGPL-3.0 · <a href="https://github.com/cyychenyiyicyy/zuoyetie-server" target="_blank" rel="noopener">获取源码</a></div>' +
+            '<div class="agpl-foot">作业帖服务端 · AGPL-3.0 · <a href="https://github.com/cyychenyiyicyy/zuoyetie-server" target="_blank" rel="noopener">获取源码</a></div>' +
           '</div>' +
         '</div>';
     }
@@ -1314,7 +1325,7 @@ function closeSse() {
         '<div class="state-card">' +
           '<div class="state-icon">' + ICONS.board + '</div>' +
           '<h2 class="state-title">' + (state.syncStatus === 'offline' ? '无法连接作业帖服务器' : '正在同步班级作业…') + '</h2>' +
-          '<p class="state-desc">' + (state.syncStatus === 'offline' ? '请检查校园网络连接或服务器状态后重试。' : '极速移动网页版已就绪，正在获取最新作业。') + '</p>' +
+          '<p class="state-desc">' + (state.syncStatus === 'offline' ? '请检查校园网络连接或服务器状态后重试。' : '正在获取作业。') + '</p>' +
           (state.syncStatus === 'offline' ? '<button class="btn btn-primary" data-action="retry-load">重新连接</button>' : '') +
         '</div>';
     } else if (state.mode === 'board') {
@@ -1514,7 +1525,7 @@ function closeSse() {
         state.lockedOnly = !picked.publicRead;
         render();
         state.checkinDateTouched = false;
-        history.replaceState(null, '', '/m/?class=' + encodeURIComponent(picked.slug));
+        history.replaceState(null, '', mount + '/m/?class=' + encodeURIComponent(picked.slug));
         refreshActiveBoard();
       }
     } else if (target?.dataset?.action === 'date-pick' && target.value) {

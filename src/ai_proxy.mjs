@@ -1,37 +1,17 @@
 import { resolveEffectivePolicy } from './policy.mjs';
 import { shanghaiDayStartMs } from './db.mjs';
 
-const FREE_GLM_MODELS = ['glm-4.7-flash', 'glm-4.5-flash'];
 const MAX_AUDIO_BYTES = 8 * 1024 * 1024 + 65536;
 
 function httpError(status, message = 'AI request failed') {
   return Object.assign(new Error(message), { status });
 }
 
-function resolveChatUrl(rawBase, exactUrl = false) {
-  const clean = String(rawBase || '').trim().replace(/\/+$/, '');
-  if (!clean) return '';
-  if (exactUrl) return clean;
-  if (clean.endsWith('/chat/completions')) return clean;
-  if (/\/v\d+(?:beta)?$/.test(clean)) return `${clean}/chat/completions`;
-  return `${clean}/v1/chat/completions`;
-}
-
-function resolveAsrUrl(rawBase, endpointPath = '', exactUrl = false) {
-  const clean = String(rawBase || '').trim().replace(/\/+$/, '');
-  if (!clean) return '';
-  if (exactUrl) return clean;
-  const ep = String(endpointPath || '').trim();
-  if (ep) {
-    if (ep.startsWith('http://') || ep.startsWith('https://')) return ep;
-    const norm = ep.startsWith('/') ? ep : `/${ep}`;
-    return `${clean}${norm}`;
-  }
-  if (clean.endsWith('/audio/transcriptions') || clean.endsWith('/speech_to_text') || clean.endsWith('/asr')) {
-    return clean;
-  }
-  if (/\/v\d+(?:beta)?$/.test(clean)) return `${clean}/audio/transcriptions`;
-  return `${clean}/v1/audio/transcriptions`;
+// A bare origin uses /v1. A supplied base path belongs to the gateway.
+function endpointFor(provider, route) {
+  const base = String(provider.baseUrl).trim().replace(/\/+$/, '');
+  if (provider.exactUrl || base.endsWith('/' + route)) return base;
+  return base + (new URL(base).pathname === '/' ? '/v1/' : '/') + route;
 }
 
 function maskKeyTail(raw) {
@@ -40,7 +20,7 @@ function maskKeyTail(raw) {
   return s.length > 4 ? `••••${s.slice(-4)}` : '••••';
 }
 
-export function createAiProxyService(store, env = {}) {
+export function createAiProxyService(store) {
   const { db, getKv } = store;
 
   // H4: Per-device and per-class sliding-window rate limits to prevent one classroom burning the school quota
@@ -80,57 +60,23 @@ export function createAiProxyService(store, env = {}) {
 
   function getEffectiveConfig() {
     const cfg = getKv('ai_config', {}) || {};
-    const glmKey = cfg.glmKey || env.GLM_KEY || '';
-    const useGlmFree = Boolean(cfg.useGlmFree ? glmKey : env.GLM_KEY && !cfg.llmProviders?.length);
-
-    const llmProviders =
-      Array.isArray(cfg.llmProviders) && cfg.llmProviders.length
-        ? cfg.llmProviders.filter((p) => p && p.enabled !== false && p.baseUrl && p.apiKey && p.model)
-        : env.LLM_URL && env.LLM_KEY && env.LLM_MODEL
-          ? [
-              {
-                id: 'env-llm',
-                name: 'Env LLM',
-                baseUrl: env.LLM_URL,
-                exactUrl: true,
-                apiKey: env.LLM_KEY,
-                model: env.LLM_MODEL,
-                session: env.LLM_SESSION || '',
-              },
-            ]
-          : [];
-
-    const asrProviders =
-      Array.isArray(cfg.asrProviders) && cfg.asrProviders.length
-        ? cfg.asrProviders.filter((p) => p && p.enabled !== false && p.baseUrl && p.apiKey && p.model)
-        : env.ASR_URL && env.ASR_KEY && env.ASR_MODEL
-          ? [
-              {
-                id: 'env-asr',
-                name: 'Env ASR',
-                baseUrl: env.ASR_URL,
-                exactUrl: true,
-                apiKey: env.ASR_KEY,
-                model: env.ASR_MODEL,
-                format: env.ASR_FORMAT || 'openai',
-              },
-            ]
-          : [];
-
-    const llmReady = Boolean((useGlmFree && glmKey) || llmProviders.length);
+    const usable = list => (Array.isArray(list) ? list : []).filter(p =>
+      p && p.enabled !== false && p.apiKey && p.model && /^https?:\/\//i.test(p.baseUrl) && URL.canParse(p.baseUrl));
+    const llmProviders = usable(cfg.llmProviders);
+    const asrProviders = usable(cfg.asrProviders);
+    const llmReady = llmProviders.length > 0;
     const asrReady = Boolean(asrProviders.length);
     const enabled = cfg.enabled === undefined ? llmReady || asrReady : Boolean(cfg.enabled);
 
     return {
       enabled,
-      glmKey,
-      useGlmFree: Boolean(useGlmFree && glmKey),
+
       llmProviders,
       asrProviders,
       llmReady: enabled && llmReady,
       asrReady: enabled && asrReady,
-      llmModel: useGlmFree && glmKey ? FREE_GLM_MODELS[0] : llmProviders[0]?.model || env.LLM_MODEL || '',
-      asrModel: asrProviders[0]?.model || env.ASR_MODEL || '',
+      llmModel: llmProviders[0]?.model || '',
+      asrModel: asrProviders[0]?.model || '',
       dailyQuotaPerClass:
         cfg.dailyQuotaPerClass === undefined || cfg.dailyQuotaPerClass === null || cfg.dailyQuotaPerClass === ''
           ? null
@@ -143,7 +89,7 @@ export function createAiProxyService(store, env = {}) {
   }
 
   /**
-   * H4: Strict key redaction — NEVER returns plaintext `glmKey`, `apiKey`, or `session` to Admin UI!
+   * Only expose masked keys in the admin console.
    */
   function getAdminSafeConfig() {
     const cfg = getKv('ai_config', {}) || {};
@@ -152,20 +98,17 @@ export function createAiProxyService(store, env = {}) {
       id: p.id,
       name: p.name || '',
       baseUrl: p.baseUrl || '',
+      exactUrl: p.exactUrl === true,
       model: p.model || '',
-      endpointPath: p.endpointPath || '',
-      format: p.format || 'openai',
+
       enabled: p.enabled !== false,
       hasApiKey: Boolean(p.apiKey),
       apiKeyMasked: maskKeyTail(p.apiKey),
-      hasSession: Boolean(p.session),
     });
 
     return {
       enabled: cfg.enabled !== false,
-      useGlmFree: Boolean(cfg.useGlmFree),
-      hasGlmKey: Boolean(cfg.glmKey),
-      glmKeyMasked: maskKeyTail(cfg.glmKey),
+
       dailyQuotaPerClass: eff.dailyQuotaPerClass,
       maxPerDevicePerMin: Number(cfg.maxPerDevicePerMin || 20),
       maxPerClassPerMin: Number(cfg.maxPerClassPerMin || 45),
@@ -223,55 +166,6 @@ export function createAiProxyService(store, env = {}) {
       .run(provider, model, ok ? 1 : 0, Math.round(latencyMs), usageId);
   }
 
-  async function callGlmFree(input, glmKey, meta) {
-    const { messages, response_format } = input;
-    if (
-      !Array.isArray(messages) ||
-      messages.length > 120 ||
-      messages.some((m) => !['user', 'assistant', 'system'].includes(m?.role) || typeof m.content !== 'string')
-    ) {
-      throw httpError(400, 'Invalid chat messages');
-    }
-    const start = Date.now();
-    for (const model of FREE_GLM_MODELS) {
-      try {
-        const res = await fetch('https://open.bigmodel.cn/api/paas/v4/chat/completions', {
-          method: 'POST',
-          redirect: 'error',
-          signal: AbortSignal.timeout(38000),
-          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + glmKey },
-          body: JSON.stringify({
-            model,
-            messages: messages.map(({ role, content }) => ({ role, content })),
-            thinking: { type: 'disabled' },
-            stream: false,
-            max_tokens: input.max_tokens,
-            response_format: response_format?.type === 'json_object' ? { type: 'json_object' } : undefined,
-          }),
-        });
-        if (!res.ok) {
-          await res.body?.cancel();
-          continue;
-        }
-        const out = await res.json();
-        if (typeof out?.choices?.[0]?.message?.content === 'string' && out.choices[0].message.content.trim()) {
-          recordUsage({ ...meta, kind: 'llm', provider: 'glm-free', model, ok: true, latencyMs: Date.now() - start });
-          return out;
-        }
-      } catch {
-        // Fallback to next free GLM model
-      }
-    }
-    recordUsage({
-      ...meta,
-      kind: 'llm',
-      provider: 'glm-free',
-      model: FREE_GLM_MODELS[0],
-      ok: false,
-      latencyMs: Date.now() - start,
-    });
-    throw httpError(502, 'GLM free models unavailable');
-  }
 
   async function proxyChat(input, meta = {}) {
     const cfg = getEffectiveConfig();
@@ -287,26 +181,15 @@ export function createAiProxyService(store, env = {}) {
       response_format: input.response_format?.type === 'json_object' ? {type:'json_object'} : undefined,
     };
     meta = reserve(meta, cfg, 'llm');
-    if (cfg.useGlmFree) {
-      return callGlmFree(input, cfg.glmKey, meta);
-    }
-
-    if (!Array.isArray(input?.messages)) throw httpError(400, 'Invalid messages');
     const start = Date.now();
     for (const provider of cfg.llmProviders) {
-      const endpoint = resolveChatUrl(provider.baseUrl, Boolean(provider.exactUrl));
+      const endpoint = endpointFor(provider, 'chat/completions');
       if (!endpoint) continue;
       const headers = {
         Authorization: 'Bearer ' + provider.apiKey,
         'Content-Type': 'application/json',
       };
-      try {
-        if (provider.session && new URL(endpoint).hostname === 'opencode.ai') {
-          headers['x-opencode-session'] = provider.session;
-        }
-      } catch {
-        // ignore URL parse error
-      }
+
       try {
         const res = await fetch(endpoint, {
           method: 'POST',
@@ -327,6 +210,8 @@ export function createAiProxyService(store, env = {}) {
           continue;
         }
         const out = await res.json();
+        const content = out?.choices?.[0]?.message?.content;
+        if (typeof content !== 'string' || !content.trim()) continue;
         recordUsage({
           ...meta,
           kind: 'llm',
@@ -368,13 +253,11 @@ export function createAiProxyService(store, env = {}) {
     const start = Date.now();
     meta = reserve(meta, cfg, 'asr');
     for (const provider of cfg.asrProviders) {
-      const endpoint = resolveAsrUrl(provider.baseUrl, provider.endpointPath, Boolean(provider.exactUrl));
+      const endpoint = endpointFor(provider, 'audio/transcriptions');
       if (!endpoint) continue;
       const body = new FormData();
-      body.set('file', file, 'voice.wav');
-      if (provider.format !== 'deepseek') {
-        body.set('model', provider.model);
-      }
+      body.set('file', file, file.name || 'voice.wav');
+      body.set('model', provider.model);
       try {
         const res = await fetch(endpoint, {
           method: 'POST',
@@ -388,6 +271,7 @@ export function createAiProxyService(store, env = {}) {
           continue;
         }
         const out = await res.json();
+        if (typeof out?.text !== 'string') continue;
         recordUsage({
           ...meta,
           kind: 'asr',

@@ -149,6 +149,14 @@ export function createApp(env = {}) {
     }
   }
 
+  const publicUrl = env.PUBLIC_BASE_URL ? new URL(env.PUBLIC_BASE_URL) : null;
+  if (publicUrl && (!/^https?:$/.test(publicUrl.protocol) || publicUrl.username || publicUrl.password ||
+      publicUrl.search || publicUrl.hash || !/^\/[A-Za-z0-9_./~-]*$/.test(publicUrl.pathname))) {
+    throw new Error('Invalid PUBLIC_BASE_URL');
+  }
+  const publicPath = publicUrl?.pathname.replace(/\/+$/, '') || '';
+  const externalOrigin = req => publicUrl ? publicUrl.origin + publicPath : requestOrigin(req);
+  const sessionCookie = (token, req, age) => adminCookieHeader(token, req, age, publicPath + '/', publicUrl?.protocol === 'https:');
   const dataDir = env.DATA_DIR || './data';
   const store = openDatabase(dataDir, env);
   const { db, legacyAiSecretKey, signing, logger, getKv, setKv, nextPolicySeq, addAudit } = store;
@@ -156,7 +164,7 @@ export function createApp(env = {}) {
   const events = createEventHub();
   const auth = createAuthHelpers(store, env);
   const homework = createHomeworkService(store, events);
-  const aiProxy = createAiProxyService(store, env);
+  const aiProxy = createAiProxyService(store);
   const updates = createUpdateService(store, events);
   const plugins = createPluginService(store, events);
 
@@ -164,10 +172,10 @@ export function createApp(env = {}) {
   const adminLoginLimiter = createRateLimiter({ windowMs: 600000, maxPerIp: 12, maxTotal: 120 });
   const enrollLimiter = createRateLimiter({ windowMs: 600000, maxPerIp: 30, maxTotal: 300 });
 
-  const adminStatic = createStaticHandler(join(__dirname, 'public', 'admin'), { spaFallback: 'index.html' });
-  const mobileStatic = createStaticHandler(join(__dirname, 'public', 'mobile'), { spaFallback: 'index.html' });
+  const adminStatic = createStaticHandler(join(__dirname, 'public', 'admin'), { spaFallback: 'index.html', publicPath });
+  const mobileStatic = createStaticHandler(join(__dirname, 'public', 'mobile'), { spaFallback: 'index.html', publicPath });
   const boardRoot = join(__dirname, 'public', 'board');
-  const boardStatic = createStaticHandler(boardRoot, { spaFallback: 'index.html' });
+  const boardStatic = createStaticHandler(boardRoot, { spaFallback: 'index.html', publicPath });
 
   // M22: Periodic retention cleanup every 6 hours
   const cleanupTimer = setInterval(() => store.runRetentionCleanup(), 6 * 3600 * 1000);
@@ -612,7 +620,9 @@ export function createApp(env = {}) {
   const server = createServer(async (req, res) => {
     try {
       const urlObj = new URL(req.url || '/', 'http://localhost');
-      const pathname = urlObj.pathname;
+      // Accept both reverse proxies that strip the mount path and direct requests.
+      const pathname = publicPath && (urlObj.pathname === publicPath || urlObj.pathname.startsWith(publicPath + '/'))
+        ? urlObj.pathname.slice(publicPath.length) || '/' : urlObj.pathname;
       const method = req.method || 'GET';
       const ip = clientIp(req, env);
 
@@ -621,7 +631,7 @@ export function createApp(env = {}) {
       // ============================================================
       if (method === 'GET' && (pathname === '/install.sh' || pathname === '/install.ps1')) {
         const org = getOrg();
-        const origin = requestOrigin(req);
+        const origin = externalOrigin(req);
         if (urlObj.searchParams.has('invite')) fail(400, '请通过 ZYT_INVITE 设置邀请码');
         const inviteCode = '';
         const classId = String(urlObj.searchParams.get('class') || '').trim();
@@ -1227,6 +1237,16 @@ export function createApp(env = {}) {
       // ============================================================
       // 4. Multi-Class Public & Web Board APIs (/api/v1/public/*)
       // ============================================================
+      if (pathname === '/api/v1/public/splash' && method === 'GET') {
+        const image = getKv('launch_image', null);
+        if (!image?.data) { res.writeHead(204, { 'cache-control':'no-store' }); return res.end(); }
+        const headers = { 'content-type': image.type, 'cache-control': 'no-cache',
+          'x-content-type-options': 'nosniff', etag: image.etag };
+        if (req.headers['if-none-match'] === image.etag) { res.writeHead(304, headers); return res.end(); }
+        res.writeHead(200, headers);
+        return res.end(Buffer.from(image.data, 'base64'));
+      }
+
       if (pathname === '/api/v1/public/classes' && method === 'GET') {
         const org = getOrg();
         const isAdmin = Boolean(auth.authenticateAdmin(req));
@@ -1528,7 +1548,7 @@ export function createApp(env = {}) {
             res,
             200,
             { ok: true, token: session.token, username, orgName, orgSubtitle },
-            { 'set-cookie': adminCookieHeader(session.token, req) }
+            { 'set-cookie': sessionCookie(session.token, req) }
           );
           } catch (err) {
             if (db.isTransaction) db.exec('ROLLBACK');
@@ -1556,7 +1576,7 @@ export function createApp(env = {}) {
             res,
             200,
             { ok: true, token: session.token, username: admin.username, orgName: getOrg().name },
-            { 'set-cookie': adminCookieHeader(session.token, req) }
+            { 'set-cookie': sessionCookie(session.token, req) }
           );
         }
 
@@ -1565,7 +1585,7 @@ export function createApp(env = {}) {
           if (session) {
             db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(session.tokenHash);
           }
-          return sendJson(res, 200, { ok: true }, { 'set-cookie': adminCookieHeader('', req, 0) });
+          return sendJson(res, 200, { ok: true }, { 'set-cookie': sessionCookie('', req, 0) });
         }
 
         const admin = requireAdmin(req);
@@ -1588,7 +1608,7 @@ export function createApp(env = {}) {
             res,
             200,
             { ok: true, token: fresh.token },
-            { 'set-cookie': adminCookieHeader(fresh.token, req) }
+            { 'set-cookie': sessionCookie(fresh.token, req) }
           );
         }
 
@@ -1672,6 +1692,23 @@ export function createApp(env = {}) {
         }
 
         // Organization settings
+        if (pathname === '/api/v1/admin/splash') {
+          if (method === 'GET') return sendJson(res, 200, { enabled: Boolean(getKv('launch_image', null)?.data) });
+          if (method === 'PUT' || method === 'DELETE') {
+            let image = null;
+            if (method === 'PUT') {
+              const bytes = await readBody(req, 4 * 1024 * 1024);
+              const type = bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' ? 'image/png'
+                : bytes.subarray(0, 3).toString('hex') === 'ffd8ff' ? 'image/jpeg' : '';
+              if (!type || bytes.length < 32) fail(400, '请选择 PNG 或 JPEG 图片');
+              image = { type, etag: '"' + sha256Hex(bytes) + '"', data: bytes.toString('base64') };
+            }
+            setKv('launch_image', image);
+            addAudit(admin.username, 'splash.update', 'global', { enabled: !!image }, ip);
+            return sendJson(res, 200, { enabled: !!image });
+          }
+        }
+
         if (pathname === '/api/v1/admin/org') {
           if (method === 'GET') {
             const org = getOrg();
@@ -1717,7 +1754,7 @@ export function createApp(env = {}) {
               db.prepare('UPDATE admins SET password_hash = ? WHERE id = ?').run(hashPassword(body.newPassword), admin.adminId);
               auth.revokeAllAdminSessions(admin.adminId);
               const fresh = auth.createAdminSession(admin.adminId, ip);
-              extraHeaders = { 'set-cookie': adminCookieHeader(fresh.token, req) };
+              extraHeaders = { 'set-cookie': sessionCookie(fresh.token, req) };
             }
             setKv('org', next);
             const seq = nextPolicySeq();
@@ -2058,7 +2095,7 @@ export function createApp(env = {}) {
         if (pathname === '/api/v1/admin/invites') {
           if (method === 'GET') {
             const org = getOrg();
-            const origin = requestOrigin(req);
+            const origin = externalOrigin(req);
             const rows = db
               .prepare(
                 `SELECT i.*, c.name AS class_name FROM invites i
@@ -2103,7 +2140,7 @@ export function createApp(env = {}) {
             db.prepare(
               'INSERT INTO invites (id, code, label, class_id, max_uses, used_count, expires_at, created_at, revoked) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 0)'
             ).run(id, code, label, classId, maxUses, expiresAt, Date.now());
-            const origin = String(body.serverUrl || requestOrigin(req)).replace(/\/+$/, '');
+            const origin = String(body.serverUrl || externalOrigin(req)).replace(/\/+$/, '');
             addAudit(admin.username, 'invite.create', id, { classId, maxUses }, ip);
             return sendJson(res, 201, {
               id,
@@ -2168,7 +2205,7 @@ export function createApp(env = {}) {
             const classId =
               body.classId !== undefined ? (body.classId ? ensureClassExists(String(body.classId)).id : null) : existing.class_id;
             const clearAlert = body.clearCloneAlert === true;
-            db.prepare('UPDATE devices SET name = ?, class_id = ?, clone_alert = CASE WHEN ? THEN "" ELSE clone_alert END WHERE id = ?').run(
+            db.prepare("UPDATE devices SET name = ?, class_id = ?, clone_alert = CASE WHEN ? THEN '' ELSE clone_alert END WHERE id = ?").run(
               name || existing.name,
               classId,
               clearAlert ? 1 : 0,
@@ -2627,36 +2664,32 @@ export function createApp(env = {}) {
                 const prev = (existing || []).find((e) => e.id === p.id);
                 const rawKey = String(p.apiKey || '').trim();
                 const keepPrevKey = (!rawKey || rawKey.startsWith('••••')) && prev?.apiKey;
-                const rawSess = String(p.session || '').trim();
-                const keepPrevSess = !rawSess && prev?.session;
+                const baseUrl = String(p.baseUrl || '').trim().replace(/\/+$/, '');
+                let url;
+                try { url = new URL(baseUrl); } catch { fail(400, '接口地址无效'); }
+                if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.hash || url.search) fail(400, '接口地址无效');
+                if (!String(p.model || '').trim()) fail(400, '请填写模型名称');
+                if (keepPrevKey && new URL(prev.baseUrl).origin !== url.origin) fail(400, '更换服务地址后请重新填写密钥');
+                if (!keepPrevKey && !rawKey) fail(400, '请填写 API 密钥');
                 return {
                   id: String(p.id || randomId('prov')),
                   name: String(p.name || `线路 ${idx + 1}`).trim(),
-                  baseUrl: String(p.baseUrl || '').trim().replace(/\/+$/, ''),
+                  baseUrl,
+                  exactUrl: p.exactUrl === true,
                   apiKey: keepPrevKey ? prev.apiKey : rawKey,
                   model: String(p.model || '').trim(),
-                  endpointPath: String(p.endpointPath || '').trim(),
-                  format: String(p.format || 'openai').trim(),
-                  session: keepPrevSess ? prev.session : rawSess,
                   enabled: p.enabled !== false,
                 };
               });
             };
-            const rawGlm = body.glmKey;
-            const glmKey =
-              rawGlm === undefined || (typeof rawGlm === 'string' && rawGlm.startsWith('••••'))
-                ? cur.glmKey || ''
-                : String(rawGlm).trim();
+
             const next = {
               enabled: body.enabled !== undefined ? Boolean(body.enabled) : cur.enabled !== false,
-              glmKey,
-              useGlmFree: body.useGlmFree !== undefined ? Boolean(body.useGlmFree) : Boolean(cur.useGlmFree),
               llmProviders: mergeProviders(body.llmProviders, cur.llmProviders),
               asrProviders: mergeProviders(body.asrProviders, cur.asrProviders),
-              dailyQuotaPerClass:
-                body.dailyQuotaPerClass !== undefined
-                  ? Math.max(0, parseInt(body.dailyQuotaPerClass, 10) || 0)
-                  : cur.dailyQuotaPerClass || 0,
+              dailyQuotaPerClass: body.dailyQuotaPerClass === undefined ? cur.dailyQuotaPerClass ?? null
+                : body.dailyQuotaPerClass === null || body.dailyQuotaPerClass === '' ? null
+                : Math.max(0, parseInt(body.dailyQuotaPerClass, 10) || 0),
               maxPerDevicePerMin:
                 body.maxPerDevicePerMin !== undefined
                   ? Math.max(1, parseInt(body.maxPerDevicePerMin, 10) || 20)
@@ -2898,11 +2931,11 @@ export function createApp(env = {}) {
       }
 
       // ============================================================
-      // 7. Static Frontends: /admin (MD3 Console), /m (Mobile Web), / (Desktop Board)
+      // 7. Static Frontends: /admin (Console), /m (Mobile Web), / (Desktop Board)
       // ============================================================
       if (method === 'GET' || method === 'HEAD') {
         if (pathname === '/admin') {
-          res.writeHead(302, { location: '/admin/' });
+          res.writeHead(302, { location: publicPath + '/admin/' });
           return res.end();
         }
         if (pathname.startsWith('/admin/') && adminStatic) {
@@ -2910,7 +2943,7 @@ export function createApp(env = {}) {
           if (adminStatic(req, res, sub)) return;
         }
         if (pathname === '/m') {
-          res.writeHead(302, { location: '/m/' });
+          res.writeHead(302, { location: publicPath + '/m/' });
           return res.end();
         }
         if (pathname.startsWith('/m/') && mobileStatic) {
@@ -2926,7 +2959,7 @@ export function createApp(env = {}) {
         ) {
           const slug = pathname.startsWith('/c/') ? decodeURIComponent(pathname.slice(3)) : '';
           const loc = slug ? `/m/?class=${encodeURIComponent(slug)}` : '/m/';
-          res.writeHead(302, { location: loc, vary: 'User-Agent' });
+          res.writeHead(302, { location: publicPath + loc, vary: 'User-Agent' });
           return res.end();
         }
         if (boardStatic) {
@@ -2961,9 +2994,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const app = createApp(process.env);
   app.listen(port, host, () => {
     console.log(`Zuoyetie Central Control Server v${SERVER_VERSION} listening on http://${host}:${port}`);
-    console.log(`  Desktop MD3 Board:  http://${host}:${port}/`);
+    console.log(`  Desktop Board:  http://${host}:${port}/`);
     console.log(`  Mobile Web Board:   http://${host}:${port}/m/`);
-    console.log(`  MD3 Admin Console:  http://${host}:${port}/admin/`);
+    console.log(`  Admin Console:  http://${host}:${port}/admin/`);
   });
 
   // L6: Graceful shutdown flushing SQLite WAL & closing SSE streams cleanly
