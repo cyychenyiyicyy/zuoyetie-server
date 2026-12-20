@@ -17,7 +17,7 @@ mkdir -p "$base" "$cfg/zuoyetie" "$cfg/autostart" "$HOME/.local/bin" "$HOME/.loc
 work=$(mktemp -d "$base/.install.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 echo '1/4 下载作业帖'
-curl -fL --progress-bar --max-time 600 "$url" -o "$work/pkg"
+curl -f --header "X-Zuoyetie-Invite: $invite" --progress-bar --max-time 600 "$url" -o "$work/pkg"
 echo '2/4 验证 SHA-256 和运行库'
 [[ "$(sha256sum < "$work/pkg" | cut -d' ' -f1)" = "$sha" ]] || fail 'SHA-256 不匹配'
 mkdir "$work/app"
@@ -29,7 +29,11 @@ done
 echo '3/4 写入集控预置与用户启动入口'
 json=$(printf '%s' '@@cfg@@' | base64 -d)
 printf '%s,"inviteCode":"%s"}\n' "${json%\}}" "$invite" > "$work/enrollment.json"
-[[ ! -e "$app" ]] || fail '已有部署，请使用应用内更新'
+if [[ -e "$app" ]]; then
+  [[ -f "$app/.install-pending" && "$(cat "$app/.install-pending")" == "$sha" ]] || fail '已有部署，请使用应用内更新，未完成安装请用原包重试'
+  mv "$app" "$work/incomplete"
+fi
+printf '%s' "$sha" > "$work/app/.install-pending"
 printf '%s' '@@version@@' > "$work/app/.version"
 mv "$work/app" "$app"
 cp "$work/enrollment.json" "$cfg/zuoyetie/enrollment.json"
@@ -45,3 +49,5 @@ child=$!
 sleep 2
 kill -0 "$child" 2>/dev/null || fail '无法启动，请查看 launch.log'
 echo '已安装并启动，分班结果请查看集控设备列表。'
+
+rm -f "$app/.install-pending"

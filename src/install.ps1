@@ -15,7 +15,7 @@ $stage=Join-Path $base ('.install-'+[guid]::NewGuid().ToString('N'))
 $zip="$stage.zip"
 try {
   Write-Host '1/4 Downloading verified Windows ZIP'
-  Invoke-WebRequest -UseBasicParsing -Uri $assetUrl -OutFile $zip -TimeoutSec 600
+  Invoke-WebRequest -Headers @{'X-Zuoyetie-Invite'=$invite} -MaximumRedirection 0 -UseBasicParsing -Uri $assetUrl -OutFile $zip -TimeoutSec 600
   if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $sha) { throw 'SHA-256 mismatch' }
   Write-Host '2/4 Checking application bundle'
   Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -23,7 +23,15 @@ try {
   foreach ($item in 'zuoyetie.exe','flutter_windows.dll','msvcp140.dll','data\app.so','data\icudtl.dat','data\flutter_assets\AssetManifest.bin') {
     if ((Get-Item -LiteralPath (Join-Path $stage $item)).Length -eq 0) {throw "Missing $item"}
   }
-  if (Test-Path -LiteralPath $app) {throw 'Already installed. Use in-app updates.'}
+  [IO.File]::WriteAllText("$stage\.version",'@@version@@')
+  $pending = Join-Path $app '.install-pending'
+  if (Test-Path -LiteralPath $app) {
+    if (!(Test-Path -LiteralPath $pending) -or [IO.File]::ReadAllText($pending) -ne $sha) {
+      throw 'Already installed. Use in-app updates or retry with the original package.'
+    }
+    [IO.Directory]::Move($app,"$stage.incomplete")
+  }
+  [IO.File]::WriteAllText("$stage\.install-pending",$sha)
   [IO.Directory]::Move($stage,$app)
   Write-Host '3/4 Configuring enrollment.json and autostart'
   $obj=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('@@cfg@@')) | ConvertFrom-Json
@@ -33,14 +41,21 @@ try {
   $ws=New-Object -ComObject WScript.Shell
   $desktop=[Environment]::GetFolderPath('Desktop')
   $name=[string][char]0x4f5c+[char]0x4e1a+[char]0x5e16+'.lnk'
-  $shortcut=$ws.CreateShortcut((Join-Path $desktop $name))
+  # WScript.Save uses the system ANSI code page on some Windows builds.
+  # Let .NET move the finished link to its Unicode display name.
+  $link=Join-Path $desktop ('Zuoyetie-' + [guid]::NewGuid().ToString('N') + '.lnk')
+  $shortcut=$ws.CreateShortcut($link)
   $shortcut.TargetPath=$exe
   $shortcut.WorkingDirectory=$app
-  $shortcut.Save()
+  try {
+    $shortcut.Save()
+    [IO.File]::Copy($link,(Join-Path $desktop $name),$true)
+  } finally { if ([IO.File]::Exists($link)) { [IO.File]::Delete($link) } }
   Set-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Zuoyetie -Value ('"'+$exe+'"')
   Write-Host '4/4 Starting Zuoyetie'
   $child=Start-Process -FilePath $exe -WorkingDirectory $app -PassThru
   if ($child.WaitForExit(2000)) {throw 'Application did not start'}
+  [IO.File]::Delete($pending)
   Write-Host 'Installed and started. Check enrollment in the console.'
 } finally {
   if ([IO.File]::Exists($zip)) { [IO.File]::Delete($zip) }
