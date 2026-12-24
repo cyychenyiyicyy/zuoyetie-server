@@ -604,11 +604,15 @@ export function createApp(env = {}) {
 
   function resolveWebClassRole(req, urlObj, cls) {
     if (auth.authenticateAdmin(req)) return 'edit';
-    const rawToken =
-      extractBearer(req) || parseCookies(req).zyt_web || '';
-    const session = auth.verifyWebSession(rawToken, cls.id);
+    const bearer = extractBearer(req);
+    const cookieToken = parseCookies(req).zyt_web || '';
+    const session =
+      (bearer && auth.verifyWebSession(bearer, cls.id)) ||
+      (cookieToken && auth.verifyWebSession(cookieToken, cls.id)) ||
+      null;
     if (session) return session.role; // 'read' | 'edit'
     // H10: Legacy AUTH_CODE ONLY controls `default` class
+    const rawToken = bearer || cookieToken;
     if (cls.id === 'default' && env.AUTH_CODE && rawToken && safeEqualStr(rawToken, env.AUTH_CODE)) {
       return 'edit';
     }

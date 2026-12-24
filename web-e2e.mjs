@@ -173,6 +173,9 @@ async function run() {
     await desk.fill('#unlock-form input', cls.editCode);
     await desk.click('#unlock-form button');
     await desk.getByText('私有备注', { exact: true }).waitFor();
+    // Persistent web session: reload must stay authenticated without re-entering code!
+    await desk.reload({ waitUntil: 'domcontentloaded' });
+    await desk.getByText('私有备注', { exact: true }).waitFor({ timeout: 10000 });
     const edit = desk.locator('[data-edit-item]').first();
     const del = desk.locator('[data-del-item]').first();
     const a = await edit.boundingBox(), b = await del.boundingBox();
@@ -242,6 +245,47 @@ async function run() {
       assert.doesNotMatch(await tab.locator('body').innerText(), /私有备注/);
       await tab.unroute(slow);
     }
+
+    // 4. Verify Passwordless Mobile QR Handoff + Persistence across reload
+    const invRes = await fetch(`${BASE}/api/v1/admin/invites`, {
+      method: 'POST',
+      headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ classId: cls.id, maxUses: 2 }),
+    });
+    assert.equal(invRes.status, 201);
+    const inv = await invRes.json();
+    const enrRes = await fetch(`${BASE}/api/v1/enroll/invite`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        inviteCode: inv.code,
+        machineId: 'E2E-QR-DEV',
+        macAddress: 'aa:bb:cc:dd:ee:99',
+        deviceName: 'E2E白板',
+      }),
+    });
+    assert.equal(enrRes.status, 200);
+    const dev = await enrRes.json();
+    const qrCreateRes = await fetch(`${BASE}/api/v1/device/mobile-access`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${dev.deviceToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'edit', ttlSec: 120 }),
+    });
+    assert.equal(qrCreateRes.status, 200);
+    const qrInfo = await qrCreateRes.json();
+    assert.match(qrInfo.qrUrl, /#qr=zt_qr_/);
+
+    const qrCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const qrPage = await qrCtx.newPage();
+    await qrPage.goto(qrInfo.qrUrl, { waitUntil: 'domcontentloaded' });
+    await qrPage.getByText('私有备注', { exact: true }).waitFor({ timeout: 10000 });
+    assert.equal(await qrPage.evaluate(() => location.hash), '', '#qr= fragment must be stripped immediately');
+    // Reload without #qr= — persistent HttpOnly cookie + localStorage keeps edit auth!
+    await qrPage.reload({ waitUntil: 'domcontentloaded' });
+    await qrPage.getByText('私有备注', { exact: true }).waitFor({ timeout: 10000 });
+    await qrPage.screenshot({ path: 'mobile-qr-edit.png' });
+    await qrCtx.close();
+
     console.log('WEB_E2E_ALL_PASSED');
   } finally {
     await browser.close();

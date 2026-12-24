@@ -680,6 +680,7 @@ function closeSse() {
       if (!state.classes.some((c) => c.id === state.activeClass.id)) {
         state.classes = [state.activeClass, ...state.classes];
       }
+      saveSession();
       state.modal = null;
       await refreshActiveBoard();
       showToast(state.role === 'edit' ? '已解锁编辑权限' : '已解锁本班只读与缺交查看');

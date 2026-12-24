@@ -1055,8 +1055,9 @@ function bindEvents() {
     if (isAuthenticated()) {
       const prevToken = state.sessionToken;
       const clsId = state.activeClass?.id || '';
+      const wasPublic = Boolean(state.activeClass?.publicRead);
       leaveBoard({ dropSaved: true });
-      state.needsAuth = !state.activeClass?.publicRead;
+      state.needsAuth = !wasPublic;
       render();
       toast('已退出班级授权');
       try {
@@ -1065,7 +1066,7 @@ function bindEvents() {
           headers: prevToken ? { Authorization: `Bearer ${prevToken}` } : {},
         });
       } catch {}
-      if (clsId) await fetchClassBoard(clsId);
+      if (clsId && wasPublic) await fetchClassBoard(clsId);
     } else {
       openUnlockModal();
     }
