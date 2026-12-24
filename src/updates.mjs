@@ -314,7 +314,7 @@ export function createUpdateService(store, events) {
       for (const a of assets) {
         const name = String(a.name || '').trim();
         const url = String(a.browser_download_url || '').trim();
-        if (!url || url.includes('/archive/refs/tags/')) continue;
+        if (!url || url.includes('/archive/refs/tags/') || url.includes('/repository/archive/')) continue;
         const platform = detectPlatform(name);
         if (!platform || !safeSegment(name)) continue;
         usableAssets.push({

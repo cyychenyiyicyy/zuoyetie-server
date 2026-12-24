@@ -206,7 +206,7 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   // M7: /health must NOT leak orgName, classCount or onlineDevices
   const health = await (await fetch(base + '/health')).json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, '2.0.2');
+  assert.equal(health.version, '2.0.3');
   assert.equal(health.mode, 'central-control');
   assert.equal(health.classCount, undefined);
   assert.equal(health.orgName, undefined);
@@ -1193,6 +1193,14 @@ test('server update service syncs releases from Gitee source and respects update
           created_at: '2026-12-20T00:00:00Z',
           assets: [
             {
+              name: 'v2.0.2.tar.gz',
+              browser_download_url: 'https://gitee.com/x3678/zuoyetie-flutter/repository/archive/v2.0.2.tar.gz',
+            },
+            {
+              name: 'v2.0.2.zip',
+              browser_download_url: 'https://gitee.com/x3678/zuoyetie-flutter/repository/archive/v2.0.2.zip',
+            },
+            {
               name: 'Zuoyetie-2.0.2-windows-x64.zip',
               browser_download_url: 'https://gitee.com/x3678/zuoyetie-flutter/releases/download/v2.0.2/Zuoyetie-2.0.2-windows-x64.zip',
             },
@@ -1211,6 +1219,8 @@ test('server update service syncs releases from Gitee source and respects update
     assert.ok(requested[0].startsWith('https://gitee.com/api/v5/repos/x3678/zuoyetie-flutter/releases'));
     assert.equal(synced.releases[0].tagName, 'v2.0.2');
     assert.equal(synced.releases[0].htmlUrl, 'https://gitee.com/x3678/zuoyetie-flutter/releases/tag/v2.0.2');
+    assert.equal(synced.releases[0].assets.length, 1);
+    assert.equal(synced.releases[0].assets[0].name, 'Zuoyetie-2.0.2-windows-x64.zip');
   } finally {
     store.close();
   }

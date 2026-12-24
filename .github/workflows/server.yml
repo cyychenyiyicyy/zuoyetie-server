@@ -75,9 +75,9 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## 作业帖集控服务器 ${{ github.ref_name }}
 
-          - **版本同步即时下发**：从 GitHub 同步新版本后立即通知在线终端刷新更新指令，并统一服务端 User-Agent 版本标识。
-          - **配套桌面端 v2.0.2 更新修复**：配合桌面端修复 Windows 端更新启动器 `Bad state: No element` 异常及 Linux 只读 `/opt` 免密迁移权限问题。
-          - **延续 v2.0.1 能力**：完整保留 `PUBLIC_BASE_URL` 子路径部署、标准 Material Design 3 手机版网页、精简管理后台弹窗交互、通用 OpenAI 兼容 AI 转发与自定义开屏图片功能。
+          - **手机扫码免输码远程访问**：新增一次性短期扫码票据签发、状态轮询与随时撤销接口，配合桌面端底栏「手机访问」按钮实现扫码即登并远程查看或编辑作业，且严格受集控只读策略约束。
+          - **网页版免重复输入授权码**：桌面看板（`/`）与手机版网页（`/m/`）升级为 30 天 HttpOnly 持久化会话，打开即可自动恢复授权状态，支持随时退出并吊销会话。
+          - **Gitee 国内更新源同步**：服务端更新管理支持自动（Gitee 优先）/ Gitee 国内源 / GitHub 官方源三种同步模式，自动过滤仓库源码包并严格执行 SHA-256 与签名校验。
           EOF
           gh release create "$tag" --verify-tag --latest --title "作业帖集控服务器 $tag" \
             --notes-file release-notes.md \

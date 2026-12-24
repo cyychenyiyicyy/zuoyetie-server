@@ -24,7 +24,7 @@ import {
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
-export const SERVER_VERSION = '2.0.2';
+export const SERVER_VERSION = '2.0.3';
 const SCHEMA_VERSION = 4;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const SHANGHAI_OFFSET_MS = 8 * 3600 * 1000;
