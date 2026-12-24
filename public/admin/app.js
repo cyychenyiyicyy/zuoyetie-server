@@ -1307,6 +1307,14 @@ function renderUpdates() {
           </div>
         </div><div class="form-row">
           <div class="field"><label>弹窗提示语</label><input type="text" name="message" value="${esc(pol.message || '')}" /></div>
+          <div class="field">
+            <label>上游同步渠道</label>
+            <select name="updateSource">
+              <option value="auto" ${(pol.updateSource || 'auto') === 'auto' ? 'selected' : ''}>自动（Gitee 国内源优先）</option>
+              <option value="gitee" ${pol.updateSource === 'gitee' ? 'selected' : ''}>仅 Gitee 国内源</option>
+              <option value="github" ${pol.updateSource === 'github' ? 'selected' : ''}>仅 GitHub 官方源</option>
+            </select>
+          </div>
           <div class="field"><label>GitHub 镜像加速前缀</label><input type="text" name="mirrorPrefix" value="${esc(pol.mirrorPrefix || '')}" placeholder="https://gh-proxy.com/" /></div>
         </div>
         <div class="switch-row">
@@ -1335,7 +1343,7 @@ function renderUpdates() {
           <h3 class="card-title">安装包</h3>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn tonal" id="btn-sync-gh">${ICONS.refresh} 同步 GitHub 版本</button>
+          <button class="btn tonal" id="btn-sync-gh">${ICONS.refresh} 同步 Gitee / GitHub 版本</button>
           <button class="btn outlined" id="btn-upload-pkg">${ICONS.plus} 上传安装包</button>
         </div>
       </div>
@@ -1897,6 +1905,7 @@ function bindEditorForm(close) {
             scope,
             targetClassIds,
             timing: fd.get('timing'), windowStart: fd.get('windowStart'), windowEnd: fd.get('windowEnd'),
+            updateSource: fd.get('updateSource') || 'auto',
             mirrorPrefix: fd.get('mirrorPrefix'),
             message: fd.get('message'),
             preferServerDownload: fd.get('preferServerDownload') === 'on',

@@ -101,7 +101,8 @@ export function createUpdateService(store, events) {
   const activeDownloads = new Map();
 
   function getPolicy() {
-    return getKv('update_policy', {
+    const saved = getKv('update_policy', null) || {};
+    return {
       mode: 'off',
       timing: 'startup', windowStart: '18:00', windowEnd: '07:00',
       targetVersion: '',
@@ -113,10 +114,14 @@ export function createUpdateService(store, events) {
       scope: 'global',
       targetClassIds: [],
       message: '学校集控管理员已推送新版本，请立即更新以继续使用。',
+      updateSource: 'auto',
+      giteeOwner: 'x3678',
+      giteeRepo: 'zuoyetie-flutter',
       githubOwner: 'cyychenyiyicyy',
       githubRepo: 'zuoyetie',
       mirrorPrefix: 'https://gh-proxy.com/',
-    });
+      ...saved,
+    };
   }
 
   function updatePolicy(patch) {
@@ -147,6 +152,11 @@ export function createUpdateService(store, events) {
         ? [...new Set(patch.targetClassIds.map(String).filter(Boolean))]
         : cur.targetClassIds,
       message: patch.message !== undefined ? String(patch.message).trim().slice(0, 500) : cur.message,
+      updateSource: ['auto', 'gitee', 'github'].includes(patch.updateSource)
+        ? patch.updateSource
+        : (cur.updateSource || 'auto'),
+      giteeOwner: patch.giteeOwner ? String(patch.giteeOwner).trim() : (cur.giteeOwner || 'x3678'),
+      giteeRepo: patch.giteeRepo ? String(patch.giteeRepo).trim() : (cur.giteeRepo || 'zuoyetie-flutter'),
       githubOwner: patch.githubOwner ? String(patch.githubOwner).trim() : cur.githubOwner,
       githubRepo: patch.githubRepo ? String(patch.githubRepo).trim() : cur.githubRepo,
       mirrorPrefix: patch.mirrorPrefix !== undefined ? normalizeMirrorPrefix(patch.mirrorPrefix) : cur.mirrorPrefix,
@@ -205,38 +215,65 @@ export function createUpdateService(store, events) {
 
   async function syncFromGithub() {
     const policy = getPolicy();
-    const owner = encodeURIComponent(policy.githubOwner || 'cyychenyiyicyy');
-    const repo = encodeURIComponent(policy.githubRepo || 'zuoyetie');
-    const apiUrl = `https://api.github.com/repos/${owner}/${repo}/releases?per_page=15`;
-    const candidates = [apiUrl];
-    // Mirror servers may serve bytes but never authorize them.
+    const sourceMode = ['auto', 'gitee', 'github'].includes(policy.updateSource) ? policy.updateSource : 'auto';
+    const giteeOwner = encodeURIComponent(policy.giteeOwner || 'x3678');
+    const giteeRepo = encodeURIComponent(policy.giteeRepo || 'zuoyetie-flutter');
+    const ghOwner = encodeURIComponent(policy.githubOwner || 'cyychenyiyicyy');
+    const ghRepo = encodeURIComponent(policy.githubRepo || 'zuoyetie');
+
+    const candidates = [];
+    if (sourceMode === 'gitee' || sourceMode === 'auto') {
+      candidates.push({
+        source: 'Gitee',
+        url: `https://gitee.com/api/v5/repos/${giteeOwner}/${giteeRepo}/releases?page=1&per_page=15&direction=desc`,
+        accept: 'application/json',
+        htmlBase: `https://gitee.com/${giteeOwner}/${giteeRepo}/releases/tag/`,
+      });
+    }
+    if (sourceMode === 'github' || sourceMode === 'auto') {
+      candidates.push({
+        source: 'GitHub',
+        url: `https://api.github.com/repos/${ghOwner}/${ghRepo}/releases?per_page=15`,
+        accept: 'application/vnd.github+json',
+        htmlBase: '',
+      });
+    }
 
     let rawList = null;
+    let syncedSource = '';
+    let htmlBase = '';
     let lastErr = '';
-    for (const url of candidates) {
+    for (const c of candidates) {
       try {
-        const res = await fetch(url, {
+        const res = await fetch(c.url, {
           headers: {
-            Accept: 'application/vnd.github+json',
+            Accept: c.accept,
             'User-Agent': `Zuoyetie-Central-Server/${SERVER_VERSION}`,
           },
           signal: AbortSignal.timeout(18000),
         });
         if (res.ok) {
           const parsed = await res.json();
-          if (Array.isArray(parsed)) {
+          if (Array.isArray(parsed) && parsed.length > 0) {
             rawList = parsed;
+            syncedSource = c.source;
+            htmlBase = c.htmlBase;
             break;
           }
+          if (Array.isArray(parsed) && !rawList) {
+            rawList = parsed;
+            syncedSource = c.source;
+            htmlBase = c.htmlBase;
+          }
         } else {
-          lastErr = `HTTP ${res.status}`;
+          lastErr = `${c.source} HTTP ${res.status}`;
         }
       } catch (e) {
-        lastErr = e.message || String(e);
+        lastErr = `${c.source}: ${e.message || String(e)}`;
       }
     }
     if (!rawList) {
-      throw httpError(502, `无法同步 GitHub Releases：${lastErr || '网络异常'}`);
+      throw httpError(502, `无法同步 Releases：${lastErr || '网络异常'}`);
     }
 
     const now = Date.now();
@@ -252,9 +289,10 @@ export function createUpdateService(store, events) {
       `INSERT INTO update_assets (id, tag_name, version, platform, name, size, sha256, upstream_url, sha256_url, cached, local_path, cached_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', 0)
        ON CONFLICT(id) DO UPDATE SET
-         cached = CASE WHEN (excluded.sha256 = sha256 OR excluded.sha256 = '') AND excluded.size=size AND upstream_url=excluded.upstream_url THEN cached ELSE 0 END,
-         sha256 = CASE WHEN excluded.sha256='' AND excluded.size=size AND upstream_url=excluded.upstream_url THEN sha256 ELSE excluded.sha256 END,
-         size = excluded.size, upstream_url = excluded.upstream_url, sha256_url = excluded.sha256_url`
+         cached = CASE WHEN (excluded.sha256 = sha256 OR excluded.sha256 = '') AND (excluded.size = size OR excluded.size = 0) AND upstream_url = excluded.upstream_url THEN cached ELSE 0 END,
+         sha256 = CASE WHEN excluded.sha256 = '' AND (excluded.size = size OR excluded.size = 0) AND upstream_url = excluded.upstream_url THEN sha256 ELSE excluded.sha256 END,
+         size = CASE WHEN excluded.size > 0 THEN excluded.size ELSE size END,
+         upstream_url = excluded.upstream_url, sha256_url = excluded.sha256_url`
     );
 
     let syncedCount = 0;
@@ -275,13 +313,15 @@ export function createUpdateService(store, events) {
       const usableAssets = [];
       for (const a of assets) {
         const name = String(a.name || '').trim();
+        const url = String(a.browser_download_url || '').trim();
+        if (!url || url.includes('/archive/refs/tags/')) continue;
         const platform = detectPlatform(name);
-        if (!platform || !a.browser_download_url || !safeSegment(name)) continue;
+        if (!platform || !safeSegment(name)) continue;
         usableAssets.push({
           name,
           platform,
           size: Number(a.size || 0),
-          url: String(a.browser_download_url),
+          url,
           digest: /^sha256:[a-f0-9]{64}$/i.test(a.digest || '') ? a.digest.slice(7).toLowerCase() : '',
           sha256Url: shaMap.get(name) || '',
         });
@@ -293,13 +333,14 @@ export function createUpdateService(store, events) {
         if (m) version = m[1];
       }
 
+      const relUrl = String(rel.html_url || '') || (htmlBase ? `${htmlBase}${encodeURIComponent(tagName)}` : '');
       upsertRel.run(
         tagName,
         version,
         rel.prerelease ? 1 : 0,
         String(rel.body || '').slice(0, 16000),
-        String(rel.html_url || ''),
-        String(rel.published_at || ''),
+        relUrl,
+        String(rel.published_at || rel.created_at || ''),
         now
       );
       for (const a of usableAssets) {
@@ -309,28 +350,27 @@ export function createUpdateService(store, events) {
       syncedCount++;
     }
     if (syncedCount > 0) events.notifyUpdatePolicyChanged();
-    return { syncedCount, releases: listReleases() };
+    return { syncedCount, source: syncedSource, releases: listReleases() };
   }
 
   /**
-   * F3: Always attempt direct GitHub SHA-256 verification FIRST so a rogue mirror
-   * cannot tamper with both binary and checksum simultaneously!
+   * F3: Always fetch official SHA-256 directly from GitHub or Gitee (never third-party mirror).
    */
-  async function fetchExpectedSha256(shaUrl, mirrorPrefix) {
+  async function fetchExpectedSha256(shaUrl) {
     if (!shaUrl) return '';
-    const urls = [shaUrl];
-    if (!shaUrl.startsWith('https://github.com/')) return '';
-    for (const u of urls) {
-      try {
-        const res = await fetch(u, { signal: AbortSignal.timeout(15000) });
-        if (res.ok) {
-          const text = await res.text();
-          const m = text.match(/\b[a-fA-F0-9]{64}\b/);
-          if (m) return m[0].toLowerCase();
-        }
-      } catch {
-        // try fallback
+    if (!shaUrl.startsWith('https://github.com/') && !shaUrl.startsWith('https://gitee.com/')) return '';
+    try {
+      const res = await fetch(shaUrl, {
+        headers: { 'User-Agent': `Zuoyetie-Central-Server/${SERVER_VERSION}` },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (res.ok) {
+        const text = await res.text();
+        const m = text.match(/\b[a-fA-F0-9]{64}\b/);
+        if (m) return m[0].toLowerCase();
       }
+    } catch {
+      // ignore
     }
     return '';
   }
@@ -345,9 +385,14 @@ export function createUpdateService(store, events) {
 
     const policy = getPolicy();
     const mirror = normalizeMirrorPrefix(policy.mirrorPrefix);
+    const isGitee = asset.upstream_url.startsWith('https://gitee.com/');
     const urls = [];
-    if (mirror) urls.push({ label: '加速镜像', url: `${mirror}${asset.upstream_url}` });
-    urls.push({ label: 'GitHub 直连', url: asset.upstream_url });
+    if (isGitee) {
+      urls.push({ label: 'Gitee 国内源', url: asset.upstream_url });
+    } else {
+      if (mirror) urls.push({ label: '加速镜像', url: `${mirror}${asset.upstream_url}` });
+      urls.push({ label: 'GitHub 直连', url: asset.upstream_url });
+    }
 
     const progress = {
       status: 'downloading',

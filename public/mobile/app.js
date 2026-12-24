@@ -1,11 +1,12 @@
 import { winterScene } from '../winter.js';
 const mount = new URL('../', import.meta.url).pathname.replace(/\/$/, '');
 function boardFetch(path, options = {}) {
-  if (options.signal || options.method) return fetch(mount + path, options);
+  const opts = { credentials: 'same-origin', ...options };
+  if (opts.signal || opts.method) return fetch(mount + path, opts);
   const controller = new AbortController();
   // Keep the deadline active until the response body has arrived, too.
   setTimeout(() => controller.abort(), 15000);
-  return fetch(mount + path, { ...options, signal: controller.signal });
+  return fetch(mount + path, { ...opts, signal: controller.signal });
 }
 
 (function () {
@@ -133,8 +134,9 @@ function boardFetch(path, options = {}) {
     etag: '',
   };
 
-  function canEdit() { return state.role === 'edit' && Boolean(state.sessionToken); }
-  function canViewCheckin() { return (state.role === 'read' || state.role === 'edit') && Boolean(state.sessionToken); }
+  function canEdit() { return state.role === 'edit'; }
+  function canViewCheckin() { return state.role === 'read' || state.role === 'edit'; }
+  function isAuthenticated() { return state.role === 'read' || state.role === 'edit' || Boolean(state.sessionToken); }
 
   function activeDate() {
     return state.mode === 'board' ? state.boardDate : state.checkinDate;
@@ -365,22 +367,139 @@ function closeSse() {
 
   let boardRequest = 0;
   let sessionEpoch = 0;
+  const WEB_SESSIONS_KEY = 'zyt_web_sessions_v1';
+
+  function readSessionStore() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(WEB_SESSIONS_KEY) || 'null');
+      if (parsed && typeof parsed === 'object' && parsed.sessions && typeof parsed.sessions === 'object') {
+        return parsed;
+      }
+    } catch {}
+    return { lastClassId: '', sessions: {} };
+  }
+
+  function writeSessionStore(storeObj) {
+    try { localStorage.setItem(WEB_SESSIONS_KEY, JSON.stringify(storeObj)); } catch {}
+  }
+
+  function findSavedSession(classIdOrSlug) {
+    const storeObj = readSessionStore();
+    if (!classIdOrSlug) return null;
+    if (storeObj.sessions[classIdOrSlug]?.token) return storeObj.sessions[classIdOrSlug];
+    for (const item of Object.values(storeObj.sessions)) {
+      if (item?.token && (item.id === classIdOrSlug || item.slug === classIdOrSlug)) return item;
+    }
+    return null;
+  }
+
   function saveSession() {
     try {
-      const {activeClass:c, sessionToken:token} = state;
-      if (c && token) sessionStorage.setItem('zyt-mobile', JSON.stringify({id:c.id,slug:c.slug,token}));
+      const { activeClass: c, sessionToken: token, role } = state;
+      if (c && token && (role === 'edit' || role === 'read')) {
+        const storeObj = readSessionStore();
+        storeObj.sessions[c.id] = { id: c.id, slug: c.slug || c.id, token, role, updatedAt: Date.now() };
+        storeObj.lastClassId = c.id;
+        writeSessionStore(storeObj);
+      }
     } catch {}
   }
+
+  function removeSavedSession(classIdOrSlug) {
+    try {
+      sessionStorage.removeItem('zyt-mobile');
+      const storeObj = readSessionStore();
+      if (!classIdOrSlug) {
+        localStorage.removeItem(WEB_SESSIONS_KEY);
+        return;
+      }
+      for (const [k, item] of Object.entries(storeObj.sessions)) {
+        if (k === classIdOrSlug || item?.id === classIdOrSlug || item?.slug === classIdOrSlug) {
+          delete storeObj.sessions[k];
+          if (storeObj.lastClassId === k || storeObj.lastClassId === item?.id) {
+            storeObj.lastClassId = Object.keys(storeObj.sessions)[0] || '';
+          }
+        }
+      }
+      writeSessionStore(storeObj);
+    } catch {}
+  }
+
   function restoreSession() {
     try {
-      const saved = JSON.parse(sessionStorage.getItem('zyt-mobile') || 'null');
-      if (!saved?.token || (state.requestedSlug && ![saved.id,saved.slug].includes(state.requestedSlug))) return;
-      state.requestedSlug = saved.slug || saved.id;
+      // One-time migration from legacy per-tab sessionStorage
+      const legacy = JSON.parse(sessionStorage.getItem('zyt-mobile') || 'null');
+      if (legacy?.token && legacy?.id) {
+        const storeObj = readSessionStore();
+        if (!storeObj.sessions[legacy.id]) {
+          storeObj.sessions[legacy.id] = { id: legacy.id, slug: legacy.slug || legacy.id, token: legacy.token, role: 'read', updatedAt: Date.now() };
+          if (!storeObj.lastClassId) storeObj.lastClassId = legacy.id;
+          writeSessionStore(storeObj);
+        }
+        sessionStorage.removeItem('zyt-mobile');
+      }
+      const storeObj = readSessionStore();
+      const saved = state.requestedSlug
+        ? findSavedSession(state.requestedSlug)
+        : (storeObj.lastClassId ? storeObj.sessions[storeObj.lastClassId] : Object.values(storeObj.sessions)[0]) || null;
+      if (!saved?.token) return;
+      if (!state.requestedSlug) state.requestedSlug = saved.slug || saved.id;
       state.sessionToken = saved.token;
     } catch {}
   }
-  function clearSession() {
-    try { sessionStorage.removeItem('zyt-mobile'); } catch {}
+
+  function extractQrTicketFromLocation() {
+    let ticket = '';
+    const hashParams = new URLSearchParams((location.hash || '').replace(/^#/, ''));
+    if (hashParams.get('qr')) {
+      ticket = String(hashParams.get('qr')).trim();
+      hashParams.delete('qr');
+    }
+    const searchParams = new URLSearchParams(location.search || '');
+    if (!ticket && searchParams.get('qr')) {
+      ticket = String(searchParams.get('qr')).trim();
+    }
+    if (ticket) {
+      searchParams.delete('qr');
+      const nextSearch = searchParams.toString();
+      const nextHash = hashParams.toString();
+      const cleanUrl = location.pathname + (nextSearch ? '?' + nextSearch : '') + (nextHash ? '#' + nextHash : '');
+      try { history.replaceState(null, '', cleanUrl); } catch {}
+    }
+    return ticket;
+  }
+
+  async function redeemQrTicket(ticket) {
+    try {
+      const res = await boardFetch('/api/v1/public/mobile-qr/redeem', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticket }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.token) {
+        showToast(data.error || '二维码已失效或已被使用，请在教室端刷新后重试');
+        return null;
+      }
+      state.sessionToken = data.token;
+      state.role = data.editable ? 'edit' : (data.role || 'read');
+      state.requestedSlug = data.classSlug || data.classId || state.requestedSlug;
+      state.activeClass = {
+        id: data.classId,
+        slug: data.classSlug || data.classId,
+        name: data.className || '班级',
+        publicRead: false,
+      };
+      saveSession();
+      return data;
+    } catch {
+      showToast('扫码授权失败，请检查网络连接');
+      return null;
+    }
+  }
+
+  function clearSession({ dropSaved = false } = {}) {
+    if (dropSaved) removeSavedSession(state.activeClass?.id || state.requestedSlug);
     state.badge = '';
     document.documentElement.style.removeProperty('--board-scale');
     ++boardRequest;
@@ -410,8 +529,8 @@ function closeSse() {
         return;
       }
       if (res.status === 403 || res.status === 401) {
-        if (state.sessionToken) showToast('授权已过期，请重新输入班级码');
-        clearSession();
+        if (state.sessionToken) showToast('授权已过期，请重新扫码或输入班级码');
+        clearSession({ dropSaved: true });
         state.lockedOnly = true;
         state.syncStatus = 'locked';
         closeSse();
@@ -427,15 +546,15 @@ function closeSse() {
       }
       if (state.sessionToken && data.role === 'public') {
         const wasPublicReadable = Boolean(data.class?.publicRead);
-        clearSession();
+        clearSession({ dropSaved: true });
         if (!wasPublicReadable) {
           state.lockedOnly = true;
           state.syncStatus = 'locked';
           render();
-          showToast('授权已过期，请重新输入班级码');
+          showToast('授权已过期，请重新扫码或输入班级码');
           return;
         }
-        showToast('班级编辑/只读授权已过期，已切换为公开浏览；如需编辑请重新输入班级码');
+        showToast('班级编辑/只读授权已过期，已切换为公开浏览；如需编辑请重新扫码或输入班级码');
       }
       const policy = data.policy || {};
       const localTheme = (() => { try { return localStorage.getItem('zuoyetie-theme') || ''; } catch { return ''; } })();
@@ -472,7 +591,14 @@ function closeSse() {
     state.syncStatus = 'connecting';
     updateStatusBadge();
     try {
-      restoreSession();
+      const qrTicket = extractQrTicketFromLocation();
+      let qrRedeemed = null;
+      if (qrTicket) {
+        qrRedeemed = await redeemQrTicket(qrTicket);
+      }
+      if (!qrRedeemed) {
+        restoreSession();
+      }
       const res = await boardFetch('/api/v1/public/classes', { headers: authHeaders(), cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
@@ -481,12 +607,27 @@ function closeSse() {
       state.classes = Array.isArray(data.classes) ? data.classes : [];
       const picked =
         state.classes.find((c) => c.slug === state.requestedSlug || c.id === state.requestedSlug) ||
+        (!state.requestedSlug && data.session?.classId && state.classes.find((c) => c.id === data.session.classId)) ||
         (!state.requestedSlug && state.classes[0]) ||
         null;
 
       if (picked) {
         state.activeClass = picked;
+        if (!state.sessionToken) {
+          const saved = findSavedSession(picked.id) || findSavedSession(picked.slug);
+          if (saved?.token) state.sessionToken = saved.token;
+        }
         await refreshActiveBoard();
+        if (qrRedeemed) {
+          showToast(canEdit() ? '扫码授权成功，可直接编辑作业' : '扫码授权成功（本班只读）');
+        }
+        return;
+      }
+
+      if (qrRedeemed && state.activeClass) {
+        state.classes = [state.activeClass, ...state.classes];
+        await refreshActiveBoard();
+        showToast(canEdit() ? '扫码授权成功，可直接编辑作业' : '扫码授权成功（本班只读）');
         return;
       }
 
@@ -548,11 +689,19 @@ function closeSse() {
     }
   }
 
-  function lockEditMode() {
-    clearSession();
+  async function lockEditMode() {
+    const prevToken = state.sessionToken;
+    const activeCls = state.activeClass;
+    clearSession({ dropSaved: true });
     render();
-    if (state.activeClass && state.activeClass.publicRead) {
-      refreshActiveBoard();
+    try {
+      await boardFetch('/api/v1/public/logout', {
+        method: 'POST',
+        headers: prevToken ? { Authorization: 'Bearer ' + prevToken } : {},
+      });
+    } catch {}
+    if (activeCls && activeCls.publicRead) {
+      await refreshActiveBoard();
       showToast('已退出授权，恢复公开只读');
     } else {
       state.board = null;
@@ -1203,7 +1352,7 @@ function closeSse() {
           '<button class="dock-tool" data-action="toggle-theme">' + (dark ? ICONS.sun : ICONS.moon) + (dark ? ' 浅色' : ' 深色') + '</button>' +
           '<button class="dock-tool" data-action="' + (state.mode === 'board' ? 'copy-board' : 'copy-checkin') + '">' + ICONS.copy + ' 复制汇总</button>' +
           (editable ? '<button class="dock-tool" data-action="open-seats">' + ICONS.seats + ' 座位设置</button>' : '') +
-          (state.sessionToken ? '<button class="dock-tool" data-action="lock-edit">' + ICONS.lock + ' 退出授权</button>' : '') +
+          (isAuthenticated() ? '<button class="dock-tool" data-action="lock-edit">' + ICONS.lock + ' 退出授权</button>' : '') +
         '</div>' +
         '<button class="dock-cta" data-action="' + ctaAction + '">' + ctaHtml + '</button>' +
       '</div>';
@@ -1223,7 +1372,7 @@ function closeSse() {
               '<h3 class="sheet-title">输入班级只读码或编辑码</h3>' +
               '<button type="button" class="icon-btn" data-action="close-modal" aria-label="关闭">' + ICONS.close + '</button>' +
             '</div>' +
-            '<p class="state-desc" style="text-align:left;margin-bottom:14px">只读码可查看本班完整历史与缺交登记；编辑码可同时添加/修改作业与登记缺交。凭证仅保存在当前页面内存。</p>' +
+            '<p class="state-desc" style="text-align:left;margin-bottom:14px">只读码可查看本班完整历史与缺交登记；编辑码可同时添加/修改作业与登记缺交。解锁后本设备将记住授权（30 天免重复输入），可随时退出授权或在后台重置。</p>' +
             '<div class="field">' +
               '<label class="field-label" for="auth-code-input">' + (state.activeClass ? esc(state.activeClass.name) + ' 班级码' : '班级只读码 / 编辑码') + '</label>' +
               '<input class="input" id="auth-code-input" type="password" autocomplete="off" placeholder="输入 6-32 位只读码或编辑码" value="' + esc(m.value || '') + '" required autofocus>' +
@@ -1297,7 +1446,7 @@ function closeSse() {
               (canEdit()
                 ? '<button class="btn btn-ghost" style="justify-content:flex-start" data-action="open-seats">' + ICONS.seats + ' 班级座位号设置</button>'
                 : '') +
-              (state.sessionToken
+              (isAuthenticated()
                 ? '<button class="btn btn-danger" style="justify-content:flex-start" data-action="lock-edit">' + ICONS.lock + ' 退出班级授权</button>'
                 : '<button class="btn btn-tonal" style="justify-content:flex-start" data-action="open-auth">' + ICONS.unlock + ' 输入班级只读码 / 编辑码</button>') +
             '</div>' +
@@ -1522,7 +1671,9 @@ function closeSse() {
       if (picked) {
         clearSession();
         state.activeClass = picked;
-        state.lockedOnly = !picked.publicRead;
+        const saved = findSavedSession(picked.id) || findSavedSession(picked.slug);
+        if (saved?.token) state.sessionToken = saved.token;
+        state.lockedOnly = !picked.publicRead && !state.sessionToken;
         render();
         state.checkinDateTouched = false;
         history.replaceState(null, '', mount + '/m/?class=' + encodeURIComponent(picked.slug));

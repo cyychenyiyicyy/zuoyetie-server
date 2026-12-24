@@ -968,7 +968,8 @@ test('only official digests qualify upstream updates and a class policy cannot l
   updates.updatePolicy({mode:'latest',scope:'classes',targetClassIds:['a']});
   let digest='';
   t.mock.method(globalThis,'fetch', async url=>{
-    assert.ok(url.startsWith('https://api.github.com/'));
+    assert.ok(url.startsWith('https://api.github.com/') || url.startsWith('https://gitee.com/api/v5/'));
+    if (url.startsWith('https://gitee.com/')) return new Response('not found', { status: 404 });
     return Response.json([{tag_name:'v2.1.0',assets:[
       {name:'app-linux.tar.gz',size:100,digest,browser_download_url:'https://github.com/school/app/releases/download/v2.1.0/app-linux.tar.gz'}
     ]}]);
@@ -987,4 +988,230 @@ test('only official digests qualify upstream updates and a class policy cannot l
   try {
     assert.equal(reopened.db.prepare('SELECT sha256 FROM update_assets').get().sha256,'');
   } finally {reopened.close();}
+});
+
+test('mobile QR handoff tickets, persistent HttpOnly web sessions, logout revocation & readOnly policy', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'zyt-qr-'));
+  const base = await startServer(t, { DATA_DIR: dir });
+
+  // Setup org + private class + enroll 2 devices
+  const setupRes = await fetch(base + '/api/v1/admin/setup', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      orgName: '扫码测试中学',
+      username: 'admin',
+      password: 'admin-password-123',
+      initialClasses: [{ name: '高一1班', grade: '高一', publicRead: false }],
+    }),
+  });
+  assert.equal(setupRes.status, 200);
+  const adminToken = (await setupRes.json()).token;
+  const adminHeaders = { Authorization: 'Bearer ' + adminToken, 'content-type': 'application/json' };
+
+  const classes = await (await fetch(base + '/api/v1/admin/classes', { headers: adminHeaders })).json();
+  const cls = classes[0];
+  const inv = await (await fetch(base + '/api/v1/admin/invites', {
+    method: 'POST',
+    headers: adminHeaders,
+    body: JSON.stringify({ classId: cls.id, maxUses: 5 }),
+  })).json();
+
+  const dev1 = await (await fetch(base + '/api/v1/enroll/invite', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ inviteCode: inv.code, machineId: 'QR-DEV-1', macAddress: 'aa:bb:cc:dd:ee:11', deviceName: '一班白板' }),
+  })).json();
+  const dev2 = await (await fetch(base + '/api/v1/enroll/invite', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ inviteCode: inv.code, machineId: 'QR-DEV-2', macAddress: 'aa:bb:cc:dd:ee:12', deviceName: '备用白板' }),
+  })).json();
+
+  // 1. Device 1 creates first QR ticket, then creates second (auto-revoking first unclaimed ticket)
+  const qr1 = await (await fetch(base + '/api/v1/device/mobile-access', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + dev1.deviceToken, 'content-type': 'application/json' },
+    body: JSON.stringify({ role: 'edit', ttlSec: 120 }),
+  })).json();
+  assert.equal(qr1.ok, true);
+  assert.match(qr1.qrUrl, /\/m\/\?class=.*#qr=zt_qr_/);
+  assert.ok(!qr1.qrUrl.includes(dev1.deviceToken), 'QR URL must never contain deviceToken');
+  assert.ok(!qr1.qrUrl.includes(cls.editCode), 'QR URL must never contain raw editCode');
+
+  const qr2 = await (await fetch(base + '/api/v1/device/mobile-access', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + dev1.deviceToken, 'content-type': 'application/json' },
+    body: JSON.stringify({ role: 'edit', ttlSec: 120 }),
+  })).json();
+  assert.equal(qr2.ok, true);
+
+  // Device 2 must not be able to poll or revoke Device 1's ticket
+  assert.equal((await fetch(base + `/api/v1/device/mobile-access/${qr2.ticketId}`, {
+    headers: { Authorization: 'Bearer ' + dev2.deviceToken },
+  })).status, 404);
+
+  // First ticket was auto-revoked when qr2 was issued
+  const ticket1 = qr1.qrUrl.split('#qr=')[1];
+  const badRedeem1 = await fetch(base + '/api/v1/public/mobile-qr/redeem', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ticket: ticket1 }),
+  });
+  assert.equal(badRedeem1.status, 401);
+
+  // Poll qr2 before scan -> pending
+  const pollBefore = await (await fetch(base + `/api/v1/device/mobile-access/${qr2.ticketId}`, {
+    headers: { Authorization: 'Bearer ' + dev1.deviceToken },
+  })).json();
+  assert.equal(pollBefore.status, 'pending');
+  assert.equal(pollBefore.canRevokeSession, false);
+
+  // 2. Redeem qr2 once -> sets 30d HttpOnly zyt_web cookie & returns revocable web token
+  const ticket2 = qr2.qrUrl.split('#qr=')[1];
+  const redeemRes = await fetch(base + '/api/v1/public/mobile-qr/redeem', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ticket: ticket2 }),
+  });
+  assert.equal(redeemRes.status, 200);
+  const setCookie = redeemRes.headers.get('set-cookie') || '';
+  assert.match(setCookie, /zyt_web=zt_web_/);
+  assert.match(setCookie, /HttpOnly/i);
+  assert.match(setCookie, /SameSite=Lax/i);
+  assert.match(setCookie, /Max-Age=2592000/);
+  const redeemed = await redeemRes.json();
+  assert.equal(redeemed.role, 'edit');
+  assert.equal(redeemed.editable, true);
+  assert.equal(redeemed.classId, cls.id);
+
+  // Replay of qr2 MUST fail (single-use atomic claim)
+  const replay = await fetch(base + '/api/v1/public/mobile-qr/redeem', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ticket: ticket2 }),
+  });
+  assert.equal(replay.status, 401);
+
+  // 3. Mobile edits homework using ONLY the persisted HttpOnly cookie (no Authorization header, no auth code!)
+  const webCookie = setCookie.split(';')[0];
+  const classesWithCookie = await (await fetch(base + '/api/v1/public/classes', {
+    headers: { Cookie: webCookie },
+  })).json();
+  assert.deepEqual(classesWithCookie.session, { classId: cls.id, role: 'edit' });
+  assert.equal(classesWithCookie.classes.length, 1);
+
+  const addRes = await fetch(base + `/api/v1/public/classes/${cls.id}/items`, {
+    method: 'POST',
+    headers: { Cookie: webCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      date: '2026-12-24',
+      subject: 'math',
+      item: { id: 'qr-hw-1', book: '导学案', detail: 'P10', due: '明天交', note: '', ts: 1 },
+    }),
+  });
+  assert.equal(addRes.status, 200);
+
+  // Device poll now reports claimed + canRevokeSession=true
+  const pollClaimed = await (await fetch(base + `/api/v1/device/mobile-access/${qr2.ticketId}`, {
+    headers: { Authorization: 'Bearer ' + dev1.deviceToken },
+  })).json();
+  assert.equal(pollClaimed.status, 'claimed');
+  assert.equal(pollClaimed.canRevokeSession, true);
+
+  // 4. Device revokes the issued mobile session -> mobile cookie immediately rejected
+  const revokeRes = await fetch(base + `/api/v1/device/mobile-access/${qr2.ticketId}?revokeSession=1`, {
+    method: 'DELETE',
+    headers: { Authorization: 'Bearer ' + dev1.deviceToken },
+  });
+  assert.equal(revokeRes.status, 200);
+  assert.equal((await revokeRes.json()).revokedSession, true);
+
+  const afterRevoke = await fetch(base + `/api/v1/public/classes/${cls.id}/board`, {
+    headers: { Cookie: webCookie },
+  });
+  assert.equal(afterRevoke.status, 403);
+
+  // 5. Class unlock emits persistent HttpOnly cookie, and /api/v1/public/logout revokes & clears it
+  const unlockRes = await fetch(base + '/api/v1/public/unlock-by-code', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code: cls.editCode }),
+  });
+  assert.equal(unlockRes.status, 200);
+  const unlockCookie = (unlockRes.headers.get('set-cookie') || '').split(';')[0];
+  assert.match(unlockCookie, /^zyt_web=zt_web_/);
+
+  const logoutRes = await fetch(base + '/api/v1/public/logout', {
+    method: 'POST',
+    headers: { Cookie: unlockCookie },
+  });
+  assert.equal(logoutRes.status, 200);
+  assert.match(logoutRes.headers.get('set-cookie') || '', /Max-Age=0/);
+  assert.equal((await fetch(base + `/api/v1/public/classes/${cls.id}/board`, {
+    headers: { Cookie: unlockCookie },
+  })).status, 403);
+
+  // 6. Central Control readOnlyMode forces mobile QR tickets to read-only
+  await fetch(base + '/api/v1/admin/policies?scope=global', {
+    method: 'PUT',
+    headers: adminHeaders,
+    body: JSON.stringify({ readOnlyMode: true }),
+  });
+  const qrRo = await (await fetch(base + '/api/v1/device/mobile-access', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + dev1.deviceToken, 'content-type': 'application/json' },
+    body: JSON.stringify({ role: 'edit' }),
+  })).json();
+  assert.equal(qrRo.role, 'read');
+  assert.equal(qrRo.readOnlyForced, true);
+  const redeemRo = await (await fetch(base + '/api/v1/public/mobile-qr/redeem', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ticket: qrRo.qrUrl.split('#qr=')[1] }),
+  })).json();
+  assert.equal(redeemRo.role, 'read');
+  assert.equal(redeemRo.editable, false);
+});
+
+test('server update service syncs releases from Gitee source and respects updateSource policy', async t => {
+  const { createUpdateService } = await import('./src/updates.mjs');
+  const store = openDatabase(mkdtempSync(join(tmpdir(), 'zyt-gitee-upd-')));
+  const updates = createUpdateService(store, { notifyUpdatePolicyChanged() {} });
+  try {
+    const pol = updates.updatePolicy({ mode: 'latest', scope: 'global', updateSource: 'gitee' });
+    assert.equal(pol.updateSource, 'gitee');
+
+    const requested = [];
+    t.mock.method(globalThis, 'fetch', async (url) => {
+      requested.push(String(url));
+      return Response.json([
+        {
+          tag_name: 'v2.0.2',
+          prerelease: false,
+          body: 'Gitee mirror release',
+          created_at: '2026-12-20T00:00:00Z',
+          assets: [
+            {
+              name: 'Zuoyetie-2.0.2-windows-x64.zip',
+              browser_download_url: 'https://gitee.com/x3678/zuoyetie-flutter/releases/download/v2.0.2/Zuoyetie-2.0.2-windows-x64.zip',
+            },
+            {
+              name: 'Zuoyetie-2.0.2-windows-x64.zip.sha256',
+              browser_download_url: 'https://gitee.com/x3678/zuoyetie-flutter/releases/download/v2.0.2/Zuoyetie-2.0.2-windows-x64.zip.sha256',
+            },
+          ],
+        },
+      ]);
+    });
+
+    const synced = await updates.syncFromGithub();
+    assert.equal(synced.source, 'Gitee');
+    assert.equal(synced.syncedCount, 1);
+    assert.ok(requested[0].startsWith('https://gitee.com/api/v5/repos/x3678/zuoyetie-flutter/releases'));
+    assert.equal(synced.releases[0].tagName, 'v2.0.2');
+    assert.equal(synced.releases[0].htmlUrl, 'https://gitee.com/x3678/zuoyetie-flutter/releases/tag/v2.0.2');
+  } finally {
+    store.close();
+  }
 });

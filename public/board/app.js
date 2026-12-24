@@ -1,11 +1,12 @@
 import { winterScene, winterValley } from './winter.js';
 const mount = new URL('./', import.meta.url).pathname.replace(/\/$/, '');
 function boardFetch(path, options = {}) {
-  if (options.signal || options.method) return fetch(mount + path, options);
+  const opts = { credentials: 'same-origin', ...options };
+  if (opts.signal || opts.method) return fetch(mount + path, opts);
   const controller = new AbortController();
   // Keep the deadline active until the response body has arrived, too.
   setTimeout(() => controller.abort(), 15000);
-  return fetch(mount + path, { ...options, signal: controller.signal });
+  return fetch(mount + path, { ...opts, signal: controller.signal });
 }
 
 const BUILTIN_SUBJECTS = [
@@ -239,7 +240,90 @@ function ensureSse(classId) {
 
 let boardRequest = 0;
 let sessionEpoch = 0;
-function leaveBoard() {
+const WEB_SESSIONS_KEY = 'zyt_web_sessions_v1';
+
+function isAuthenticated() {
+  return state.role === 'read' || state.role === 'edit' || Boolean(state.sessionToken);
+}
+
+function readSessionStore() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(WEB_SESSIONS_KEY) || 'null');
+    if (parsed && typeof parsed === 'object' && parsed.sessions && typeof parsed.sessions === 'object') {
+      return parsed;
+    }
+  } catch {}
+  return { lastClassId: '', sessions: {} };
+}
+
+function writeSessionStore(storeObj) {
+  try { localStorage.setItem(WEB_SESSIONS_KEY, JSON.stringify(storeObj)); } catch {}
+}
+
+function findSavedSession(classIdOrSlug) {
+  const storeObj = readSessionStore();
+  if (!classIdOrSlug) return null;
+  if (storeObj.sessions[classIdOrSlug]?.token) return storeObj.sessions[classIdOrSlug];
+  for (const item of Object.values(storeObj.sessions)) {
+    if (item?.token && (item.id === classIdOrSlug || item.slug === classIdOrSlug)) return item;
+  }
+  return null;
+}
+
+function saveCurrentSession() {
+  try {
+    const c = state.activeClass;
+    if (c && state.sessionToken && (state.role === 'edit' || state.role === 'read')) {
+      const storeObj = readSessionStore();
+      storeObj.sessions[c.id] = { id: c.id, slug: c.slug || c.id, token: state.sessionToken, role: state.role, updatedAt: Date.now() };
+      storeObj.lastClassId = c.id;
+      writeSessionStore(storeObj);
+    }
+  } catch {}
+}
+
+function removeSavedSession(classIdOrSlug) {
+  try {
+    const storeObj = readSessionStore();
+    if (!classIdOrSlug) {
+      localStorage.removeItem(WEB_SESSIONS_KEY);
+      return;
+    }
+    for (const [k, item] of Object.entries(storeObj.sessions)) {
+      if (k === classIdOrSlug || item?.id === classIdOrSlug || item?.slug === classIdOrSlug) {
+        delete storeObj.sessions[k];
+        if (storeObj.lastClassId === k || storeObj.lastClassId === item?.id) {
+          storeObj.lastClassId = Object.keys(storeObj.sessions)[0] || '';
+        }
+      }
+    }
+    writeSessionStore(storeObj);
+  } catch {}
+}
+
+function extractQrTicketFromLocation() {
+  let ticket = '';
+  const hashParams = new URLSearchParams((location.hash || '').replace(/^#/, ''));
+  if (hashParams.get('qr')) {
+    ticket = String(hashParams.get('qr')).trim();
+    hashParams.delete('qr');
+  }
+  const searchParams = new URLSearchParams(location.search || '');
+  if (!ticket && searchParams.get('qr')) {
+    ticket = String(searchParams.get('qr')).trim();
+  }
+  if (ticket) {
+    searchParams.delete('qr');
+    const nextSearch = searchParams.toString();
+    const nextHash = hashParams.toString();
+    const cleanUrl = location.pathname + (nextSearch ? '?' + nextSearch : '') + (nextHash ? '#' + nextHash : '');
+    try { history.replaceState(null, '', cleanUrl); } catch {}
+  }
+  return ticket;
+}
+
+function leaveBoard({ dropSaved = false } = {}) {
+  if (dropSaved && state.activeClass) removeSavedSession(state.activeClass.id || state.activeClass.slug);
   ++sessionEpoch;
   ++boardRequest;
   closeSse();
@@ -264,7 +348,9 @@ async function fetchClassBoard(classSlugOrId, { fromSse = false } = {}) {
       cache: 'no-store',
     });
     if (request !== boardRequest || res.status === 304) return;
-    if (res.status === 403) {
+    if (res.status === 403 || res.status === 401) {
+      const hadToken = Boolean(state.sessionToken);
+      removeSavedSession(classSlugOrId);
       leaveBoard();
       // H13: Remember requested class so unlock modal works immediately!
       const known = state.classes.find((c) => c.slug === classSlugOrId || c.id === classSlugOrId);
@@ -273,6 +359,7 @@ async function fetchClassBoard(classSlugOrId, { fromSse = false } = {}) {
       state.connected = false;
       closeSse();
       render();
+      if (hadToken) toast('班级授权已失效，请重新扫码或输入班级码', true);
       return;
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -280,6 +367,11 @@ async function fetchClassBoard(classSlugOrId, { fromSse = false } = {}) {
     if (request !== boardRequest) return;
     state.etag = res.headers.get('etag') || '';
     if (typeof data.serverTime === 'number') state.clockOffsetMs = data.serverTime - Date.now();
+    if (state.sessionToken && data.role === 'public') {
+      removeSavedSession(data.class?.id || classSlugOrId);
+      state.sessionToken = '';
+      toast('班级授权已失效，已切换为公开只读；如需编辑请重新输入班级码');
+    }
     state.org = data.org || state.org;
     state.activeClass = data.class;
     state.board = data.board || { revision: 0, subjects: [], archivedSubjects: [], days: {} };
@@ -287,6 +379,7 @@ async function fetchClassBoard(classSlugOrId, { fromSse = false } = {}) {
     state.policy = data.policy || {};
     state.role = data.role || (data.editable ? 'edit' : 'public');
     state.editable = Boolean(data.editable);
+    saveCurrentSession();
     state.needsAuth = false;
     state.connected = true;
     document.title = `${state.org.name} · ${state.activeClass.name} · 作业帖`;
@@ -372,7 +465,7 @@ function openUnlockModal() {
         <input type="password" name="code" required autofocus placeholder="6-32 位只读码或编辑码" />
       </div>
       <div style="font-size:12.5px;color:var(--on-surface-variant);margin-bottom:14px">
-        只读码可查看本班完整历史与缺交登记；编辑码可编辑作业与登记缺交。凭证仅保留在当前页面内存中。
+        只读码可查看本班完整历史与缺交登记；编辑码可编辑作业与登记缺交。解锁后将在本浏览器自动记住登录状态（30 天免重复输入），可随时点击「退出授权」或在后台重置班级码使其失效。
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px">
         <button type="submit" class="pill-btn primary">确认解锁</button>
@@ -411,8 +504,9 @@ function openUnlockModal() {
         if (!state.classes.some((c) => c.id === state.activeClass.id)) {
           state.classes = [state.activeClass, ...state.classes];
         }
+        saveCurrentSession();
         close();
-        toast(state.editable ? '已解锁班级编辑权限' : '已解锁本班完整只读视图');
+        toast(state.editable ? '已解锁班级编辑权限（已记住登录）' : '已解锁本班完整只读视图（已记住登录）');
         await fetchClassBoard(state.activeClass.id);
       };
     },
@@ -879,7 +973,7 @@ function render() {
         <div class="title-right">
           <span class="status-chip"><span class="live-dot ${state.connected ? '' : 'err'}" id="live-dot"></span><span id="live-txt">${state.editable ? '已授权编辑' : state.role === 'read' ? '本班只读' : state.connected ? '实时查看' : '连接中'}</span></span>
           <a class="pill-btn" href="${esc(mobileHref)}" title="切换到手机极速版">手机版</a>
-          <button class="pill-btn ${state.sessionToken ? 'tonal' : ''}" id="btn-auth">${state.sessionToken ? '退出授权' : '班级码解锁'}</button>
+          <button class="pill-btn ${isAuthenticated() ? 'tonal' : ''}" id="btn-auth">${isAuthenticated() ? '退出授权' : '班级码解锁'}</button>
         </div>
       </header>
 
@@ -948,20 +1042,30 @@ function bindEvents() {
     const slug = sw.value;
     leaveBoard();
     state.activeClass = state.classes.find(c => c.slug === slug);
-    state.needsAuth = !state.activeClass?.publicRead;
+    const saved = findSavedSession(state.activeClass?.id) || findSavedSession(slug);
+    if (saved?.token) state.sessionToken = saved.token;
+    state.needsAuth = !state.activeClass?.publicRead && !state.sessionToken;
     history.replaceState(null, '', mount + '/c/' + encodeURIComponent(slug));
     render();
     fetchClassBoard(slug);
   };
 
   const authBtn = document.getElementById('btn-auth');
-  if (authBtn) authBtn.onclick = () => {
-    if (state.sessionToken) {
-      leaveBoard();
+  if (authBtn) authBtn.onclick = async () => {
+    if (isAuthenticated()) {
+      const prevToken = state.sessionToken;
+      const clsId = state.activeClass?.id || '';
+      leaveBoard({ dropSaved: true });
       state.needsAuth = !state.activeClass?.publicRead;
       render();
       toast('已退出班级授权');
-      if (state.activeClass) fetchClassBoard(state.activeClass.id);
+      try {
+        await boardFetch('/api/v1/public/logout', {
+          method: 'POST',
+          headers: prevToken ? { Authorization: `Bearer ${prevToken}` } : {},
+        });
+      } catch {}
+      if (clsId) await fetchClassBoard(clsId);
     } else {
       openUnlockModal();
     }
@@ -1128,23 +1232,73 @@ function showRetry() {
 async function init() {
   applyThemeAndScale();
   try {
-    const res = await boardFetch('/api/v1/public/classes', { cache: 'no-store' });
+    const pathMatch = location.pathname.slice(mount.length).match(/^\/c\/([^/]+)/);
+    let requested = pathMatch ? decodeURIComponent(pathMatch[1]) : '';
+    let qrRedeemed = null;
+    const qrTicket = extractQrTicketFromLocation();
+    if (qrTicket) {
+      try {
+        const qRes = await boardFetch('/api/v1/public/mobile-qr/redeem', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ticket: qrTicket }),
+        });
+        const qData = await qRes.json().catch(() => ({}));
+        if (qRes.ok && qData.token) {
+          qrRedeemed = qData;
+          state.sessionToken = qData.token;
+          state.role = qData.editable ? 'edit' : (qData.role || 'read');
+          state.editable = Boolean(qData.editable);
+          state.activeClass = {
+            id: qData.classId,
+            slug: qData.classSlug || qData.classId,
+            name: qData.className || '班级',
+            publicRead: false,
+          };
+          requested = qData.classSlug || qData.classId || requested;
+          saveCurrentSession();
+        } else {
+          toast(qData.error || '二维码已失效或已被使用', true);
+        }
+      } catch {
+        toast('扫码授权失败，请检查网络', true);
+      }
+    } else {
+      const storeObj = readSessionStore();
+      const saved = requested
+        ? findSavedSession(requested)
+        : (storeObj.lastClassId ? storeObj.sessions[storeObj.lastClassId] : Object.values(storeObj.sessions)[0]) || null;
+      if (saved?.token) {
+        state.sessionToken = saved.token;
+        if (!requested) requested = saved.slug || saved.id;
+      }
+    }
+
+    const res = await boardFetch('/api/v1/public/classes', {
+      headers: headersWithAuth(),
+      cache: 'no-store',
+    });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     if (typeof data.serverTime === 'number') state.clockOffsetMs = data.serverTime - Date.now();
     state.org = data.org || state.org;
     state.classes = data.classes || [];
-    const pathMatch = location.pathname.slice(mount.length).match(/^\/c\/([^/]+)/);
-    const requested = pathMatch ? decodeURIComponent(pathMatch[1]) : '';
     const picked =
       state.classes.find((c) => c.slug === requested || c.id === requested) ||
+      (!requested && data.session?.classId && state.classes.find((c) => c.id === data.session.classId)) ||
       (!requested && (state.classes.find((c) => c.publicRead) || state.classes[0]));
     if (picked) {
+      if (!state.sessionToken) {
+        const saved = findSavedSession(picked.id) || findSavedSession(picked.slug);
+        if (saved?.token) state.sessionToken = saved.token;
+      }
       await fetchClassBoard(picked.slug);
+      if (qrRedeemed) toast(state.editable ? '扫码授权成功，可直接编辑作业' : '扫码授权成功（本班只读）');
       return;
     }
     if (requested) {
       await fetchClassBoard(requested);
+      if (qrRedeemed) toast(state.editable ? '扫码授权成功，可直接编辑作业' : '扫码授权成功（本班只读）');
       return;
     }
     // H8: Private classes by default — offer clean class code unlock without exposing /admin link!

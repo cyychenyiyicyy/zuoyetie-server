@@ -14,6 +14,7 @@ import {
   slugifyClass,
 } from './src/db.mjs';
 import {
+  WEB_SESSION_TTL_SEC,
   adminCookieHeader,
   clientIp,
   createAuthHelpers,
@@ -24,11 +25,13 @@ import {
   generateDeviceToken,
   generateInviteCode,
   generatePairingCode,
+  generateQrTicket,
   isHttpsRequest,
   legacyAiToken,
   parseCookies,
   safeEqualStr,
   verifyPassword,
+  webCookieHeader,
 } from './src/auth.mjs';
 import {
   DEFAULT_POLICY,
@@ -157,6 +160,8 @@ export function createApp(env = {}) {
   const publicPath = publicUrl?.pathname.replace(/\/+$/, '') || '';
   const externalOrigin = req => publicUrl ? publicUrl.origin + publicPath : requestOrigin(req);
   const sessionCookie = (token, req, age) => adminCookieHeader(token, req, age, publicPath + '/', publicUrl?.protocol === 'https:');
+  const webSessionCookie = (token, req, age = WEB_SESSION_TTL_SEC) =>
+    webCookieHeader(token, req, age, publicPath + '/', publicUrl?.protocol === 'https:');
   const dataDir = env.DATA_DIR || './data';
   const store = openDatabase(dataDir, env);
   const { db, legacyAiSecretKey, signing, logger, getKv, setKv, nextPolicySeq, addAudit } = store;
@@ -171,6 +176,8 @@ export function createApp(env = {}) {
   const legacyLimiter = createRateLimiter({ windowMs: 600000, maxPerIp: 8, maxTotal: 80 });
   const adminLoginLimiter = createRateLimiter({ windowMs: 600000, maxPerIp: 12, maxTotal: 120 });
   const enrollLimiter = createRateLimiter({ windowMs: 600000, maxPerIp: 30, maxTotal: 300 });
+  const mobileQrCreateLimiter = createRateLimiter({ windowMs: 600000, maxPerIp: 60, maxTotal: 600 });
+  const mobileQrRedeemLimiter = createRateLimiter({ windowMs: 600000, maxPerIp: 25, maxTotal: 250 });
 
   const adminStatic = createStaticHandler(join(__dirname, 'public', 'admin'), { spaFallback: 'index.html', publicPath });
   const mobileStatic = createStaticHandler(join(__dirname, 'public', 'mobile'), { spaFallback: 'index.html', publicPath });
@@ -1150,9 +1157,106 @@ export function createApp(env = {}) {
             }
           }
           db.prepare("UPDATE devices SET status = 'revoked' WHERE id = ?").run(device.id);
+          db.prepare('UPDATE mobile_qr_tickets SET revoked = 1 WHERE device_id = ? AND claimed_at = 0').run(device.id);
           events.disconnectDevice(device.id);
           addAudit('device', 'device.unenroll', device.id, { classId: device.class_id }, ip);
           return sendJson(res, 200, { ok: true });
+        }
+
+        // Short-lived, single-use mobile QR handoff ticket issued by an authenticated classroom device
+        if (method === 'POST' && pathname === '/api/v1/device/mobile-access') {
+          if (!device.class_id || device.class_archived) fail(409, '设备尚未分配有效班级或班级已归档');
+          if (!mobileQrCreateLimiter.checkIp(device.id)) fail(429, '生成二维码过于频繁，请稍后再试');
+          mobileQrCreateLimiter.recordFailure(device.id);
+
+          const body = await readJson(req, 4096);
+          const cls = ensureClassExists(device.class_id);
+          const { policy } = resolveEffectivePolicy(db, { classId: cls.id, deviceId: device.id });
+          const requestedRole = body.role === 'read' ? 'read' : 'edit';
+          const readOnlyForced = Boolean(policy.readOnlyMode);
+          const role = readOnlyForced ? 'read' : requestedRole;
+          const ttlSec = Math.max(30, Math.min(300, Math.round(Number(body.ttlSec || 120) || 120)));
+
+          const now = Date.now();
+          const expiresAt = now + ttlSec * 1000;
+          const ticketId = randomId('qr');
+          const rawTicket = generateQrTicket();
+          const ticketHash = sha256Hex(rawTicket);
+
+          // Only the newest pending QR on this classroom display stays claimable
+          db.prepare('UPDATE mobile_qr_tickets SET revoked = 1 WHERE device_id = ? AND claimed_at = 0 AND revoked = 0').run(device.id);
+          db.prepare(
+            `INSERT INTO mobile_qr_tickets
+              (ticket_hash, ticket_id, device_id, class_id, role, class_token_version, created_at, expires_at, claimed_at, claimed_ip, session_token_hash, revoked)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '', '', 0)`
+          ).run(ticketHash, ticketId, device.id, cls.id, role, cls.token_version || 1, now, expiresAt);
+
+          const origin = externalOrigin(req);
+          const qrUrl = `${origin}/m/?class=${encodeURIComponent(cls.slug)}#qr=${rawTicket}`;
+          addAudit('device', 'mobile_qr.create', device.id, { ticketId, classId: cls.id, role, ttlSec }, ip);
+          return sendJson(res, 200, {
+            ok: true,
+            ticketId,
+            qrUrl,
+            role,
+            readOnlyForced,
+            classId: cls.id,
+            classSlug: cls.slug,
+            className: cls.name,
+            expiresAt,
+            ttlSec,
+            serverTime: now,
+          });
+        }
+
+        const mobileQrMatch = pathname.match(/^\/api\/v1\/device\/mobile-access\/([^/]+)$/);
+        if (mobileQrMatch) {
+          const ticketId = decodeURIComponent(mobileQrMatch[1]);
+          const row = db
+            .prepare('SELECT * FROM mobile_qr_tickets WHERE ticket_id = ? AND device_id = ?')
+            .get(ticketId, device.id);
+          if (!row) fail(404, '二维码凭证不存在');
+
+          if (method === 'GET') {
+            const now = Date.now();
+            const status = row.revoked
+              ? 'revoked'
+              : row.claimed_at > 0
+                ? 'claimed'
+                : now > row.expires_at
+                  ? 'expired'
+                  : 'pending';
+            let canRevokeSession = false;
+            if (row.session_token_hash) {
+              const ws = db
+                .prepare('SELECT revoked, expires_at FROM web_sessions WHERE token_hash = ?')
+                .get(row.session_token_hash);
+              canRevokeSession = Boolean(ws && !ws.revoked && ws.expires_at > now);
+            }
+            return sendJson(res, 200, {
+              ok: true,
+              ticketId: row.ticket_id,
+              status,
+              role: row.role,
+              expiresAt: row.expires_at,
+              claimedAt: row.claimed_at,
+              canRevokeSession,
+            });
+          }
+
+          if (method === 'DELETE') {
+            const body = await readJson(req, 2048).catch(() => ({}));
+            const revokeSession = urlObj.searchParams.get('revokeSession') === '1' || body.revokeSession === true;
+            db.prepare('UPDATE mobile_qr_tickets SET revoked = 1 WHERE ticket_id = ? AND device_id = ?').run(ticketId, device.id);
+            let revokedSession = false;
+            if (revokeSession && row.session_token_hash) {
+              auth.revokeWebSessionByHash(row.session_token_hash);
+              events.disconnectPublic(row.class_id);
+              revokedSession = true;
+              addAudit('device', 'mobile_qr.revoke_session', device.id, { ticketId: row.ticket_id, classId: row.class_id }, ip);
+            }
+            return sendJson(res, 200, { ok: true, revokedSession });
+          }
         }
 
         if (pathname === '/api/v1/device/homework') {
@@ -1276,6 +1380,7 @@ export function createApp(env = {}) {
             subtitle: org.subtitle || '',
             defaultTheme: org.defaultTheme || 'light',
           },
+          session: session ? { classId: session.classId, role: session.role } : null,
           classes: rows.map((r) => ({
             id: r.id,
             slug: r.slug,
@@ -1287,6 +1392,107 @@ export function createApp(env = {}) {
             updatedAt: r.updated_at,
           })),
         });
+      }
+
+      // Single-use mobile QR handoff redemption (exchanges short-lived ticket for revocable 30-day web session + HttpOnly cookie)
+      if (pathname === '/api/v1/public/mobile-qr/redeem' && method === 'POST') {
+        const body = await readJson(req, 4096);
+        const rawTicket = String(body.ticket || '').trim();
+        const formatOk = rawTicket.startsWith('zt_qr_') && rawTicket.length >= 20 && rawTicket.length <= 128;
+        const ticketHash = formatOk ? sha256Hex(rawTicket) : '';
+        const peek = formatOk ? db.prepare('SELECT revoked, claimed_at, expires_at FROM mobile_qr_tickets WHERE ticket_hash = ?').get(ticketHash) : null;
+        const looksValid = Boolean(peek && !peek.revoked && peek.claimed_at === 0 && peek.expires_at > Date.now());
+        if (!mobileQrRedeemLimiter.check(ip, { isValidCredential: looksValid })) {
+          fail(429, '扫码验证次数过多，请稍后再试');
+        }
+        if (!formatOk || !peek) {
+          mobileQrRedeemLimiter.recordFailure(ip);
+          fail(401, '二维码无效或已失效，请在教室端重新生成');
+        }
+
+        const now = Date.now();
+        let redeemed = null;
+        let failureMessage = '二维码已失效或已被使用，请在教室端刷新后重试';
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const row = db.prepare('SELECT * FROM mobile_qr_tickets WHERE ticket_hash = ?').get(ticketHash);
+          if (row && !row.revoked && row.claimed_at === 0 && row.expires_at > now) {
+            const devRow = db.prepare('SELECT id, status, class_id FROM devices WHERE id = ?').get(row.device_id);
+            const clsRow = db.prepare('SELECT * FROM classes WHERE id = ? AND archived = 0').get(row.class_id);
+            if (!devRow || devRow.status === 'revoked' || devRow.class_id !== row.class_id) {
+              failureMessage = '教室设备已解绑或班级已变更，请重新生成二维码';
+            } else if (!clsRow || (clsRow.token_version || 1) !== row.class_token_version) {
+              failureMessage = '班级授权已重置，请在教室端重新生成二维码';
+            } else {
+              const { policy } = resolveEffectivePolicy(db, { classId: clsRow.id, deviceId: devRow.id });
+              const effectiveRole = policy.readOnlyMode ? 'read' : row.role === 'read' ? 'read' : 'edit';
+              const sess = auth.createWebSession(clsRow.id, effectiveRole, clsRow.token_version || 1);
+              const info = db
+                .prepare(
+                  'UPDATE mobile_qr_tickets SET claimed_at = ?, claimed_ip = ?, session_token_hash = ? WHERE ticket_hash = ? AND claimed_at = 0 AND revoked = 0'
+                )
+                .run(now, ip, sess.tokenHash, ticketHash);
+              if (info.changes === 1) {
+                redeemed = {
+                  ticketId: row.ticket_id,
+                  deviceId: row.device_id,
+                  cls: clsRow,
+                  role: effectiveRole,
+                  editable: effectiveRole === 'edit' && !policy.readOnlyMode,
+                  sess,
+                };
+              } else {
+                auth.revokeWebSessionByHash(sess.tokenHash);
+              }
+            }
+          } else if (row && row.expires_at <= now) {
+            failureMessage = '二维码已过期，请在教室端刷新后重新扫码';
+          } else if (row && row.claimed_at > 0) {
+            failureMessage = '该二维码已被使用，请在教室端刷新后重新扫码';
+          }
+          db.exec('COMMIT');
+        } catch (err) {
+          try { db.exec('ROLLBACK'); } catch {}
+          throw err;
+        }
+
+        if (!redeemed) {
+          mobileQrRedeemLimiter.recordFailure(ip);
+          fail(401, failureMessage);
+        }
+
+        mobileQrRedeemLimiter.recordSuccess(ip);
+        addAudit(
+          'mobile_qr',
+          'mobile_qr.redeem',
+          redeemed.cls.id,
+          { ticketId: redeemed.ticketId, deviceId: redeemed.deviceId, role: redeemed.role },
+          ip
+        );
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            token: redeemed.sess.token,
+            role: redeemed.role,
+            editable: redeemed.editable,
+            classId: redeemed.cls.id,
+            classSlug: redeemed.cls.slug,
+            className: redeemed.cls.name,
+            expiresAt: redeemed.sess.expiresAt,
+          },
+          { 'set-cookie': webSessionCookie(redeemed.sess.token, req) }
+        );
+      }
+
+      // Explicit web session logout: revokes server-side session token & clears HttpOnly cookie
+      if (pathname === '/api/v1/public/logout' && method === 'POST') {
+        const bearerTok = extractBearer(req);
+        const cookieTok = parseCookies(req).zyt_web || '';
+        if (bearerTok) auth.revokeWebSession(bearerTok);
+        if (cookieTok && cookieTok !== bearerTok) auth.revokeWebSession(cookieTok);
+        return sendJson(res, 200, { ok: true }, { 'set-cookie': webSessionCookie('', req, 0) });
       }
 
       // Direct class lookup & unlock by code (for private classes when class list is hidden)
@@ -1322,15 +1528,21 @@ export function createApp(env = {}) {
           fail(401, '班级码无效，请核对只读码或编辑码');
         }
         const sess = auth.createWebSession(matched.id, role, matched.token_version || 1);
-        return sendJson(res, 200, {
-          ok: true,
-          token: sess.token,
-          role,
-          editable: role === 'edit',
-          classId: matched.id,
-          classSlug: matched.slug,
-          className: matched.name,
-        });
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            token: sess.token,
+            role,
+            editable: role === 'edit',
+            classId: matched.id,
+            classSlug: matched.slug,
+            className: matched.name,
+            expiresAt: sess.expiresAt,
+          },
+          { 'set-cookie': webSessionCookie(sess.token, req) }
+        );
       }
 
       const pubClassMatch = pathname.match(/^\/api\/v1\/public\/classes\/([^/]+)\/(board|events|unlock|items)$/);
@@ -1363,14 +1575,21 @@ export function createApp(env = {}) {
             fail(401, '班级授权码无效（请输入本班只读码或编辑码）');
           }
           const sess = auth.createWebSession(cls.id, grantedRole, cls.token_version || 1);
-          return sendJson(res, 200, {
-            ok: true,
-            token: sess.token,
-            role: grantedRole,
-            editable: grantedRole === 'edit',
-            classId: cls.id,
-            className: cls.name,
-          });
+          return sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              token: sess.token,
+              role: grantedRole,
+              editable: grantedRole === 'edit',
+              classId: cls.id,
+              classSlug: cls.slug,
+              className: cls.name,
+              expiresAt: sess.expiresAt,
+            },
+            { 'set-cookie': webSessionCookie(sess.token, req) }
+          );
         }
 
         if (action === 'board' && method === 'GET') {
@@ -1933,6 +2152,7 @@ export function createApp(env = {}) {
 
               if (rotated) {
                 db.prepare('UPDATE web_sessions SET revoked = 1 WHERE class_id = ?').run(cls.id);
+                db.prepare('UPDATE mobile_qr_tickets SET revoked = 1 WHERE class_id = ? AND claimed_at = 0').run(cls.id);
               }
               if (rotated || publicRead !== cls.public_read) events.disconnectPublic(cls.id);
               events.notifyPolicyChanged('class', cls.id, nextPolicySeq());
@@ -1962,6 +2182,7 @@ export function createApp(env = {}) {
               db.prepare('UPDATE classes SET archived = 1, updated_at = ? WHERE id = ?').run(Date.now(), cls.id);
               events.disconnectPublic(cls.id);
               db.prepare('UPDATE web_sessions SET revoked = 1 WHERE class_id = ?').run(cls.id);
+              db.prepare('UPDATE mobile_qr_tickets SET revoked = 1 WHERE class_id = ? AND claimed_at = 0').run(cls.id);
               homework.invalidate(cls.id);
               addAudit(admin.username, 'class.archive', cls.id, { name: cls.name }, ip);
               return sendJson(res, 200, { ok: true });
@@ -2211,7 +2432,10 @@ export function createApp(env = {}) {
               clearAlert ? 1 : 0,
               devId
             );
-            if (classId !== existing.class_id) events.disconnectDevice(devId);
+            if (classId !== existing.class_id) {
+              db.prepare('UPDATE mobile_qr_tickets SET revoked = 1 WHERE device_id = ? AND claimed_at = 0').run(devId);
+              events.disconnectDevice(devId);
+            }
             events.notifyPolicyChanged('device', devId, nextPolicySeq());
             addAudit(
               admin.username,
@@ -2224,6 +2448,7 @@ export function createApp(env = {}) {
           }
           if (method === 'DELETE') {
             db.prepare("UPDATE devices SET status = 'revoked' WHERE id = ?").run(devId);
+            db.prepare('UPDATE mobile_qr_tickets SET revoked = 1 WHERE device_id = ? AND claimed_at = 0').run(devId);
             const cmdObj = signCommandObject({
               id: randomId('cmd'),
               scope: 'device',

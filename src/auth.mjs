@@ -161,6 +161,10 @@ export function generateWebToken() {
   return 'zt_web_' + randomBytes(24).toString('base64url');
 }
 
+export function generateQrTicket() {
+  return 'zt_qr_' + randomBytes(24).toString('base64url');
+}
+
 export function generateInviteCode() {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const bytes = randomBytes(10);
@@ -207,6 +211,14 @@ export function adminCookieHeader(token, req, maxAgeSec = 604800, path = '/', ht
   return `zyt_admin=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=${path}; Max-Age=${maxAgeSec}${secure}`;
 }
 
+export const WEB_SESSION_TTL_SEC = 30 * 24 * 3600;
+export const WEB_SESSION_TTL_MS = WEB_SESSION_TTL_SEC * 1000;
+
+export function webCookieHeader(token, req, maxAgeSec = WEB_SESSION_TTL_SEC, path = '/', https = false) {
+  const secure = https || isHttpsRequest(req) ? '; Secure' : '';
+  return `zyt_web=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=${path}; Max-Age=${maxAgeSec}${secure}`;
+}
+
 export function createAuthHelpers(store, env = {}) {
   const { db, legacyAiSecretKey } = store;
 
@@ -248,14 +260,15 @@ export function createAuthHelpers(store, env = {}) {
   }
 
   // L5 / H5: Revocable class-scoped web sessions ('read' | 'edit') tied to class.token_version
-  function createWebSession(classId, role = 'read', classTokenVersion = 1, ttlMs = 7 * 24 * 3600 * 1000) {
+  function createWebSession(classId, role = 'read', classTokenVersion = 1, ttlMs = WEB_SESSION_TTL_MS) {
     const token = generateWebToken();
+    const tokenHash = sha256Hex(token);
     const now = Date.now();
     const expiresAt = now + ttlMs;
     db.prepare(
       'INSERT INTO web_sessions (token_hash, class_id, role, class_token_version, created_at, expires_at, revoked) VALUES (?, ?, ?, ?, ?, ?, 0)'
-    ).run(sha256Hex(token), classId, role, classTokenVersion, now, expiresAt);
-    return { token, role, expiresAt };
+    ).run(tokenHash, classId, role, classTokenVersion, now, expiresAt);
+    return { token, tokenHash, role, expiresAt };
   }
 
   function verifyWebSession(rawToken, expectedClassId = '') {
@@ -273,12 +286,23 @@ export function createAuthHelpers(store, env = {}) {
     if (!row || row.revoked || row.archived || row.expires_at < now) return null;
     if (row.class_token_version !== row.token_version) return null;
     if (expectedClassId && row.class_id !== expectedClassId) return null;
+    // Sliding expiration: refresh active web sessions when less than half TTL remains
+    if (row.expires_at - now < WEB_SESSION_TTL_MS / 2) {
+      try {
+        db.prepare('UPDATE web_sessions SET expires_at = ? WHERE token_hash = ?').run(now + WEB_SESSION_TTL_MS, hash);
+      } catch {}
+    }
     return { classId: row.class_id, role: row.role, tokenHash: hash };
   }
 
   function revokeWebSession(rawToken) {
     if (!rawToken) return;
     db.prepare('UPDATE web_sessions SET revoked = 1 WHERE token_hash = ?').run(sha256Hex(rawToken));
+  }
+
+  function revokeWebSessionByHash(tokenHash) {
+    if (!tokenHash) return;
+    db.prepare('UPDATE web_sessions SET revoked = 1 WHERE token_hash = ?').run(String(tokenHash));
   }
 
   function authenticateDevice(req) {
@@ -305,6 +329,7 @@ export function createAuthHelpers(store, env = {}) {
     createWebSession,
     verifyWebSession,
     revokeWebSession,
+    revokeWebSessionByHash,
     authenticateDevice,
     checkLegacyCode(candidate) {
       const code = env.AUTH_CODE || '';

@@ -304,6 +304,25 @@ export function openDatabase(dataDir, env = {}) {
     );
     CREATE INDEX IF NOT EXISTS idx_web_sessions_class ON web_sessions(class_id);
 
+    CREATE TABLE IF NOT EXISTS mobile_qr_tickets (
+      ticket_hash TEXT PRIMARY KEY,
+      ticket_id TEXT UNIQUE NOT NULL,
+      device_id TEXT NOT NULL,
+      class_id TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'edit',
+      class_token_version INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      claimed_at INTEGER NOT NULL DEFAULT 0,
+      claimed_ip TEXT NOT NULL DEFAULT '',
+      session_token_hash TEXT NOT NULL DEFAULT '',
+      revoked INTEGER NOT NULL DEFAULT 0,
+      FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE,
+      FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_mobile_qr_device ON mobile_qr_tickets(device_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_mobile_qr_expires ON mobile_qr_tickets(expires_at);
+
     CREATE TABLE IF NOT EXISTS devices (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -743,6 +762,9 @@ export function openDatabase(dataDir, env = {}) {
       scope: 'global',
       targetClassIds: [],
       message: '学校集控管理员已推送新版本，建议在课间完成更新。',
+      updateSource: env.UPDATE_SOURCE || 'auto', // 'auto' (Gitee first) | 'gitee' | 'github'
+      giteeOwner: env.GITEE_OWNER || 'x3678',
+      giteeRepo: env.GITEE_REPO || 'zuoyetie-flutter',
       githubOwner: env.GITHUB_OWNER || 'cyychenyiyicyy',
       githubRepo: env.GITHUB_REPO || 'zuoyetie',
       mirrorPrefix: env.UPDATE_MIRROR || 'https://gh-proxy.com/',
@@ -879,7 +901,7 @@ export function openDatabase(dataDir, env = {}) {
       if (db.prepare('PRAGMA restore_src.user_version').get().user_version < 4) {
         db.exec("UPDATE update_assets SET sha256='' WHERE upstream_url<>''");
       }
-      db.exec('DELETE FROM admin_sessions; DELETE FROM web_sessions; DELETE FROM pairings;');
+      db.exec('DELETE FROM admin_sessions; DELETE FROM web_sessions; DELETE FROM mobile_qr_tickets; DELETE FROM pairings;');
       const invalid = message => Object.assign(new Error(message), {status:400});
       if (db.prepare('PRAGMA main.foreign_key_check').get()) throw invalid('备份存在无效关联');
       if (!db.prepare('SELECT 1 FROM admins').get() && db.prepare('SELECT 1 FROM classes').get()) throw invalid('备份缺少管理员');
@@ -930,6 +952,10 @@ export function openDatabase(dataDir, env = {}) {
       db.prepare('DELETE FROM commands WHERE created_at < ?').run(now - 30 * 24 * 3600 * 1000);
       db.prepare('DELETE FROM ai_usage_logs WHERE created_at < ?').run(now - 90 * 24 * 3600 * 1000);
       db.prepare('DELETE FROM web_sessions WHERE expires_at < ? OR revoked = 1').run(now);
+      db.prepare('DELETE FROM mobile_qr_tickets WHERE expires_at < ? OR (revoked = 1 AND created_at < ?)').run(
+        now - 24 * 3600 * 1000,
+        now - 24 * 3600 * 1000
+      );
       db.prepare('DELETE FROM admin_sessions WHERE expires_at < ?').run(now);
       db.prepare(
         'DELETE FROM audit_logs WHERE id NOT IN (SELECT id FROM audit_logs ORDER BY id DESC LIMIT 5000)'
