@@ -8,9 +8,12 @@ ARG WEB_REPO
 ARG WEB_REF
 ARG FLUTTER_VERSION
 ENV DEBIAN_FRONTEND=noninteractive
+ENV DASH__SUPPRESS_ANALYTICS=true
+ENV CI=true
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git unzip xz-utils python3 python3-fonttools \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && git config --global --add safe.directory '*'
 RUN git -c advice.detachedHead=false clone --depth 1 --branch "$FLUTTER_VERSION" \
       https://github.com/flutter/flutter.git /opt/flutter
 ENV PATH="/opt/flutter/bin:${PATH}"
