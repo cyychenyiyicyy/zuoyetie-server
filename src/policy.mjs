@@ -41,7 +41,7 @@ export const DEFAULT_POLICY = Object.freeze({
   managedWords: null, // null | Record<string, string[]>
 });
 
-const VALID_THEMES = new Set(['', 'light', 'dark', 'christmas']);
+const isValidThemeId = (v) => v === '' || (/^[a-z][a-z0-9_-]{0,47}$/.test(v) && v !== 'winter');
 const VALID_STARTUP = new Set(['', 'normal', 'maximized', 'fullscreen']);
 const VALID_CARD_PRESETS = new Set(['', 'holiday_christmas', 'classic_green', 'warm_paper', 'ocean_blue', 'custom']);
 
@@ -69,6 +69,15 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
         Object.entries(raw.managedWords).some(([id,list]) => !validId(id) || !Array.isArray(list) || list.length > 200 ||
           list.some(word=>typeof word !== 'string' || !word.trim() || word.length > 80))) invalid('常用词库');
   }
+  const parseArgb = (v) => {
+    if (index(v, 4294967296)) return v;
+    if (typeof v === 'string' && /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(v.trim())) {
+      const hex = v.trim().slice(1);
+      return hex.length === 6 ? (0xff000000 | parseInt(hex, 16)) >>> 0 : parseInt(hex, 16) >>> 0;
+    }
+    return null;
+  };
+  let normalizedCardStyle = null;
   if (raw.cardStyleCustom != null) {
     const style = raw.cardStyleCustom;
     const numProps = new Set(['radius', 'border', 'shadow', 'padding', 'gap', 'texture', 'heading']);
@@ -80,18 +89,21 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
           if (k === 'caption') return v != null && (typeof v !== 'string' || v.length > 40);
           if (k === 'imageFile') return v != null && (typeof v !== 'string' || v.length > 160);
           if (k === 'image') return v != null && (typeof v !== 'string' || v.length > 1048576);
-          if (k === 'fill' || k === 'accent') return v != null && !index(v, 4294967296);
+          if (k === 'fill' || k === 'accent') return v != null && parseArgb(v) === null;
           if (numProps.has(k)) return v != null && (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 256);
           if (boolProps.has(k)) return typeof v !== 'boolean';
           return true;
         })) invalid('自定义卡片');
+    normalizedCardStyle = { ...style };
+    if (normalizedCardStyle.fill != null) normalizedCardStyle.fill = parseArgb(normalizedCardStyle.fill);
+    if (normalizedCardStyle.accent != null) normalizedCardStyle.accent = parseArgb(normalizedCardStyle.accent);
   }
 
   if (has('theme')) {
     if (raw.theme === null && !isGlobal) out.theme = null;
     else {
       const v = String(raw.theme ?? '').trim();
-      if (VALID_THEMES.has(v)) out.theme = v;
+      if (isValidThemeId(v)) out.theme = v;
     }
   }
   if (has('startupWindow')) {
@@ -128,8 +140,8 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
   }
   if (has('cardStyleCustom')) {
     if (raw.cardStyleCustom === null) out.cardStyleCustom = null;
-    else if (raw.cardStyleCustom && typeof raw.cardStyleCustom === 'object' && !Array.isArray(raw.cardStyleCustom)) {
-      out.cardStyleCustom = raw.cardStyleCustom;
+    else if (normalizedCardStyle) {
+      out.cardStyleCustom = normalizedCardStyle;
     }
   }
 

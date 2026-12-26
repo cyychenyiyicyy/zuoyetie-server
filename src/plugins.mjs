@@ -1,9 +1,124 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
+import { inflateRawSync } from 'node:zlib';
 
 function httpError(status, message) {
   return Object.assign(new Error(message), { status });
+}
+
+const CRC_TABLE = (() => {
+  const tbl = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    tbl[i] = c >>> 0;
+  }
+  return tbl;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function sanitizeArchivePath(rawPath) {
+  let s = String(rawPath || '').replace(/\\/g, '/');
+  while (s.startsWith('./')) s = s.slice(2);
+  if (!s || s.endsWith('/') || s.startsWith('/') || /^[a-zA-Z]:/.test(s)) return null;
+  const parts = s.split('/');
+  for (const seg of parts) {
+    if (!seg || seg === '.' || seg === '..' || seg.trim() !== seg || seg.endsWith('.')) return null;
+    if (/[\x00-\x1f:<>"|?*]/.test(seg)) return null;
+  }
+  return parts.join('/');
+}
+
+/**
+ * Zero-dependency ZIP / `.ztp` single-file plugin archive extractor
+ * compatible with Zuoyetie PluginArchive (Stored & Deflate, CRC-32 verified).
+ */
+export function extractZtpArchive(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 22 || buf.length > 32 * 1024 * 1024) {
+    throw httpError(400, '无效的 .ztp 插件包文件');
+  }
+  const minOffset = Math.max(0, buf.length - 65557);
+  let eocdOffset = -1;
+  for (let off = buf.length - 22; off >= minOffset; off--) {
+    if (buf.readUInt32LE(off) === 0x06054b50) {
+      const commentLen = buf.readUInt16LE(off + 20);
+      if (off + 22 + commentLen === buf.length) {
+        eocdOffset = off;
+        break;
+      }
+    }
+  }
+  if (eocdOffset < 0) throw httpError(400, '.ztp 压缩包结构损坏（缺少中央目录尾）');
+  const entryCount = buf.readUInt16LE(eocdOffset + 10);
+  const cdSize = buf.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  if (entryCount > 200 || cdOffset + cdSize !== eocdOffset) {
+    throw httpError(400, '.ztp 压缩包目录条目超限或越界');
+  }
+  const files = {};
+  const seen = new Set();
+  let totalUncomp = 0;
+  let cursor = cdOffset;
+  for (let i = 0; i < entryCount; i++) {
+    if (cursor + 46 > cdOffset + cdSize || buf.readUInt32LE(cursor) !== 0x02014b50) {
+      throw httpError(400, '.ztp 中央目录头损坏');
+    }
+    const flags = buf.readUInt16LE(cursor + 8);
+    const method = buf.readUInt16LE(cursor + 10);
+    const expectedCrc = buf.readUInt32LE(cursor + 16);
+    const compSize = buf.readUInt32LE(cursor + 20);
+    const uncompSize = buf.readUInt32LE(cursor + 24);
+    const nameLen = buf.readUInt16LE(cursor + 28);
+    const extraLen = buf.readUInt16LE(cursor + 30);
+    const commentLen = buf.readUInt16LE(cursor + 32);
+    const localOffset = buf.readUInt32LE(cursor + 42);
+    const rawName = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+    cursor += 46 + nameLen + extraLen + commentLen;
+    if (rawName.endsWith('/')) continue;
+    if ((flags & 1) !== 0) throw httpError(400, '暂不支持加密的 .ztp 插件包');
+    const clean = sanitizeArchivePath(rawName);
+    if (!clean || seen.has(clean.toLowerCase())) throw httpError(400, `插件包内存在非法或重复路径：${rawName}`);
+    seen.add(clean.toLowerCase());
+    if (uncompSize > 10 * 1024 * 1024) throw httpError(413, `插件文件 ${clean} 超过 10 MiB 限制`);
+    totalUncomp += uncompSize;
+    if (totalUncomp > 30 * 1024 * 1024) throw httpError(413, '插件包解压总大小超过 30 MiB 限制');
+    if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) {
+      throw httpError(400, `插件包本地头损坏：${clean}`);
+    }
+    const lNameLen = buf.readUInt16LE(localOffset + 26);
+    const lExtraLen = buf.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+    if (dataStart + compSize > cdOffset) throw httpError(400, `插件包数据截断：${clean}`);
+    const comp = buf.subarray(dataStart, dataStart + compSize);
+    let rawData;
+    if (method === 0) rawData = comp;
+    else if (method === 8) rawData = inflateRawSync(comp, { maxOutputLength: uncompSize });
+    else throw httpError(400, `不支持的压缩方式 (${method})：${clean}`);
+    if (rawData.length !== uncompSize || crc32(rawData) !== expectedCrc) {
+      throw httpError(400, `插件包 CRC32 校验失败：${clean}`);
+    }
+    files[clean] = rawData;
+  }
+  if (!files['manifest.json']) {
+    const firstSegs = new Set(Object.keys(files).map((k) => k.split('/')[0]));
+    if (firstSegs.size === 1) {
+      const prefix = `${[...firstSegs][0]}/`;
+      if (files[`${prefix}manifest.json`]) {
+        const unwrapped = {};
+        for (const [k, v] of Object.entries(files)) {
+          if (k.startsWith(prefix) && k.length > prefix.length) unwrapped[k.slice(prefix.length)] = v;
+        }
+        return unwrapped;
+      }
+    }
+  }
+  return files;
 }
 
 // H6: Strict plugin ID — lowercase/alphanumeric, no path traversal or '..'
@@ -13,6 +128,7 @@ const VALID_PLUGIN_ID = /^[a-z0-9][a-z0-9._-]{2,64}$/i;
 export const ALLOWED_PLUGIN_PERMISSIONS = new Set([
   'homework:read',
   'subjects:read',
+  'subjects:write',
   'checkin:read',
   'dock:page',
   'dock:button',
@@ -20,13 +136,19 @@ export const ALLOWED_PLUGIN_PERMISSIONS = new Set([
   'banner:top',
   'board:widget',
   'settings:register',
+  'settings:read',
   'ui:notify',
   'ui:modal',
+  'ui:slots',
+  'ui:override',
+  'hooks:listen',
+  'sync:provider',
   'clipboard:write',
   'storage:kv',
   'network:fetch',
   'timer:schedule',
   'theme:read',
+  'theme:write',
   'runtime:node',
 ]);
 
@@ -397,14 +519,71 @@ export function createPluginService(store, events) {
     return out;
   }
 
+  function savePluginFromZtp(zipBytes, { allowNode = false, assignments } = {}) {
+    const extracted = extractZtpArchive(zipBytes);
+    const manifestBuf = extracted['manifest.json'];
+    if (!manifestBuf) throw httpError(400, '.ztp 插件包缺少根目录 manifest.json');
+    let manifest;
+    try {
+      manifest = JSON.parse(manifestBuf.toString('utf8'));
+    } catch {
+      throw httpError(400, '.ztp 内的 manifest.json 不是合法 JSON');
+    }
+    const files = {};
+    for (const [rel, bytes] of Object.entries(extracted)) {
+      if (rel === 'manifest.json') continue;
+      // Preserve UTF-8 source/JSON/text files cleanly
+      files[rel] = bytes.toString('utf8');
+    }
+    if (assignments !== undefined) validateAssignments(assignments);
+    const saved = savePlugin({ manifest, files, allowNode });
+    if (Array.isArray(assignments)) setAssignments(saved.id, assignments);
+    return getPluginById(saved.id);
+  }
+
+  function assignTargets(pluginId, targets, { mode = 'required', presetSettings = null, lockSettings = false } = {}) {
+    const row = db.prepare('SELECT id FROM plugins WHERE id = ?').get(pluginId);
+    if (!row) throw httpError(404, 'Plugin not found');
+    if (!Array.isArray(targets) || targets.length === 0) throw httpError(400, '请至少选择一个目标');
+    const now = Date.now();
+    const cleanMode = ['required', 'optional', 'blocked', 'remove'].includes(mode) ? mode : 'required';
+    const delStmt = db.prepare('DELETE FROM plugin_assignments WHERE plugin_id = ? AND scope = ? AND target_id = ?');
+    const selStmt = db.prepare('SELECT preset_settings_json FROM plugin_assignments WHERE plugin_id = ? AND scope = ? AND target_id = ?');
+    const upsStmt = db.prepare(
+      `INSERT INTO plugin_assignments (plugin_id, scope, target_id, mode, preset_settings_json, lock_settings, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(plugin_id, scope, target_id) DO UPDATE SET
+         mode = excluded.mode, preset_settings_json = excluded.preset_settings_json,
+         lock_settings = excluded.lock_settings, updated_at = excluded.updated_at`
+    );
+    for (const t of targets) {
+      const scope = ['global', 'class', 'device'].includes(t?.scope) ? t.scope : '';
+      const targetId = scope === 'global' ? '' : String(t?.targetId || '').trim();
+      if (!scope || (scope !== 'global' && !targetId)) throw httpError(400, '目标范围无效');
+      if (cleanMode === 'remove') {
+        delStmt.run(pluginId, scope, targetId);
+      } else {
+        const existing = selStmt.get(pluginId, scope, targetId);
+        const presetJson = presetSettings && typeof presetSettings === 'object'
+          ? JSON.stringify(presetSettings)
+          : (existing?.preset_settings_json || '{}');
+        upsStmt.run(pluginId, scope, targetId, cleanMode, presetJson, lockSettings ? 1 : 0, now);
+      }
+      events.notifyPluginsChanged(scope, targetId);
+    }
+    return getPluginById(pluginId);
+  }
+
   return {
     savePlugin,
+    savePluginFromZtp,
     setAllowNode,
     getPluginById,
     listPlugins,
     deletePlugin,
     validateAssignments,
     setAssignments,
+    assignTargets,
     installOfficialStarters,
     getBundleJson,
     resolveForDevice,

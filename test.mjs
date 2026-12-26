@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
+import { brotliDecompressSync, deflateRawSync, gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, createPublicKey, randomBytes, verify as cryptoVerify } from 'node:crypto';
@@ -206,7 +206,7 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   // M7: /health must NOT leak orgName, classCount or onlineDevices
   const health = await (await fetch(base + '/health')).json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, '2.0.3');
+  assert.equal(health.version, '2.1.0');
   assert.equal(health.mode, 'central-control');
   assert.equal(health.classCount, undefined);
   assert.equal(health.orgName, undefined);
@@ -219,15 +219,16 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
 
   const mobileHtmlRes = await fetch(base + '/m/');
   assert.equal(mobileHtmlRes.status, 200);
-  assert.match(await mobileHtmlRes.text(), /作业帖/);
+  const mobileHtml = await mobileHtmlRes.text();
+  assert.match(mobileHtml, /作业帖/);
 
-  // Smart mobile redirect on `/` when mobile User-Agent hits root
-  const mobileRedirect = await fetch(base + '/', {
+  // Unified desktop & mobile web: mobile UA hitting `/` serves the exact same unified UI directly (no divergent mobile redirect)
+  const mobileRootRes = await fetch(base + '/', {
     headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile' },
     redirect: 'manual',
   });
-  assert.equal(mobileRedirect.status, 302);
-  assert.equal(mobileRedirect.headers.get('location'), '/m/');
+  assert.equal(mobileRootRes.status, 200);
+  assert.equal(await mobileRootRes.text(), mobileHtml);
 
   // One-line installers
   assert.match(await (await fetch(base + '/install.sh')).text(), /enrollment\.json/);
@@ -1224,4 +1225,321 @@ test('server update service syncs releases from Gitee source and respects update
   } finally {
     store.close();
   }
+});
+
+// Helper to build a minimal valid ZIP (.ztp) buffer in memory for testing .ztp upload
+function buildTestZip(entries) {
+  const crcTable = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[i] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const [name, content] of Object.entries(entries)) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const dataBuf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+    const compBuf = deflateRawSync(dataBuf);
+    const crc = crc32(dataBuf);
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(compBuf.length, 18);
+    local.writeUInt32LE(dataBuf.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    nameBuf.copy(local, 30);
+    locals.push(local, compBuf);
+
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(compBuf.length, 20);
+    central.writeUInt32LE(dataBuf.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+    centrals.push(central);
+    offset += local.length + compBuf.length;
+  }
+  const centralBuf = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(centrals.length, 8);
+  eocd.writeUInt16LE(centrals.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, centralBuf, eocd]);
+}
+
+test('v3 central upgrades: theme packs, .ztp zip plugins, batch targets, live preview, admin SSE, backup & brotli', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'zyt-v3-'));
+  const base = await startServer(t, { DATA_DIR: dir });
+
+  const setupRes = await fetch(base + '/api/v1/admin/setup', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      orgName: '青松实验中学',
+      username: 'admin',
+      password: 'strong-password-2026',
+      initialClasses: [
+        { name: '初一(1)班', grade: '初一', publicRead: true },
+        { name: '初一(2)班', grade: '初一', publicRead: true },
+      ],
+    }),
+  });
+  assert.equal(setupRes.status, 200);
+  const cookie = setupRes.headers.get('set-cookie').split(';')[0];
+  const adminCall = async (method, path, body) => {
+    const res = await fetch(base + path, {
+      method,
+      headers: { Cookie: cookie, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, json: await res.json().catch(() => null), headers: res.headers };
+  };
+
+  const classes = (await adminCall('GET', '/api/v1/admin/classes')).json;
+  const cls1 = classes.find((c) => c.name === '初一(1)班');
+  const cls2 = classes.find((c) => c.name === '初一(2)班');
+  const inv = (await adminCall('POST', '/api/v1/admin/invites', { maxUses: 10 })).json;
+  const dev1 = await (await fetch(base + '/api/v1/enroll/invite', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ inviteCode: inv.code, classId: cls1.id, machineId: 'V3-M1', macAddress: 'aa:bb:cc:dd:ee:31', deviceName: '初一1班大屏' }),
+  })).json();
+  const dev2 = await (await fetch(base + '/api/v1/enroll/invite', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ inviteCode: inv.code, classId: cls2.id, machineId: 'V3-M2', macAddress: 'aa:bb:cc:dd:ee:32', deviceName: '初一2班大屏' }),
+  })).json();
+  assert.ok(dev1.deviceToken && dev2.deviceToken);
+
+  // 1. Starter theme packs + custom .zytheme validation & Ed25519 signed delivery
+  const starters = await adminCall('POST', '/api/v1/admin/themes/install-starters');
+  assert.equal(starters.status, 200);
+  assert.ok(starters.json.themes.length >= 4);
+
+  assert.equal((await adminCall('POST', '/api/v1/admin/themes', {
+    pack: { schema: 1, id: 'light', name: 'Illegal built-in overwrite', base: 'light' },
+  })).status, 400);
+
+  const customTheme = await adminCall('POST', '/api/v1/admin/themes', {
+    pack: {
+      schema: 1,
+      id: 'campus_mint',
+      name: '青松护眼主题',
+      author: '电教组',
+      version: '1.0.0',
+      description: '全校统一护眼配色',
+      base: 'light',
+      colors: {
+        surface: '#EEF7F2',
+        surfaceContainerLow: '#FFFFFF',
+        surfaceContainer: '#E4F2EA',
+        primary: '#0F766E',
+        onSurface: '#0F2924',
+        onSurfaceVariant: '#4B6B63',
+        outlineVariant: '#C6E2D5',
+      },
+      board: { layout: 'columns', top: '#EAF6F0', bottom: '#F5FBF8', gutter: 14 },
+      card: { radius: 22, border: 1.5, shadow: 12, padding: 1.05, gap: 1.1, fill: '#FFFFFF', accent: '#0F766E', stripe: true, divider: true },
+    },
+    assignments: [{ scope: 'class', targetId: cls1.id, mode: 'apply' }],
+  });
+  assert.equal(customTheme.status, 201);
+  assert.equal(customTheme.json.id, 'campus_mint');
+
+  // Policy accepts custom theme ID and normalizes #hex card colors to ARGB ints for Flutter!
+  const batchPol = await adminCall('PUT', '/api/v1/admin/policies/batch', {
+    targets: [
+      { scope: 'class', targetId: cls1.id },
+      { scope: 'class', targetId: cls2.id },
+    ],
+    patch: {
+      theme: 'campus_mint',
+      customTitleBadge: '初一年级统一看板',
+      cardStylePreset: 'custom',
+      cardStyleCustom: { radius: 20, border: 1.5, shadow: 14, padding: 1.05, gap: 1.1, fill: '#F0FDFA', accent: '#0F766E' },
+    },
+  });
+  assert.equal(batchPol.status, 200);
+  assert.equal(batchPol.json.count, 2);
+
+  // Assign theme to cls2 via multi-target assign without clobbering cls1
+  const assignTh = await adminCall('POST', '/api/v1/admin/themes/campus_mint/assign-targets', {
+    targets: [{ scope: 'class', targetId: cls2.id }],
+    mode: 'lock',
+  });
+  assert.equal(assignTh.status, 200);
+  assert.equal(assignTh.json.assignments.length, 2);
+
+  // Device 1 state contains signed themes + Ed25519 signature verifies + pack downloads cleanly
+  const state1 = await (await fetch(base + '/api/v1/device/state', {
+    headers: { Authorization: 'Bearer ' + dev1.deviceToken },
+  })).json();
+  assert.equal(state1.policy.theme, 'campus_mint');
+  assert.ok(Array.isArray(state1.themes) && state1.themes.length === 1);
+  assert.equal(state1.themes[0].id, 'campus_mint');
+  assert.equal(state1.themes[0].mode, 'apply');
+  assert.ok(state1.themes[0].signature);
+  const packRes = await fetch(base + state1.themes[0].downloadUrl, {
+    headers: { Authorization: 'Bearer ' + dev1.deviceToken },
+  });
+  assert.equal(packRes.status, 200);
+  const packJson = await packRes.json();
+  assert.equal(packJson.id, 'campus_mint');
+  assert.equal(packJson.colors.primary, '#0F766E');
+
+  // Public board also returns policy + themePack for unified Web/Android rendering
+  const pubBoard = await (await fetch(base + `/api/v1/public/classes/${cls1.slug}/board`)).json();
+  assert.equal(pubBoard.policy.theme, 'campus_mint');
+  assert.equal(pubBoard.policy.customTitleBadge, '初一年级统一看板');
+  assert.equal(pubBoard.themePack.id, 'campus_mint');
+
+  // 2. .ztp ZIP plugin upload + multi-target assign + homework:write rejection
+  const ztpBuf = buildTestZip({
+    'my-plug/manifest.json': JSON.stringify({
+      schemaVersion: 3,
+      id: 'school.zip-demo',
+      name: '压缩包示例插件',
+      version: '1.2.0',
+      description: '从 .ztp 安装',
+      permissions: ['homework:read', 'dock:page', 'board:widget'],
+      dockButton: { label: '值日', icon: 'groups' },
+    }),
+    'my-plug/page.html': '<div>Hello</div>',
+  });
+  const ztpRes = await fetch(base + '/api/v1/admin/plugins/upload-ztp', {
+    method: 'POST',
+    headers: { Cookie: cookie, 'content-type': 'application/octet-stream' },
+    body: ztpBuf,
+  });
+  assert.equal(ztpRes.status, 201);
+  const ztpJson = await ztpRes.json();
+  assert.equal(ztpJson.id, 'school.zip-demo');
+
+  const assignPlug = await adminCall('POST', '/api/v1/admin/plugins/school.zip-demo/assign-targets', {
+    targets: [
+      { scope: 'class', targetId: cls1.id },
+      { scope: 'device', targetId: dev2.deviceId },
+    ],
+    mode: 'required',
+  });
+  assert.equal(assignPlug.status, 200);
+  assert.equal(assignPlug.json.assignments.length, 2);
+
+  // Bad .ztp requesting homework:write must be rejected
+  const badZtp = buildTestZip({
+    'manifest.json': JSON.stringify({
+      id: 'school.bad-zip',
+      name: '非法插件',
+      version: '1.0.0',
+      permissions: ['homework:write'],
+    }),
+  });
+  assert.equal((await fetch(base + '/api/v1/admin/plugins/upload-ztp', {
+    method: 'POST',
+    headers: { Cookie: cookie, 'content-type': 'application/octet-stream' },
+    body: badZtp,
+  })).status, 400);
+
+  // 3. Batch commands + batch announcements + live preview snapshot
+  const batchCmd = await adminCall('POST', '/api/v1/admin/commands/batch', {
+    targets: [
+      { scope: 'device', targetId: dev1.deviceId },
+      { scope: 'device', targetId: dev2.deviceId },
+    ],
+    type: 'popup',
+    payload: { title: '通知', text: '大课间操集合' },
+  });
+  assert.equal(batchCmd.status, 201);
+  assert.equal(batchCmd.json.count, 2);
+
+  const batchAnn = await adminCall('POST', '/api/v1/admin/announcements/batch', {
+    targets: [
+      { scope: 'class', targetId: cls1.id },
+      { scope: 'class', targetId: cls2.id },
+    ],
+    text: '明日上午 8:00 升旗仪式',
+    level: 'info',
+  });
+  assert.equal(batchAnn.status, 201);
+  assert.equal(batchAnn.json.count, 2);
+
+  // Rich heartbeat telemetry + Admin Preview API
+  await fetch(base + '/api/v1/device/heartbeat', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + dev1.deviceToken, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      appVersion: '2.1.0',
+      themeName: 'campus_mint',
+      mode: 'board',
+      viewport: '1920x1080',
+      installedThemes: [{ id: 'campus_mint', version: '1.0.0' }],
+    }),
+  });
+  const preview = await adminCall('GET', `/api/v1/admin/preview?scope=device&targetId=${encodeURIComponent(dev1.deviceId)}`);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.json.device.name, '初一1班大屏');
+  assert.equal(preview.json.policy.theme, 'campus_mint');
+  assert.equal(preview.json.themePack.id, 'campus_mint');
+  assert.equal(preview.json.announcements.length, 1);
+  assert.equal(preview.json.plugins.some((p) => p.id === 'school.zip-demo'), true);
+
+  // 4. Admin SSE stream receives live heartbeat event
+  const ac = new AbortController();
+  const sseRes = await fetch(base + '/api/v1/admin/events', { headers: { Cookie: cookie }, signal: ac.signal });
+  assert.equal(sseRes.status, 200);
+  const reader = sseRes.body.getReader();
+  const dec = new TextDecoder();
+  let sseText = '';
+  const readUntil = async (needle) => {
+    for (let i = 0; i < 20; i++) {
+      if (sseText.includes(needle)) return true;
+      const { value, done } = await reader.read();
+      if (done) break;
+      sseText += dec.decode(value, { stream: true });
+    }
+    return sseText.includes(needle);
+  };
+  assert.equal(await readUntil('event: connected'), true);
+  await fetch(base + '/api/v1/device/heartbeat', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + dev1.deviceToken, 'content-type': 'application/json' },
+    body: JSON.stringify({ appVersion: '2.1.0', themeName: 'campus_mint' }),
+  });
+  assert.equal(await readUntil('event: device_heartbeat'), true);
+  ac.abort();
+
+  // 5. Full backup & restore preserves theme packs
+  const bakBuf = Buffer.from(await (await fetch(base + '/api/v1/admin/backup', { headers: { Cookie: cookie } })).arrayBuffer());
+  const restoreDir = mkdtempSync(join(tmpdir(), 'zyt-v3-restore-'));
+  const restored = openDatabase(restoreDir);
+  try {
+    restored.restoreFullBackupBuffer(bakBuf);
+    const row = restored.db.prepare("SELECT id, name FROM theme_packs WHERE id = 'campus_mint'").get();
+    assert.equal(row?.name, '青松护眼主题');
+  } finally {
+    restored.close();
+  }
+
+  // 6. Brotli compression on static assets
+  const brRes = await fetch(base + '/admin/app.js', { headers: { 'Accept-Encoding': 'br' } });
+  assert.equal(brRes.status, 200);
+  assert.equal(brRes.headers.get('content-encoding'), 'br');
+  const rawBuf = Buffer.from(await brRes.arrayBuffer());
+  assert.ok(rawBuf.length > 0);
 });

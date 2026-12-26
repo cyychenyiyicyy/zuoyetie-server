@@ -5,6 +5,7 @@
 export function createEventHub() {
   const deviceClients = new Map(); // deviceId -> Set<{ res, classId }>
   const classWebClients = new Map(); // classId -> Set<{ res, ip }>
+  const adminClients = new Set(); // Set<{ res }>
   const publicIpCounts = new Map(); // ip -> count
   const legacyWaiters = new Map(); // classId -> Set<() => void>
 
@@ -12,6 +13,7 @@ export function createEventHub() {
   let publicStreamCount = 0;
   const MAX_DEVICE_STREAMS = 1500;
   const MAX_PUBLIC_STREAMS = 500;
+  const MAX_ADMIN_STREAMS = 40;
   const MAX_PUBLIC_PER_IP = 8;
 
   function writeSse(res, event, data) {
@@ -135,6 +137,44 @@ export function createEventHub() {
     }
   }
 
+  function attachAdminStream(req, res) {
+    if (adminClients.size >= MAX_ADMIN_STREAMS) {
+      res.writeHead(429, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: '管理后台实时连接数过多' }));
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+    res.flushHeaders?.();
+    writeSse(res, 'connected', { serverTime: Date.now() });
+
+    const entry = { res };
+    adminClients.add(entry);
+
+    const ping = setInterval(() => {
+      if (!writeSse(res, 'ping', { serverTime: Date.now() })) cleanup();
+    }, 25000);
+    ping.unref?.();
+
+    const cleanup = () => {
+      clearInterval(ping);
+      adminClients.delete(entry);
+    };
+    req.once('close', cleanup);
+    res.once('close', cleanup);
+    res.once('error', cleanup);
+  }
+
+  function broadcastAdmin(event, data) {
+    for (const entry of [...adminClients]) {
+      if (!writeSse(entry.res, event, data)) adminClients.delete(entry);
+    }
+  }
+
   function broadcastPublic({ scope = 'global', targetId = '', event, data }) {
     for (const [cid, bucket] of classWebClients.entries()) {
       if (scope === 'global' || cid === targetId) {
@@ -148,26 +188,51 @@ export function createEventHub() {
     if (waiters) {
       for (const wake of [...waiters]) wake();
     }
-    broadcastDevices({ scope: 'class', targetId: classId, event: 'homework', data: { classId, revision, serverTime: Date.now() } });
-    broadcastPublic({ scope: 'class', targetId: classId, event: 'homework', data: { classId, revision, serverTime: Date.now() } });
+    const payload = { classId, revision, serverTime: Date.now() };
+    broadcastDevices({ scope: 'class', targetId: classId, event: 'homework', data: payload });
+    broadcastPublic({ scope: 'class', targetId: classId, event: 'homework', data: payload });
+    broadcastAdmin('homework', payload);
   }
 
   function notifyPolicyChanged(scope, targetId, policyVersion) {
-    broadcastDevices({ scope, targetId, event: 'policy', data: { scope, targetId, policyVersion, ts: Date.now() } });
-    broadcastPublic({ scope, targetId, event: 'policy', data: { scope, targetId, policyVersion } });
+    const payload = { scope, targetId, policyVersion, ts: Date.now() };
+    broadcastDevices({ scope, targetId, event: 'policy', data: payload });
+    broadcastPublic({ scope, targetId, event: 'policy', data: payload });
+    broadcastAdmin('policy', payload);
   }
 
   function notifyAnnouncementsChanged(scope = 'global', targetId = '') {
-    broadcastDevices({ scope, targetId, event: 'announcements', data: { ts: Date.now() } });
-    broadcastPublic({ scope, targetId, event: 'announcements', data: { ts: Date.now() } });
+    const payload = { scope, targetId, ts: Date.now() };
+    broadcastDevices({ scope, targetId, event: 'announcements', data: payload });
+    broadcastPublic({ scope, targetId, event: 'announcements', data: payload });
+    broadcastAdmin('announcements', payload);
   }
 
   function notifyPluginsChanged(scope = 'global', targetId = '') {
-    broadcastDevices({ scope, targetId, event: 'plugins', data: { ts: Date.now() } });
+    const payload = { scope, targetId, ts: Date.now() };
+    broadcastDevices({ scope, targetId, event: 'plugins', data: payload });
+    broadcastAdmin('plugins', payload);
+  }
+
+  function notifyThemesChanged(scope = 'global', targetId = '') {
+    const payload = { scope, targetId, ts: Date.now() };
+    broadcastDevices({ scope, targetId, event: 'themes', data: payload });
+    broadcastPublic({ scope, targetId, event: 'themes', data: payload });
+    broadcastAdmin('themes', payload);
+  }
+
+  function notifyDeviceTelemetry(device) {
+    broadcastAdmin('device_heartbeat', { device, ts: Date.now() });
+  }
+
+  function notifyPairingsChanged() {
+    broadcastAdmin('pairings', { ts: Date.now() });
   }
 
   function notifyUpdatePolicyChanged() {
-    broadcastDevices({ scope: 'global', targetId: '', event: 'update', data: { ts: Date.now() } });
+    const payload = { ts: Date.now() };
+    broadcastDevices({ scope: 'global', targetId: '', event: 'update', data: payload });
+    broadcastAdmin('update', payload);
   }
 
   function pushCommand(command) {
@@ -206,11 +271,13 @@ export function createEventHub() {
     for (const bucket of classWebClients.values()) {
       for (const entry of bucket) { try { entry.res.end(); } catch {} }
     }
+    for (const entry of adminClients) { try { entry.res.end(); } catch {} }
     for (const set of legacyWaiters.values()) {
       for (const wake of [...set]) wake();
     }
     deviceClients.clear();
     classWebClients.clear();
+    adminClients.clear();
     publicIpCounts.clear();
     legacyWaiters.clear();
     deviceStreamCount = 0;
@@ -220,13 +287,18 @@ export function createEventHub() {
   return {
     attachDeviceStream,
     attachPublicClassStream,
+    attachAdminStream,
     addLegacyWaiter,
     broadcastDevices,
     broadcastPublic,
+    broadcastAdmin,
     notifyHomeworkChanged,
     notifyPolicyChanged,
     notifyAnnouncementsChanged,
     notifyPluginsChanged,
+    notifyThemesChanged,
+    notifyDeviceTelemetry,
+    notifyPairingsChanged,
     notifyUpdatePolicyChanged,
     pushCommand,
     isDeviceConnected,

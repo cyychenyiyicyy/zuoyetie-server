@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -50,7 +51,8 @@ import { createEventHub } from './src/sse.mjs';
 import { createAiProxyService } from './src/ai_proxy.mjs';
 import { createUpdateService } from './src/updates.mjs';
 import { createPluginService } from './src/plugins.mjs';
-import { createStaticHandler } from './src/static.mjs';
+import { createThemeService } from './src/themes.mjs';
+import { FLUTTER_WEB_CSP, createStaticHandler } from './src/static.mjs';
 import { buildLinuxInstallScript, buildWindowsInstallScript } from './src/installers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -172,6 +174,7 @@ export function createApp(env = {}) {
   const aiProxy = createAiProxyService(store);
   const updates = createUpdateService(store, events);
   const plugins = createPluginService(store, events);
+  const themes = createThemeService(store, events);
 
   const legacyLimiter = createRateLimiter({ windowMs: 600000, maxPerIp: 8, maxTotal: 80 });
   const adminLoginLimiter = createRateLimiter({ windowMs: 600000, maxPerIp: 12, maxTotal: 120 });
@@ -180,9 +183,23 @@ export function createApp(env = {}) {
   const mobileQrRedeemLimiter = createRateLimiter({ windowMs: 600000, maxPerIp: 25, maxTotal: 250 });
 
   const adminStatic = createStaticHandler(join(__dirname, 'public', 'admin'), { spaFallback: 'index.html', publicPath });
-  const mobileStatic = createStaticHandler(join(__dirname, 'public', 'mobile'), { spaFallback: 'index.html', publicPath });
   const boardRoot = join(__dirname, 'public', 'board');
-  const boardStatic = createStaticHandler(boardRoot, { spaFallback: 'index.html', publicPath });
+  const boardStatic = createStaticHandler(boardRoot, { spaFallback: 'index.html', publicPath, allowSameOriginFrame: true });
+  const appCandidate =
+    env.WEB_ROOT && existsSync(join(env.WEB_ROOT, 'flutter_bootstrap.js'))
+      ? env.WEB_ROOT
+      : existsSync(join(__dirname, 'public', 'app', 'flutter_bootstrap.js'))
+        ? join(__dirname, 'public', 'app')
+        : null;
+  const flutterAppStatic = appCandidate
+    ? createStaticHandler(appCandidate, {
+        spaFallback: 'index.html',
+        publicPath,
+        csp: FLUTTER_WEB_CSP,
+        allowSameOriginFrame: true,
+      })
+    : null;
+  const unifiedWebStatic = flutterAppStatic || boardStatic;
 
   // M22: Periodic retention cleanup every 6 hours
   const cleanupTimer = setInterval(() => store.runRetentionCleanup(), 6 * 3600 * 1000);
@@ -319,6 +336,7 @@ export function createApp(env = {}) {
 
     const announcements = getActiveAnnouncements(device.class_id || '', device.id);
     const managedPlugins = plugins.resolveForDevice({ classId: device.class_id || '', deviceId: device.id });
+    const managedThemes = themes.resolveForDevice({ classId: device.class_id || '', deviceId: device.id });
     const updateDirective = updates.resolveForDevice({
       classId: device.class_id || '',
       platform: device.platform || '',
@@ -358,6 +376,7 @@ export function createApp(env = {}) {
       policy: enrichedPolicy,
       announcements,
       plugins: managedPlugins,
+      themes: managedThemes,
       update: updateDirective,
       ai: {
         enabled: aiCfg.enabled,
@@ -827,6 +846,7 @@ export function createApp(env = {}) {
           now,
           expiresAt
         );
+        events.notifyPairingsChanged();
         return sendJson(res, 200, {
           pairingId,
           code,
@@ -1041,6 +1061,7 @@ export function createApp(env = {}) {
           now,
           expiresAt
         );
+        events.notifyPairingsChanged();
         return sendJson(res, 200, {
           status: 'pending',
           pairingId,
@@ -1089,10 +1110,19 @@ export function createApp(env = {}) {
           }
           if (typeof body.installType === 'string') meta.installType = body.installType.slice(0, 32);
           if (body.activeDate) meta.activeDate = String(body.activeDate).slice(0, 16);
-          if (body.theme) meta.theme = String(body.theme).slice(0, 24);
+          if (body.theme) meta.theme = String(body.theme).slice(0, 48);
+          if (typeof body.themeName === 'string') meta.themeName = body.themeName.slice(0, 48);
+          if (typeof body.mode === 'string') meta.mode = body.mode.slice(0, 24);
           if (typeof body.scale === 'number') meta.scale = body.scale;
           if (typeof body.homeworkCount === 'number') meta.homeworkCount = body.homeworkCount;
+          if (body.viewport && typeof body.viewport === 'object') {
+            meta.viewport = {
+              w: Math.max(0, Math.min(8192, Math.round(Number(body.viewport.w) || 0))),
+              h: Math.max(0, Math.min(8192, Math.round(Number(body.viewport.h) || 0))),
+            };
+          }
           if (Array.isArray(body.installedPlugins)) meta.installedPlugins = body.installedPlugins.slice(0, 50);
+          if (Array.isArray(body.installedThemes)) meta.installedThemes = body.installedThemes.slice(0, 32);
 
           db.prepare(
             `UPDATE devices SET
@@ -1112,6 +1142,13 @@ export function createApp(env = {}) {
             now,
             device.id
           );
+
+          const updatedDevRow = db
+            .prepare(
+              `SELECT d.*, c.name AS class_name FROM devices d LEFT JOIN classes c ON c.id = d.class_id WHERE d.id = ?`
+            )
+            .get(device.id);
+          if (updatedDevRow) events.notifyDeviceTelemetry(formatDeviceRow(updatedDevRow));
 
           const { policyVersion } = resolveEffectivePolicy(db, { classId: device.class_id || '', deviceId: device.id });
           const pending = getPendingCommandsForDevice(device);
@@ -1328,6 +1365,16 @@ export function createApp(env = {}) {
           return res.end(bundleJson);
         }
 
+        if (method === 'GET' && /^\/api\/v1\/device\/themes\/[^/]+\/pack$/.test(pathname)) {
+          const themeId = decodeURIComponent(pathname.split('/')[5]);
+          const allowed = themes.resolveForDevice({ classId: device.class_id || '', deviceId: device.id });
+          const { policy } = resolveEffectivePolicy(db, { classId: device.class_id || '', deviceId: device.id });
+          if (!allowed.some((t) => t.id === themeId) && policy.theme !== themeId) fail(403, '主题包未授权');
+          const packJson = themes.getPackJson(themeId);
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, no-store' });
+          return res.end(packJson);
+        }
+
         if (method === 'GET' && pathname === '/api/v1/device/updates/manifest') {
           const os = urlObj.searchParams.get('os') || device.platform || '';
           return sendJson(res, 200, updates.resolveForDevice({ classId: device.class_id || '', platform: os }));
@@ -1353,6 +1400,22 @@ export function createApp(env = {}) {
         if (req.headers['if-none-match'] === image.etag) { res.writeHead(304, headers); return res.end(); }
         res.writeHead(200, headers);
         return res.end(Buffer.from(image.data, 'base64'));
+      }
+
+      if (method === 'GET' && /^\/api\/v1\/public\/themes\/[^/]+\/pack$/.test(pathname)) {
+        const themeId = decodeURIComponent(pathname.split('/')[5]);
+        const packJson = themes.getPackJson(themeId);
+        const etag = `"thm-${sha256Hex(packJson).slice(0, 16)}"`;
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, { etag, 'cache-control': 'public, max-age=300' });
+          return res.end();
+        }
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'public, max-age=300',
+          etag,
+        });
+        return res.end(packJson);
       }
 
       if (pathname === '/api/v1/public/classes' && method === 'GET') {
@@ -1614,8 +1677,15 @@ export function createApp(env = {}) {
               ? projectPublicBoard(board, { recentDays: org.publicWindowDays || 7 })
               : board;
 
+          const managedThemes = themes.resolveForClass(cls.id);
+          const appliedThemeDir = managedThemes.find((t) => t.mode === 'lock' || t.mode === 'apply');
+          const effectiveThemeId = policy.theme || appliedThemeDir?.id || org.defaultTheme || 'light';
+          const activeThemePack = !['light', 'dark', 'christmas'].includes(effectiveThemeId)
+            ? themes.getPackObject(effectiveThemeId)
+            : null;
+
           const etag = `"pub-${cls.id}-${board.revision}-${effectiveRole}-${sha256Hex(JSON.stringify([
-            announcements, policy, org.publicWindowDays, org.defaultTheme, org.name, org.subtitle,
+            announcements, policy, managedThemes, activeThemePack?.version || '', org.publicWindowDays, org.defaultTheme, org.name, org.subtitle,
             cls.name, cls.grade, cls.slug, cls.public_read,
             effectiveRole === 'public' ? Object.keys(visibleBoard.days) : null,
           ]))}"`;
@@ -1639,10 +1709,17 @@ export function createApp(env = {}) {
               },
               board: visibleBoard,
               announcements,
+              managedThemes,
+              themePack: activeThemePack,
               policy: {
-                theme: policy.theme || org.defaultTheme || 'light',
+                theme: effectiveThemeId,
                 scale: policy.scale,
                 customTitleBadge: policy.customTitleBadge || '',
+                cardStylePreset: policy.cardStylePreset || '',
+                cardStyleCustom: policy.cardStyleCustom || null,
+                lockTheme: Boolean(policy.lockTheme || appliedThemeDir?.mode === 'lock'),
+                lockCardStyles: Boolean(policy.lockCardStyles),
+                readOnlyMode: Boolean(policy.readOnlyMode),
               },
               role: effectiveRole,
               editable: isEditor && !policy.readOnlyMode,
@@ -1813,6 +1890,83 @@ export function createApp(env = {}) {
 
         const admin = requireAdmin(req);
 
+        // Real-time Admin SSE Stream (live telemetry, homework, policy, themes, plugins, pairings)
+        if (method === 'GET' && pathname === '/api/v1/admin/events') {
+          return events.attachAdminStream(req, res);
+        }
+
+        // Live Classroom Simulator Snapshot for selected target (global / class / device)
+        if (method === 'GET' && pathname === '/api/v1/admin/preview') {
+          const scope = urlObj.searchParams.get('scope') || 'global';
+          if (!['global', 'class', 'device'].includes(scope)) fail(400, '无效预览范围');
+          const targetId = scope === 'global' ? '' : String(urlObj.searchParams.get('targetId') || '').trim();
+          const org = getOrg();
+          let deviceRow = null;
+          let clsRow = null;
+          if (scope === 'device') {
+            deviceRow = db
+              .prepare(
+                `SELECT d.*, c.name AS class_name, c.slug AS class_slug, c.grade AS class_grade
+                 FROM devices d LEFT JOIN classes c ON c.id = d.class_id
+                 WHERE d.id = ? AND d.status != 'revoked'`
+              )
+              .get(targetId);
+            if (!deviceRow) fail(404, '目标设备不存在或已解绑');
+            if (deviceRow.class_id) clsRow = homework.loadClassRow(deviceRow.class_id);
+          } else if (scope === 'class') {
+            clsRow = ensureClassExists(targetId);
+            deviceRow = db
+              .prepare(
+                `SELECT d.*, c.name AS class_name FROM devices d LEFT JOIN classes c ON c.id = d.class_id
+                 WHERE d.class_id = ? AND d.status != 'revoked' ORDER BY d.last_seen_at DESC LIMIT 1`
+              )
+              .get(clsRow.id);
+          } else {
+            clsRow = db.prepare('SELECT * FROM classes WHERE archived = 0 ORDER BY sort_order ASC, created_at ASC LIMIT 1').get() || null;
+            deviceRow = db
+              .prepare(
+                `SELECT d.*, c.name AS class_name FROM devices d LEFT JOIN classes c ON c.id = d.class_id
+                 WHERE d.status != 'revoked' ORDER BY d.last_seen_at DESC LIMIT 1`
+              )
+              .get() || null;
+          }
+
+          const classId = clsRow?.id || '';
+          const deviceId = scope === 'device' ? deviceRow.id : '';
+          const effective = resolveEffectivePolicy(db, { classId, deviceId });
+          const board = classId ? homework.getBoard(classId).board : { revision: 0, subjects: [], archivedSubjects: [], days: {} };
+          const announcements = getActiveAnnouncements(classId, deviceId);
+          const managedPlugins = plugins.resolveForDevice({ classId, deviceId });
+          const managedThemes = themes.resolveForDevice({ classId, deviceId });
+          const devFormatted = deviceRow ? formatDeviceRow(deviceRow) : null;
+          const appliedThemeDir = managedThemes.find((t) => t.mode === 'lock' || t.mode === 'apply');
+          const effectiveThemeId = effective.policy.theme || appliedThemeDir?.id || devFormatted?.meta?.theme || org.defaultTheme || 'light';
+          const activeThemePack = !['light', 'dark', 'christmas'].includes(effectiveThemeId)
+            ? themes.getPackObject(effectiveThemeId)
+            : null;
+          const polRow = db.prepare('SELECT policy_json, version, updated_at FROM policies WHERE scope = ? AND target_id = ?').get(scope, targetId);
+
+          return sendJson(res, 200, {
+            scope,
+            targetId,
+            serverTime: Date.now(),
+            today: shanghaiTodayKey(),
+            org: { name: org.name || '作业帖集控中心', subtitle: org.subtitle || '', defaultTheme: org.defaultTheme || 'light' },
+            class: clsRow ? { id: clsRow.id, slug: clsRow.slug, name: clsRow.name, grade: clsRow.grade, publicRead: Boolean(clsRow.public_read) } : null,
+            device: devFormatted,
+            board,
+            policy: effective.policy,
+            patch: polRow ? JSON.parse(polRow.policy_json || '{}') : {},
+            policyVersion: polRow?.version || 0,
+            layerSources: effective.layerSources,
+            effectiveThemeId,
+            themePack: activeThemePack,
+            announcements,
+            plugins: managedPlugins,
+            themes: managedThemes,
+          });
+        }
+
         // L5: Dedicated password change endpoint revoking ALL old admin sessions immediately
         if (method === 'POST' && pathname === '/api/v1/admin/password') {
           const body = await readJson(req, 8192);
@@ -1895,6 +2049,7 @@ export function createApp(env = {}) {
               todayHomeworkTotal,
               activeAnnouncements,
               hostedPlugins: db.prepare('SELECT COUNT(*) AS c FROM plugins').get().c,
+              hostedThemes: db.prepare('SELECT COUNT(*) AS c FROM theme_packs').get().c,
               cachedPackages: cachedAssets.c,
               cachedPackageBytes: cachedAssets.bytes,
             },
@@ -2290,6 +2445,7 @@ export function createApp(env = {}) {
           if (pair.status !== 'pending') fail(409, '该配对请求已处理');
           if (action === 'reject') {
             db.prepare("UPDATE pairings SET status = 'rejected' WHERE id = ?").run(pairId);
+            events.notifyPairingsChanged();
             addAudit(admin.username, 'pairing.reject', pairId, { code: pair.code }, ip);
             return sendJson(res, 200, { ok: true });
           }
@@ -2312,6 +2468,7 @@ export function createApp(env = {}) {
           db.prepare(
             "UPDATE pairings SET status = 'approved', assigned_class_id = ?, issued_device_id = ?, issued_token = ?, claimed_at = 0 WHERE id = ?"
           ).run(cls.id, device.id, token, pairId);
+          events.notifyPairingsChanged();
           addAudit(admin.username, 'pairing.approve', device.id, { classId: cls.id, className: cls.name, code: pair.code }, ip);
           return sendJson(res, 200, { ok: true, device: formatDeviceRow(device) });
         }
@@ -2466,6 +2623,176 @@ export function createApp(env = {}) {
             addAudit(admin.username, 'device.revoke', devId, { name: existing.name }, ip);
             return sendJson(res, 200, { ok: true });
           }
+        }
+
+        // Batch Multi-Target Policy Update (apply same changes to selected classes / devices / global in 1 click)
+        if (pathname === '/api/v1/admin/policies/batch' && method === 'PUT') {
+          const body = await readJson(req, 131072);
+          const targets = Array.isArray(body.targets) ? body.targets : [];
+          if (targets.length === 0) fail(400, '请至少选择一个目标（全校、班级或设备）');
+          if (targets.length > 200) fail(400, '单次最多同时配置 200 个目标');
+          const rawPatch = body.patch && typeof body.patch === 'object' ? body.patch : {};
+          const note = String(body.note || '').trim().slice(0, 120);
+          const now = Date.now();
+          const applied = [];
+
+          for (const t of targets) {
+            const scope = ['global', 'class', 'device'].includes(t?.scope) ? t.scope : '';
+            const targetId = scope === 'global' ? '' : String(t?.targetId || '').trim();
+            if (!scope || (scope !== 'global' && !targetId)) fail(400, '目标范围无效');
+            if (scope === 'class') ensureClassExists(targetId);
+            if (scope === 'device' && !db.prepare("SELECT 1 FROM devices WHERE id = ? AND status != 'revoked'").get(targetId)) {
+              fail(404, `目标设备 ${targetId} 不存在或已解绑`);
+            }
+          }
+
+          let lastVer = 0;
+          for (const t of targets) {
+            const scope = t.scope;
+            const targetId = scope === 'global' ? '' : String(t.targetId).trim();
+            const cleanPatch = sanitizePolicyPatch(rawPatch, { isGlobal: scope === 'global' });
+            const cur = db.prepare('SELECT policy_json, version FROM policies WHERE scope = ? AND target_id = ?').get(scope, targetId);
+            const beforePatch = cur ? JSON.parse(cur.policy_json || '{}') : {};
+            const mergedPatch = { ...beforePatch, ...cleanPatch };
+            if (scope !== 'global') {
+              for (const [k, v] of Object.entries(mergedPatch)) {
+                if (v === null) delete mergedPatch[k];
+              }
+            }
+            const nextVer = nextPolicySeq();
+            lastVer = nextVer;
+            db.prepare(
+              `INSERT INTO policies (scope, target_id, policy_json, version, updated_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(scope, target_id) DO UPDATE SET policy_json = excluded.policy_json, version = excluded.version, updated_at = excluded.updated_at`
+            ).run(scope, targetId, JSON.stringify(mergedPatch), nextVer, now);
+            recordPolicyHistory(db, { scope, targetId, policyObj: mergedPatch, version: nextVer, actor: admin.username, note: note || '批量下发策略' });
+            events.notifyPolicyChanged(scope, targetId, nextVer);
+            applied.push({ scope, targetId, version: nextVer });
+          }
+          addAudit(admin.username, 'policy.update', `batch:${applied.length}`, { count: applied.length, keys: Object.keys(rawPatch), version: lastVer }, ip);
+          return sendJson(res, 200, { ok: true, count: applied.length, version: lastVer, applied });
+        }
+
+        // Batch Commands & Announcements for multi-selected targets
+        if (pathname === '/api/v1/admin/commands/batch' && method === 'POST') {
+          const body = await readJson(req, 65536);
+          const targets = Array.isArray(body.targets) ? body.targets : [];
+          if (targets.length === 0) fail(400, '请至少选择一个目标');
+          const type = String(body.type || 'popup').trim();
+          const validTypes = ['popup', 'sync_now', 'set_theme', 'clear_day', 'reload_plugins', 'check_update', 'unenroll'];
+          if (!validTypes.includes(type)) fail(400, '不支持的远程指令类型');
+          const payload = body.payload && typeof body.payload === 'object' ? { ...body.payload } : {};
+          if (type === 'popup' && !String(payload.title || payload.message || '').trim()) fail(400, '弹窗通知需填写标题或正文内容');
+          if (type === 'clear_day' && !isValidDayKey(String(payload.date || '').trim())) fail(400, '清空作业指令必须明确指定日期');
+          const ttlSec = Number(body.ttlSec ?? (type === 'clear_day' ? 14400 : 86400));
+          if (!Number.isInteger(ttlSec) || ttlSec < 1 || ttlSec > 604800) fail(400, '指令有效期为 1 秒至 7 天');
+          const now = Date.now();
+          const expiresAt = now + ttlSec * 1000;
+          const sent = [];
+          for (const t of targets) {
+            const scope = ['global', 'class', 'device'].includes(t?.scope) ? t.scope : '';
+            const targetId = scope === 'global' ? '' : String(t?.targetId || '').trim();
+            if (!scope || (scope !== 'global' && !targetId)) fail(400, '目标范围无效');
+            if (scope === 'class') ensureClassExists(targetId);
+            if (scope === 'device' && !db.prepare("SELECT 1 FROM devices WHERE id = ? AND status = 'active'").get(targetId)) fail(404, '目标设备不存在');
+            const id = randomId('cmd');
+            db.prepare('INSERT INTO commands (id, scope, target_id, type, payload_json, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+              id, scope, targetId, type, JSON.stringify(payload), admin.username, now, expiresAt
+            );
+            const cmdObj = signCommandObject({ id, scope, targetId, type, payload, createdAt: now, expiresAt });
+            events.pushCommand(cmdObj);
+            sent.push(cmdObj);
+          }
+          addAudit(admin.username, `command.${type}`, `batch:${sent.length}`, { count: sent.length, payload }, ip);
+          return sendJson(res, 201, { ok: true, count: sent.length, commands: sent });
+        }
+
+        if (pathname === '/api/v1/admin/announcements/batch' && method === 'POST') {
+          const body = await readJson(req, 32768);
+          const targets = Array.isArray(body.targets) ? body.targets : [];
+          if (targets.length === 0) fail(400, '请至少选择一个投放目标');
+          const text = String(body.text || '').trim().slice(0, 500);
+          if (!text) fail(400, '公告内容不能为空');
+          const now = Date.now();
+          const created = [];
+          for (const t of targets) {
+            const scope = ['global', 'class', 'device'].includes(t?.scope) ? t.scope : '';
+            const targetId = scope === 'global' ? '' : String(t?.targetId || '').trim();
+            if (!scope || (scope !== 'global' && !targetId)) fail(400, '目标范围无效');
+            if (scope === 'class') ensureClassExists(targetId);
+            if (scope === 'device' && !db.prepare("SELECT 1 FROM devices WHERE id = ? AND status != 'revoked'").get(targetId)) fail(404, '目标设备不存在');
+            const id = randomId('ann');
+            db.prepare(
+              `INSERT INTO announcements (id, scope, target_id, text, detail, tone, speed, closable, pinned, enabled, starts_at, ends_at, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ).run(
+              id, scope, targetId, text, String(body.detail || '').trim().slice(0, 4000),
+              ['info', 'success', 'warning', 'urgent'].includes(body.tone) ? body.tone : 'info',
+              ['slow', 'normal', 'fast'].includes(body.speed) ? body.speed : 'normal',
+              body.closable ? 1 : 0, body.pinned ? 1 : 0, body.enabled === false ? 0 : 1,
+              Number(body.startsAt || 0) || 0, Number(body.endsAt || 0) || 0, now, now
+            );
+            events.notifyAnnouncementsChanged(scope, targetId);
+            created.push(id);
+          }
+          addAudit(admin.username, 'announcement.create', `batch:${created.length}`, { count: created.length, text: text.slice(0, 50) }, ip);
+          return sendJson(res, 201, { ok: true, count: created.length, ids: created });
+        }
+
+        // Theme Pack Repository & Distribution (.zytheme)
+        if (pathname === '/api/v1/admin/themes') {
+          if (method === 'GET') return sendJson(res, 200, themes.listThemes());
+          if (method === 'POST') {
+            const body = await readJson(req, 3 * 1024 * 1024);
+            const rawPack = body.pack && typeof body.pack === 'object' ? body.pack : body;
+            const saved = themes.saveThemePack(rawPack);
+            if (Array.isArray(body.assignments)) {
+              themes.setAssignments(saved.id, body.assignments);
+            }
+            addAudit(admin.username, 'theme.upload', saved.id, { name: saved.name, version: saved.version }, ip);
+            return sendJson(res, 201, themes.getThemeById(saved.id));
+          }
+        }
+
+        if (method === 'POST' && pathname === '/api/v1/admin/themes/install-starters') {
+          const installed = themes.installOfficialStarters();
+          addAudit(admin.username, 'theme.install_starters', 'official', { count: installed.length }, ip);
+          return sendJson(res, 200, { ok: true, themes: installed });
+        }
+
+        const thmPackMatch = pathname.match(/^\/api\/v1\/admin\/themes\/([^/]+)\/pack$/);
+        if (thmPackMatch && method === 'GET') {
+          const themeId = decodeURIComponent(thmPackMatch[1]);
+          const packJson = themes.getPackJson(themeId);
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+          return res.end(packJson);
+        }
+
+        const thmAssignMatch = pathname.match(/^\/api\/v1\/admin\/themes\/([^/]+)\/assignments$/);
+        if (thmAssignMatch && method === 'PUT') {
+          const themeId = decodeURIComponent(thmAssignMatch[1]);
+          const body = await readJson(req, 65536);
+          const updated = themes.setAssignments(themeId, body.assignments || []);
+          addAudit(admin.username, 'theme.assign', themeId, { count: updated.assignments.length }, ip);
+          return sendJson(res, 200, updated);
+        }
+
+        const thmTargetMatch = pathname.match(/^\/api\/v1\/admin\/themes\/([^/]+)\/assign-targets$/);
+        if (thmTargetMatch && method === 'POST') {
+          const themeId = decodeURIComponent(thmTargetMatch[1]);
+          const body = await readJson(req, 65536);
+          const updated = themes.assignTargets(themeId, body.targets || [], body.mode || 'install');
+          addAudit(admin.username, 'theme.assign', themeId, { mode: body.mode || 'install', count: (body.targets || []).length }, ip);
+          return sendJson(res, 200, updated);
+        }
+
+        const thmDelMatch = pathname.match(/^\/api\/v1\/admin\/themes\/([^/]+)$/);
+        if (thmDelMatch && method === 'DELETE') {
+          const themeId = decodeURIComponent(thmDelMatch[1]);
+          themes.deleteTheme(themeId);
+          addAudit(admin.username, 'theme.delete', themeId, {}, ip);
+          return sendJson(res, 200, { ok: true });
         }
 
         // 3-Layer Policy Management + History + 1-Click Rollback (M1 & U3)
@@ -2784,10 +3111,31 @@ export function createApp(env = {}) {
           }
         }
 
+        if (method === 'POST' && pathname === '/api/v1/admin/plugins/upload-ztp') {
+          const zipBytes = await readBody(req, 32 * 1024 * 1024);
+          const allowNode = urlObj.searchParams.get('allowNode') === '1';
+          const saved = plugins.savePluginFromZtp(zipBytes, { allowNode });
+          addAudit(admin.username, 'plugin.upload', saved.id, { version: saved.version, format: 'ztp', hasNodeRuntime: saved.hasNodeRuntime }, ip);
+          return sendJson(res, 201, saved);
+        }
+
         if (method === 'POST' && pathname === '/api/v1/admin/plugins/install-official') {
           const installed = plugins.installOfficialStarters();
           addAudit(admin.username, 'plugin.install_official', 'starters', { count: installed.length }, ip);
           return sendJson(res, 200, { ok: true, plugins: installed });
+        }
+
+        const plugTargetMatch = pathname.match(/^\/api\/v1\/admin\/plugins\/([^/]+)\/assign-targets$/);
+        if (plugTargetMatch && method === 'POST') {
+          const pluginId = decodeURIComponent(plugTargetMatch[1]);
+          const body = await readJson(req, 65536);
+          const updated = plugins.assignTargets(pluginId, body.targets || [], {
+            mode: body.mode || 'required',
+            presetSettings: body.presetSettings,
+            lockSettings: body.lockSettings === true,
+          });
+          addAudit(admin.username, 'plugin.assign', pluginId, { mode: body.mode || 'required', count: (body.targets || []).length }, ip);
+          return sendJson(res, 200, updated);
         }
 
         const plugNodeMatch = pathname.match(/^\/api\/v1\/admin\/plugins\/([^/]+)\/node-policy$/);
@@ -3034,6 +3382,7 @@ export function createApp(env = {}) {
           events.notifyPolicyChanged('global', '', nextPolicySeq());
           events.notifyAnnouncementsChanged('global', '');
           events.notifyPluginsChanged('global', '');
+          events.notifyThemesChanged('global', '');
           addAudit(admin.username, 'system.restore', 'full-backup', result, ip);
           return sendJson(res, 200, result);
         }
@@ -3160,7 +3509,7 @@ export function createApp(env = {}) {
       }
 
       // ============================================================
-      // 7. Static Frontends: /admin (Console), /m (Mobile Web), / (Desktop Board)
+      // 7. Static Frontends: /admin (Console) + Unified Flutter Board (/, /c/:slug, /m/)
       // ============================================================
       if (method === 'GET' || method === 'HEAD') {
         if (pathname === '/admin') {
@@ -3175,25 +3524,16 @@ export function createApp(env = {}) {
           res.writeHead(302, { location: publicPath + '/m/' });
           return res.end();
         }
-        if (pathname.startsWith('/m/') && mobileStatic) {
+        // Unified interface across desktop browser & mobile browser (/, /c/:slug, /m/)
+        if (pathname.startsWith('/m/') && unifiedWebStatic) {
           const sub = pathname.slice('/m'.length) || '/';
-          if (mobileStatic(req, res, sub)) return;
+          if (unifiedWebStatic(req, res, sub)) return;
+          if (boardStatic && boardStatic(req, res, sub)) return;
         }
-        // Smart mobile redirect on `/` and `/c/:slug` unless `?desktop=1` is passed
-        if (
-          mobileStatic &&
-          (pathname === '/' || pathname.startsWith('/c/')) &&
-          urlObj.searchParams.get('desktop') !== '1' &&
-          (urlObj.searchParams.get('mobile') === '1' || isMobileUserAgent(req.headers['user-agent']))
-        ) {
-          const slug = pathname.startsWith('/c/') ? decodeURIComponent(pathname.slice(3)) : '';
-          const loc = slug ? `/m/?class=${encodeURIComponent(slug)}` : '/m/';
-          res.writeHead(302, { location: publicPath + loc, vary: 'User-Agent' });
-          return res.end();
-        }
-        if (boardStatic) {
+        if (unifiedWebStatic) {
           const target = pathname.startsWith('/c/') ? '/' : pathname;
-          if (boardStatic(req, res, target)) return;
+          if (unifiedWebStatic(req, res, target)) return;
+          if (flutterAppStatic && boardStatic && boardStatic(req, res, target)) return;
         }
       }
 

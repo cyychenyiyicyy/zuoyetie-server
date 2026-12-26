@@ -24,8 +24,8 @@ import {
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
-export const SERVER_VERSION = '2.0.3';
-const SCHEMA_VERSION = 4;
+export const SERVER_VERSION = '2.1.0';
+const SCHEMA_VERSION = 5;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const SHANGHAI_OFFSET_MS = 8 * 3600 * 1000;
 
@@ -203,6 +203,7 @@ export function openDatabase(dataDir, env = {}) {
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(join(dataDir, 'updates-cache'), { recursive: true });
   mkdirSync(join(dataDir, 'plugins-store'), { recursive: true });
+  mkdirSync(join(dataDir, 'themes-store'), { recursive: true });
   const logsDir = join(dataDir, 'logs');
   const logger = createLogger(logsDir);
 
@@ -485,6 +486,30 @@ export function openDatabase(dataDir, env = {}) {
       FOREIGN KEY (plugin_id) REFERENCES plugins(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS theme_packs (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      version TEXT NOT NULL DEFAULT '1.0.0',
+      author TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL DEFAULT '',
+      base TEXT NOT NULL DEFAULT 'light',
+      pack_sha256 TEXT NOT NULL,
+      pack_size INTEGER NOT NULL DEFAULT 0,
+      is_official INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS theme_assignments (
+      theme_id TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      target_id TEXT NOT NULL DEFAULT '',
+      mode TEXT NOT NULL DEFAULT 'install',
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (theme_id, scope, target_id),
+      FOREIGN KEY (theme_id) REFERENCES theme_packs(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS update_releases (
       tag_name TEXT PRIMARY KEY,
       version TEXT NOT NULL,
@@ -542,6 +567,7 @@ export function openDatabase(dataDir, env = {}) {
   // in the journal. The committed generation decides which copy to keep.
   const journal = join(dataDir, '.restore-journal');
   const pluginPath = join(dataDir, 'plugins-store');
+  const themePath = join(dataDir, 'themes-store');
   const signingPath = join(dataDir, 'central-signing.pem');
   function settleRestore() {
     if (!existsSync(journal)) return;
@@ -551,6 +577,10 @@ export function openDatabase(dataDir, env = {}) {
       if (existsSync(join(journal,'previous-plugins'))) {
         if (existsSync(pluginPath)) renameSync(pluginPath, join(journal,'discarded'));
         renameSync(join(journal,'previous-plugins'), pluginPath);
+      }
+      if (existsSync(join(journal,'previous-themes'))) {
+        if (existsSync(themePath)) renameSync(themePath, join(journal,'discarded-themes'));
+        renameSync(join(journal,'previous-themes'), themePath);
       }
       if (existsSync(join(journal,'previous.pem'))) renameSync(join(journal,'previous.pem'), signingPath);
     }
@@ -594,7 +624,9 @@ export function openDatabase(dataDir, env = {}) {
       );
     }
     // Legacy mirror downloads could be cached without verifying an upstream digest.
-    db.exec("UPDATE update_assets SET cached=0, sha256='', local_path='', cached_at=0 WHERE upstream_url<>''");
+    if (curSchema < 4) {
+      db.exec("UPDATE update_assets SET cached=0, sha256='', local_path='', cached_at=0 WHERE upstream_url<>''");
+    }
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     logger.info('SQLite schema migrated', { from: curSchema, to: SCHEMA_VERSION });
   }
@@ -820,6 +852,15 @@ export function openDatabase(dataDir, env = {}) {
           if (existsSync(bf)) pluginBundles[ent.name] = readFileSync(bf, 'utf8');
         }
       }
+      const themePacks = {};
+      const themesStore = join(dataDir, 'themes-store');
+      if (existsSync(themesStore)) {
+        for (const ent of readdirSync(themesStore, { withFileTypes: true })) {
+          if (!ent.isFile() || !ent.name.endsWith('.zytheme')) continue;
+          const id = ent.name.slice(0, -'.zytheme'.length);
+          themePacks[id] = readFileSync(join(themesStore, ent.name), 'utf8');
+        }
+      }
       const payload = {
         format: 'zuoyetie-central-backup/v2',
         serverVersion: SERVER_VERSION,
@@ -828,6 +869,7 @@ export function openDatabase(dataDir, env = {}) {
         signingPem: readFileSync(join(dataDir, 'central-signing.pem'), 'utf8'),
         sqliteBase64: sqliteBytes.toString('base64'),
         pluginBundles,
+        themePacks,
       };
       return gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'), { level: 6 });
     } finally {
@@ -882,14 +924,21 @@ export function openDatabase(dataDir, env = {}) {
     db.exec(`ATTACH DATABASE '${tmpDb.replace(/'/g, "''")}' AS restore_src`);
     try {
       db.exec('PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE;');
+      const optionalTables = new Set(['theme_packs', 'theme_assignments']);
       const tables = [
         'kv_settings', 'admins', 'classes', 'archived_boards', 'devices', 'provisioning_rules',
         'invites', 'policies', 'policy_history', 'announcements', 'commands', 'command_acks',
-        'plugins', 'plugin_assignments', 'update_releases', 'update_assets', 'audit_logs', 'ai_usage_logs',
+        'plugins', 'plugin_assignments', 'theme_packs', 'theme_assignments', 'update_releases', 'update_assets', 'audit_logs', 'ai_usage_logs',
       ];
       for (const tbl of tables) {
         const exists = db.prepare("SELECT 1 FROM restore_src.sqlite_master WHERE type='table' AND name=?").get(tbl);
-        if (!exists) throw Object.assign(new Error('备份缺少数据表 ' + tbl), {status:400});
+        if (!exists) {
+          if (optionalTables.has(tbl)) {
+            db.exec(`DELETE FROM main.${tbl};`);
+            continue;
+          }
+          throw Object.assign(new Error('备份缺少数据表 ' + tbl), {status:400});
+        }
         const dstCols = db.prepare(`PRAGMA main.table_info(${tbl})`).all().map((c) => c.name);
         const srcCols = db.prepare(`PRAGMA restore_src.table_info(${tbl})`).all().map((c) => c.name);
         const common = dstCols.filter((c) => srcCols.includes(c));
@@ -920,11 +969,23 @@ export function openDatabase(dataDir, env = {}) {
         mkdirSync(join(staged,id));
         writeFileSync(join(staged,id,'bundle.json'), json);
       }
+      const stagedThemes = join(journal, 'next-themes');
+      mkdirSync(stagedThemes);
+      const backupThemes = parsed.themePacks && typeof parsed.themePacks === 'object' ? parsed.themePacks : {};
+      for (const row of db.prepare('SELECT id,pack_sha256 FROM theme_packs').all()) {
+        const json = backupThemes[row.id];
+        if (!/^[a-z][a-z0-9_-]{0,47}$/.test(row.id) || typeof json !== 'string') throw invalid('主题包缺失或标识无效');
+        if (sha256Hex(json) !== row.pack_sha256) throw invalid('主题包与数据库不匹配');
+        writeFileSync(join(stagedThemes, `${row.id}.zytheme`), json, 'utf8');
+      }
       db.prepare("INSERT OR REPLACE INTO kv_settings (key,value_json,updated_at) VALUES ('restore_generation',?,?)").run(generation, Date.now());
       writeFileSync(join(journal,'next.pem'),restoredKey.export({type:'pkcs8',format:'pem'}),{mode:0o600});
       mkdirSync(pluginPath, {recursive:true});
       renameSync(pluginPath,join(journal,'previous-plugins'));
       renameSync(staged,pluginPath);
+      mkdirSync(themePath, {recursive:true});
+      renameSync(themePath,join(journal,'previous-themes'));
+      renameSync(stagedThemes,themePath);
       renameSync(signingPath,join(journal,'previous.pem'));
       renameSync(join(journal,'next.pem'),signingPath);
       db.exec('COMMIT');
@@ -971,13 +1032,15 @@ export function openDatabase(dataDir, env = {}) {
     const walBytes = existsSync(walPath) ? statSync(walPath).size : 0;
     const updatesBytes = dirSizeBytes(join(dataDir, 'updates-cache'));
     const pluginsBytes = dirSizeBytes(join(dataDir, 'plugins-store'));
+    const themesBytes = dirSizeBytes(join(dataDir, 'themes-store'));
     const logsBytes = dirSizeBytes(logsDir);
     return {
       dbBytes: dbBytes + walBytes,
       updatesBytes,
       pluginsBytes,
+      themesBytes,
       logsBytes,
-      totalBytes: dbBytes + walBytes + updatesBytes + pluginsBytes + logsBytes,
+      totalBytes: dbBytes + walBytes + updatesBytes + pluginsBytes + themesBytes + logsBytes,
     };
   }
 

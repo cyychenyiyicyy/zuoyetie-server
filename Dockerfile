@@ -1,9 +1,31 @@
+# Multi-stage build bundling the Unified Zero-CDN Flutter Web app alongside Central Control Server
+ARG WEB_REPO=https://github.com/cyychenyiyicyy/zuoyetie.git
+ARG WEB_REF=feature/central-v3-unified
+ARG FLUTTER_VERSION=3.50.1
+
+FROM ubuntu:24.04 AS web-builder
+ARG WEB_REPO
+ARG WEB_REF
+ARG FLUTTER_VERSION
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl git unzip xz-utils python3 python3-fonttools \
+    && rm -rf /var/lib/apt/lists/*
+RUN git -c advice.detachedHead=false clone --depth 1 --branch "$FLUTTER_VERSION" \
+      https://github.com/flutter/flutter.git /opt/flutter
+ENV PATH="/opt/flutter/bin:${PATH}"
+WORKDIR /src
+RUN git clone --depth 1 --branch "$WEB_REF" "$WEB_REPO" /src/zuoyetie
+WORKDIR /src/zuoyetie
+RUN bash tool/build_web.sh
+
 FROM node:24-alpine
 WORKDIR /app
 RUN apk add --no-cache tzdata && mkdir -p /data && chown node:node /data
 COPY server.mjs ./
 COPY src ./src
 COPY public ./public
+COPY --from=web-builder /src/zuoyetie/build/web ./public/app
 ENV HOST=0.0.0.0 DATA_DIR=/data PORT=8080 TZ=Asia/Shanghai
 USER node
 EXPOSE 8080
