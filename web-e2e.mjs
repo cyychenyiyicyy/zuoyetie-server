@@ -94,31 +94,139 @@ async function run() {
     const cls1Node = page.locator(`[data-select-target="class"][data-target-id="${cls1.id}"]`);
     await cls1Node.waitFor({ timeout: 15000 });
     await cls1Node.click();
-    await page.locator('.sim-screen').getByText('同步学与练').first().waitFor({ timeout: 15000 });
-    assert.match(await page.locator('.sim-screen').innerText(), /同步学与练/);
-
-    // Test Visual Card Theme Studio + Live Sync to selected class
+    const surface = page.locator('#classroom');
+    const painted = async (prev = 0, id = cls1.id) => {
+      await page.waitForFunction(({prev,id})=>{
+        const slot = document.querySelector('#classroom');
+        return slot?.dataset.state === 'painted' && slot.dataset.classId === id && Number(slot.dataset.serial)>prev;
+      },{prev,id},{timeout:90000});
+      return Number(await surface.getAttribute('data-serial'));
+    };
+    let serial = await painted();
+    const frame = page.frames().find(f=>f.url().includes('projection=desktop'));
+    assert.ok(frame, 'actual Flutter projection required');
+    await frame.locator('flt-glass-pane, flutter-view').first().waitFor({state:'attached',timeout:15000});
+    assert.equal(await page.locator('.sim-screen,[data-action=toggle-sample-data]').count(),0);
     await page.evaluate(()=>document.fonts.ready);
-    await page.evaluate(() => document.fonts.ready);
-    assert.equal(await page.locator('.sim-sub-icon').count(), 0);
-    const spacing = await page.locator('.sim-card').first().evaluate((el) => {
-      el.style.transition = 'none';
-      const before = getComputedStyle(el).paddingRight;
-      el.style.setProperty('--card-pad-x', '25px');
-      const after = getComputedStyle(el).paddingRight;
-      el.style.removeProperty('transition');
-      el.style.removeProperty('--card-pad-x');
-      return {before, after};
-    });
-    assert.notEqual(spacing.before, spacing.after);
+    await page.waitForTimeout(750);
     await page.screenshot({path:join(SHOT_DIR,'00-admin-appearance.png')});
+    // A second client updates the server. SSE must paint the new revision on the
+    // same surface, including when switching to a genuinely empty classroom.
+    const url = BASE + '/api/v1/admin/classes/' + cls1.id + '/homework';
+    const headers = {Cookie:cookieHeader, 'Content-Type':'application/json'};
+    const received = await (await fetch(BASE+'/api/v1/admin/preview?scope=class&targetId='+cls1.id,{headers})).json();
+    received.board.days[today].math[0].detail = 'P42-44 一元二次方程（订正）';
+    const update = await fetch(url,{method:'PUT',headers,body:JSON.stringify(received.board)});
+    assert.ok(update.ok,'class update');
+    serial = await painted(serial);
+    assert.ok(Number(await surface.getAttribute('data-revision')) > received.board.revision);
+    await page.locator('[data-select-target="class"][data-target-id="'+cls2.id+'"]').click();
+    serial = await painted(serial,cls2.id);
+    await page.screenshot({path:join(SHOT_DIR,'00b-empty-class.png')});
+    await cls1Node.click();
+    serial = await painted(serial);
+
+    // Enroll a real classroom device on cls1 and send live heartbeat telemetry
+    // (viewport, dark theme, scale, check-in mode) — verify SSE updates the real
+    // Flutter projection proportionally without reloading the iframe.
+    const cls1Inv = await (
+      await fetch(`${BASE}/api/v1/admin/invites`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ classId: cls1.id, maxUses: 2 }),
+      })
+    ).json();
+    const cls1Dev = await (
+      await fetch(`${BASE}/api/v1/enroll/invite`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          inviteCode: cls1Inv.code,
+          machineId: 'E2E-CLS1-BOARD',
+          macAddress: 'aa:bb:cc:dd:ee:11',
+          deviceName: '高一1班希沃大屏',
+        }),
+      })
+    ).json();
+    const hbRes = await fetch(`${BASE}/api/v1/device/heartbeat`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cls1Dev.deviceToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        platform: 'windows',
+        appVersion: '2.0.5',
+        viewport: { w: 1920, h: 1080 },
+        theme: 'dark',
+        scale: 1.15,
+        activeDate: today,
+        mode: 'checkin',
+      }),
+    });
+    assert.ok(hbRes.ok, 'device heartbeat must succeed');
+    await page.waitForFunction(
+      (prev) => {
+        const slot = document.querySelector('#classroom');
+        return (
+          slot?.dataset.state === 'painted' &&
+          slot.dataset.viewportW === '1920' &&
+          slot.dataset.viewportH === '1080' &&
+          slot.dataset.theme === 'dark' &&
+          slot.dataset.mode === 'checkin' &&
+          Number(slot.dataset.serial) > prev
+        );
+      },
+      serial,
+      { timeout: 20000 }
+    );
+    serial = Number(await surface.getAttribute('data-serial'));
+    assert.ok(!frame.isDetached(), 'device telemetry update must not reload projection iframe');
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: join(SHOT_DIR, '00c-device-telemetry-sync.png') });
+
+    // Restore device back to 1440x900 light board mode for policy editing checks
+    await fetch(`${BASE}/api/v1/device/heartbeat`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cls1Dev.deviceToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        platform: 'windows',
+        appVersion: '2.0.5',
+        viewport: { w: 1440, h: 900 },
+        theme: 'light',
+        scale: 1.0,
+        activeDate: today,
+        mode: 'board',
+      }),
+    });
+    await page.waitForFunction(
+      (prev) => {
+        const slot = document.querySelector('#classroom');
+        return (
+          slot?.dataset.state === 'painted' &&
+          slot.dataset.viewportW === '1440' &&
+          slot.dataset.mode === 'board' &&
+          Number(slot.dataset.serial) > prev
+        );
+      },
+      serial,
+      { timeout: 20000 }
+    );
+    serial = Number(await surface.getAttribute('data-serial'));
+
     await page.locator('[data-panel=window] summary').click();
     await page.fill('[data-policy-str="customTitleBadge"]', '高一年级统一看板');
-    assert.match(await page.locator('.sim-screen .sim-badge').innerText(), /高一年级统一看板/);
+    serial = await painted(serial);
     await page.locator('[data-card-preset="warm_paper"]').click();
-    await page.locator('[data-panel=colors] summary').click();
+    serial = await painted(serial);
+    assert.ok(!frame.isDetached(),'screen should not reload during edits');
     await page.locator('[data-card-color="accent"][data-hex="#1D62A6"]').click();
     await page.locator('#draft-status-pill', { hasText: '已保存' }).waitFor({ timeout: 10000 });
+    await painted(serial);
+    await page.waitForTimeout(400);
     await page.screenshot({ path: join(SHOT_DIR, '01-admin-workbench-live-sim.png') });
 
     // Test Multi-Select mode: select both classes and install + apply official theme packs!

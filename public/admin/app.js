@@ -1,12 +1,10 @@
 // Zuoyetie Central Control v3 — Target-First Spatial Workbench
 import {
-  BUILTIN_SUBJECTS,
   BUILTIN_THEMES,
   CARD_PRESETS,
   argbToHex,
   esc,
   hexToArgbInt,
-  renderSimulatorHtml,
   resolveCardVisual,
   resolveThemeObject,
 } from './simulator.js';
@@ -85,7 +83,7 @@ const state = {
   // Target-first selection
   treeSearch: '',
   multiSelect: false,
-  focusTarget: { scope: 'global', targetId: '' }, // active target for simulator & single-edit
+  focusTarget: { scope: 'global', targetId: '' }, // active target for screen & single-edit
   selectedTargets: [{ scope: 'global', targetId: '' }], // 1 or many targets
   expandedClasses: new Set(),
 
@@ -95,9 +93,7 @@ const state = {
   draftDirty: false,
   liveSync: true,
   liveSyncTimer: null,
-  useSampleData: false,
-  popupPreview: null,
-  popupTimer: null,
+
 };
 
 function snack(msg, kind = 'info') {
@@ -178,7 +174,7 @@ function getMergedPreviewPolicy() {
   const merged = { ...base };
   for (const [k, v] of Object.entries(state.draftPatch)) {
     if (v === null) {
-      // keep inherited preview value until reload
+      delete merged[k];
     } else {
       merged[k] = v;
     }
@@ -217,17 +213,20 @@ function stopSse() {
 
 let sseRefreshTimer = null;
 function scheduleSseRefresh({ previewOnly = false, heartbeat = false } = {}) {
+  if (heartbeat && sseRefreshTimer) return;
   clearTimeout(sseRefreshTimer);
   sseRefreshTimer = setTimeout(async () => {
+    sseRefreshTimer = null;
     if (!state.authed) return;
     try {
       if (previewOnly) {
         await refreshPreview({ keepDraft: state.draftDirty });
-        updateSimulatorDom();
+        refreshScreen();
       } else {
         await refreshCoreData({ keepDraft: state.draftDirty });
         // Avoid tearing down DOM while admin is actively typing in forms or modals.
         if (heartbeat && (isEditingFormField() || modalRoot.innerHTML.trim() !== '')) {
+          refreshScreen();
           return;
         }
         render();
@@ -235,7 +234,7 @@ function scheduleSseRefresh({ previewOnly = false, heartbeat = false } = {}) {
     } catch {
       // ignore transient
     }
-  }, heartbeat ? 900 : 400);
+  }, heartbeat ? 350 : 120);
 }
 
 function startSse() {
@@ -244,6 +243,7 @@ function startSse() {
     const es = new EventSource(apiUrl('/api/v1/admin/events'));
     state.sse = es;
     es.addEventListener('connected', () => {
+      if (!state.sseLive) scheduleSseRefresh({previewOnly:true});
       state.sseLive = true;
       const dot = document.querySelector('.sse-dot');
       if (dot) dot.classList.add('live');
@@ -271,7 +271,7 @@ let previewSequence = 0;
 let draftRevision = 0;
 let targetAtEdit = '';
 const targetSignature = () => JSON.stringify(getEffectiveTargets().map(targetKey));
-const expandedPanels = new Set();
+const expandedPanels = new Set(['colors']);
 appEl.addEventListener('toggle', event => {
   const panel = event.target.dataset?.panel;
   if (!panel) return;
@@ -384,25 +384,121 @@ async function boot() {
   render();
 }
 
-// Live simulator fast DOM update (60fps slider drag without losing focus!)
-function updateSimulatorDom() {
-  const mount = document.getElementById('sim-stage-mount');
-  if (!mount) return;
-  const merged = getMergedPreviewPolicy();
-  const themeId = getActiveThemeId(merged);
-  mount.innerHTML = renderSimulatorHtml({
-    orgName: state.org?.name || '作业帖',
-    className: state.preview?.class?.name || state.org?.name || '全校预览',
-    todayKey: state.preview?.today || new Date().toISOString().slice(0, 10),
-    policy: merged,
-    themeId,
-    themePackMap: state.themePacks,
-    board: state.preview?.board,
-    useSampleData: state.useSampleData,
-    announcements: state.preview?.announcements || [],
-    plugins: state.preview?.plugins || [],
-    popupPreview: state.popupPreview,
-  });
+// Keep one Flutter surface alive through changes to the inspector and SSE refreshes.
+let serial = 0;
+const projections = new Map();
+function presentBoard(id, studioPack = null) {
+  const slot = document.getElementById(id);
+  const data = state.preview;
+  if (!slot || !data) return;
+  const cls = data.class || { id: '', name: state.org?.name || '作业帖' };
+  const meta = data.device?.meta || {};
+  const viewport = meta.viewport;
+  const width = Math.max(800, Math.min(4096, Number(viewport?.w) || 1440));
+  const height = Math.max(500, Math.min(3072, Number(viewport?.h) || 900));
+  const policy = getMergedPreviewPolicy();
+  for (const key of Object.keys(policy)) {
+    if (/pin|token|password|secret/i.test(key)) delete policy[key];
+  }
+  if (studioPack) {
+    delete policy.cardStylePreset;
+    delete policy.cardStyleCustom;
+  }
+  policy.theme = studioPack?.id || getActiveThemeId(policy);
+  if (policy.scale == null && Number.isFinite(meta.scale)) policy.scale = meta.scale;
+  const activeDate = /^\d{4}-\d{2}-\d{2}$/.test(meta.activeDate) ? meta.activeDate : data.today;
+  const mode = meta.mode === 'checkin' ? 'checkin' : 'board';
+  const resolvedPack =
+    studioPack ||
+    state.themePacks[policy.theme] ||
+    (data.effectiveThemeId === policy.theme ? data.themePack : null) ||
+    null;
+  const payload = {
+    class: cls, org: data.org, board: data.board, policy,
+    themePack: resolvedPack,
+    announcements: data.announcements,
+    activeDate,
+    mode,
+  };
+  let entry = projections.get(id);
+  if (entry?.slot !== slot) {
+    disposeBoard(id);
+    const frame = document.createElement('iframe');
+    frame.title = '教室大屏';
+    frame.tabIndex = -1;
+    frame.inert = true;
+    frame.src = apiUrl('/?projection=desktop');
+    slot.classList.add('classroom-screen');
+    slot.dataset.state = 'loading';
+    const observer = new ResizeObserver(() => fitScreen(entry));
+    entry = {slot, frame, observer, ready: false, key: '', payload: null, width, height};
+    projections.set(id, entry);
+    slot.replaceChildren(frame);
+    observer.observe(slot);
+    entry.timer = setTimeout(() => {
+      if (slot.dataset.state !== 'painted') slot.dataset.state = 'error';
+    }, 60000);
+  }
+  const viewportChanged = entry.width !== width || entry.height !== height;
+  entry.width = width;
+  entry.height = height;
+  slot.dataset.viewportW = String(width);
+  slot.dataset.viewportH = String(height);
+  fitScreen(entry);
+  if (viewportChanged) requestAnimationFrame(() => fitScreen(entry));
+  const key = JSON.stringify(payload);
+  if (key === entry.key) return;
+  entry.key = key;
+  entry.payload = {...payload, serial: ++serial};
+  if (slot.dataset.classId !== cls.id) slot.dataset.state = 'loading';
+  sendBoard(entry);
+}
+function fitScreen({frame, slot, width, height}) {
+  if (!slot.isConnected || !width || !height) return;
+  slot.style.aspectRatio = width + '/' + height;
+  frame.width = width;
+  frame.height = height;
+  const cw = slot.clientWidth;
+  const ch = slot.clientHeight;
+  if (!cw || !ch) return;
+  const scale = Math.min(cw / width, ch / height);
+  frame.style.transform = 'translate(-50%,-50%) scale(' + scale + ')';
+}
+function sendBoard(entry) {
+  if (!entry.ready || !entry.payload) return;
+  entry.frame.contentWindow?.postMessage('zyt:board:' + JSON.stringify(entry.payload), location.origin);
+}
+function disposeBoard(id) {
+  const entry = projections.get(id);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  entry.observer.disconnect();
+  projections.delete(id);
+}
+window.addEventListener('message', (event) => {
+  if (event.origin !== location.origin || typeof event.data !== 'string') return;
+  for (const entry of projections.values()) {
+    const {frame, slot, payload} = entry;
+    if (!frame.isConnected || event.source !== frame.contentWindow) continue;
+    if (event.data === 'zyt:ready') {
+      entry.ready = true;
+      sendBoard(entry);
+    } else if (payload && event.data === 'zyt:painted:' + payload.serial) {
+      clearTimeout(entry.timer);
+      slot.dataset.state = 'painted';
+      slot.dataset.serial = String(payload.serial);
+      slot.dataset.classId = payload.class.id;
+      slot.dataset.revision = String(payload.board.revision);
+      slot.dataset.theme = String(payload.policy?.theme || '');
+      slot.dataset.mode = String(payload.mode || 'board');
+      slot.dataset.activeDate = String(payload.activeDate || '');
+    } else if (event.data === 'zyt:failed') {
+      slot.dataset.state = 'error';
+    }
+  }
+});
+function refreshScreen() {
+  presentBoard('classroom');
 }
 
 function updateInspectorFooter() {
@@ -421,7 +517,7 @@ function mutateDraft(patchObj, { immediateSim = true, autoPush = true } = {}) {
   draftRevision++;
   Object.assign(state.draftPatch, patchObj);
   state.draftDirty = true;
-  if (immediateSim) updateSimulatorDom();
+  if (immediateSim) refreshScreen();
   updateInspectorFooter();
   if (autoPush && state.liveSync) {
     clearTimeout(state.liveSyncTimer);
@@ -461,7 +557,7 @@ async function savePolicy({ targets, patch, revision, silent }) {
     if (revision !== draftRevision || targetAtEdit !== targetSignature()) return;
     discardDraft();
     await refreshPreview({ keepDraft: false });
-    updateSimulatorDom();
+    refreshScreen();
     updateInspectorFooter();
     if (!silent) snack(`已应用到 ${targets.length} 个目标（影响 ${countImpactedDevices(targets)} 台设备）`, 'ok');
   } catch (e) {
@@ -705,8 +801,6 @@ function renderTargetTree() {
 function renderStagePane() {
   const targets = getEffectiveTargets();
   const impacted = countImpactedDevices(targets);
-  const merged = getMergedPreviewPolicy();
-  const themeId = getActiveThemeId(merged);
   const dev = state.preview?.device;
   const cls = state.preview?.class;
 
@@ -719,22 +813,21 @@ function renderStagePane() {
           ? `${cls?.name || '班级'}`
           : `${dev?.name || '设备'}`;
 
-  const simHtml = renderSimulatorHtml({
-    orgName: state.org?.name || '作业帖',
-    className: cls?.name || state.org?.name || '全校预览',
-    todayKey: state.preview?.today || new Date().toISOString().slice(0, 10),
-    policy: merged,
-    themeId,
-    themePackMap: state.themePacks,
-    board: state.preview?.board,
-    useSampleData: state.useSampleData,
-    announcements: state.preview?.announcements || [],
-    plugins: state.preview?.plugins || [],
-    popupPreview: state.popupPreview,
-  });
-
-
   const boardUrl = apiUrl(cls?.slug ? `/c/${encodeURIComponent(cls.slug)}` : '/');
+  const meta = dev?.meta || {};
+  const vpW = Math.max(800, Math.min(4096, Number(meta.viewport?.w) || 1440));
+  const vpH = Math.max(500, Math.min(3072, Number(meta.viewport?.h) || 900));
+  const merged = getMergedPreviewPolicy();
+  const activeScale = merged.scale ?? (Number.isFinite(meta.scale) ? meta.scale : 1);
+  const activeMode = meta.mode === 'checkin' ? '交作业登记' : '作业看板';
+  const activeDate = /^\d{4}-\d{2}-\d{2}$/.test(meta.activeDate) ? meta.activeDate : (state.preview?.today || '');
+  const stageMetaParts = [
+    `${vpW}×${vpH}`,
+    `${Math.round(activeScale * 100)}%`,
+    activeMode,
+    ...(activeDate && activeDate !== state.preview?.today ? [activeDate] : []),
+    ...(dev?.name ? [dev.name] : []),
+  ];
 
   return `
     <main class="stage-pane">
@@ -745,18 +838,19 @@ function renderStagePane() {
             ${impacted ? '<span class="muted">共 ' + impacted + ' 台设备</span>' : ''}
             ${dev?.online ? `<span class="badge-pill ok">● 实时在线</span>` : state.focusTarget.scope === 'device' ? `<span class="badge-pill">离线</span>` : ''}
           </div>
+          <div class="stage-meta-line">${esc(stageMetaParts.join(' · '))}</div>
         </div>
         <div class="row-wrap">
           <label class="live-sync-pill ${state.liveSync ? 'on' : ''}" title="开启后，右侧调节主题和卡片样式会实时同步推送到选中设备">
-            <span>自动应用</span>
+            <span>实时同步</span>
             <span class="switch"><input type="checkbox" id="toggle-live-sync" ${state.liveSync ? 'checked' : ''} /><span class="switch-track"></span></span>
           </label>
-          <button type="button" class="btn sm" data-action="toggle-sample-data">${state.useSampleData ? '实际作业' : '示例'}</button>
+          <button type="button" class="btn sm" data-action="expand-board">全屏查看</button>
           <a class="btn sm soft" href="${boardUrl}" target="_blank" rel="noopener">打开看板</a>
         </div>
       </div>
 
-      <div id="sim-stage-mount">${simHtml}</div>
+      <div id="classroom" aria-label="教室大屏"></div>
 
       <div class="stage-actions-bar">
         <div class="row-wrap">
@@ -809,16 +903,16 @@ function renderInspectorAppearance(merged) {
           <button type="button" class="btn xs soft" data-action="new-theme-studio">+ 新建</button>
         </div>
       </div>
-      <div class="theme-grid">
+      <div class="theme-grid" role="radiogroup" aria-label="大屏主题">
         ${allThemes
           .map((t) => {
             const bgTop = t.board?.top || t.colors?.surface || '#eef6f1';
             const bgBot = t.board?.bottom || bgTop;
-            const cFill = t.card?.fill || '#ffffff';
+            const cFill = t.card?.fill || t.colors?.surfaceContainerLow || '#ffffff';
             const cAcc = t.card?.accent || t.colors?.primary || '#006d40';
             const isSel = activeThemeId === t.id;
             return `
-              <button type="button" class="theme-tile ${isSel ? 'active' : ''}" data-pick-theme="${esc(t.id)}">
+              <button type="button" class="theme-tile ${isSel ? 'active' : ''}" data-pick-theme="${esc(t.id)}" aria-pressed="${isSel}">
                 <div class="theme-preview-bar" style="background:linear-gradient(135deg,${esc(bgTop)},${esc(bgBot)})">
                   <div class="theme-preview-card" style="background:${esc(cFill)};border-left-color:${esc(cAcc)}"></div>
                   <div class="theme-preview-card" style="background:${esc(cFill)};border-left-color:${esc(cAcc)}"></div>
@@ -843,12 +937,12 @@ function renderInspectorAppearance(merged) {
       </div>
 
       <div class="field">
-        <div class="chip-bar">
+        <div class="chip-bar" role="radiogroup" aria-label="卡片样式">
           ${Object.entries(CARD_PRESETS)
-            .map(
-              ([id, meta]) =>
-                `<button type="button" class="choice-chip ${presetId === id ? 'active' : ''}" data-card-preset="${esc(id)}">${esc(meta.label)}</button>`
-            )
+            .map(([id, meta]) => {
+              const dotColor = meta.style?.accent || '';
+              return `<button type="button" class="choice-chip ${presetId === id ? 'active' : ''}" data-card-preset="${esc(id)}" aria-pressed="${presetId === id}">${dotColor ? `<span class="preset-dot" style="background:${esc(dotColor)}"></span>` : ''}<span>${esc(meta.label)}</span></button>`;
+            })
             .join('')}
         </div>
       </div>
@@ -1456,16 +1550,36 @@ function render() {
     return;
   }
   if (!state.authed) {
+    disposeBoard('classroom');
     appEl.innerHTML = renderLogin();
     return;
   }
-  appEl.innerHTML = renderShell();
+  // Replacing an iframe reloads CanvasKit. Patch only the surrounding controls.
+  const shell = renderShell();
+  if (state.view === 'workbench' && appEl.querySelector('#classroom')) {
+    const next = document.createElement('template');
+    next.innerHTML = shell;
+    for (const selector of ['.topbar', '.tree-pane', '.stage-header', '.stage-actions-bar', '.inspector-pane']) {
+      const current = appEl.querySelector(selector);
+      const replacement = next.content.querySelector(selector);
+      if (!current || !replacement) continue;
+      const scroll = current.querySelector('.tree-scroll, .inspector-body')?.scrollTop || 0;
+      current.replaceWith(replacement);
+      const scrolling = replacement.querySelector('.tree-scroll, .inspector-body');
+      if (scrolling) scrolling.scrollTop = scroll;
+    }
+  } else {
+    disposeBoard('classroom');
+    appEl.innerHTML = shell;
+  }
+  if (state.view === 'workbench') refreshScreen();
 }
 
 // =========================================================================
 // Modals (Theme Pack Visual Studio, Quick Dialogs, Confirm)
 // =========================================================================
 function closeModal() {
+  disposeBoard('theme-studio-preview');
   modalRoot.innerHTML = '';
 }
 
@@ -1623,27 +1737,19 @@ function openThemeStudioModal(existingPack = null) {
   };
 
   const form = document.getElementById('theme-studio-form');
+  let studioPreviewTimer = null;
   const refreshStudioPreview = () => {
     const pack = buildPack(form);
     const mount = document.getElementById('theme-studio-preview');
-    if (mount) {
-      mount.innerHTML = renderSimulatorHtml({
-        orgName: state.org?.name || '作业帖',
-        className: pack.name || '主题预览',
-        todayKey: state.preview?.today || '今天',
-        policy: { theme: pack.id },
-        themeId: pack.id,
-        themePackMap: { [pack.id]: pack },
-        board: null,
-        useSampleData: true,
-        announcements: [],
-        plugins: [],
-      });
-    }
+    if (mount) presentBoard('theme-studio-preview', pack);
+  };
+  const scheduleStudioPreview = () => {
+    clearTimeout(studioPreviewTimer);
+    studioPreviewTimer = setTimeout(refreshStudioPreview, 60);
   };
   refreshStudioPreview();
 
-  form.addEventListener('input', refreshStudioPreview);
+  form.addEventListener('input', scheduleStudioPreview);
   form.querySelector('input[name="bgPng"]')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1930,7 +2036,7 @@ function updateCardCustomField(key, value) {
     ...(current.caption ? { caption: current.caption } : {}),
     ...(current.fill ? { fill: hexToArgbInt(argbToHex(current.fill)) } : {}),
     ...(current.accent ? { accent: hexToArgbInt(argbToHex(current.accent)) } : {}),
-    ...(state.draftPatch.cardStyleCustom || {}),
+    ...(merged.cardStylePreset === 'custom' ? merged.cardStyleCustom : {}),
   };
   if (value === null || value === undefined || value === '') {
     delete nextCustom[key];
@@ -2139,7 +2245,9 @@ appEl.addEventListener('click', async (e) => {
   const themeTile = e.target.closest('[data-pick-theme]');
   if (themeTile) {
     const tid = themeTile.dataset.pickTheme;
+    const target = targetSignature();
     await ensureThemePackLoaded(tid);
+    if (target !== targetSignature()) return;
     mutateDraft({ theme: tid });
     render();
     return;
@@ -2152,18 +2260,8 @@ appEl.addEventListener('click', async (e) => {
     if (pid === 'custom') {
       const merged = getMergedPreviewPolicy();
       const card = resolveCardVisual(merged, resolveThemeObject(getActiveThemeId(merged), state.themePacks));
-      mutateDraft({
-        cardStylePreset: 'custom',
-        cardStyleCustom: {
-          radius: Math.round(card.radius),
-          border: Number(card.border),
-          shadow: Math.round(card.shadow),
-          padding: Number(card.padding),
-          gap: Number(card.gap),
-          stripe: Boolean(card.stripe),
-          divider: Boolean(card.divider),
-        },
-      });
+      updateCardCustomField('radius', Number(card.radius));
+      expandedPanels.add('colors');
     } else {
       mutateDraft({ cardStylePreset: pid, cardStyleCustom: null });
     }
@@ -2239,7 +2337,7 @@ appEl.addEventListener('click', async (e) => {
     return;
   }
 
-  // Quick command buttons below simulator
+  // Quick command buttons below screen
   const quickCmd = e.target.closest('[data-quick-cmd]');
   if (quickCmd) {
     const type = quickCmd.dataset.quickCmd;
@@ -2293,9 +2391,9 @@ appEl.addEventListener('click', async (e) => {
       state.focusTarget = { scope: 'global', targetId: '' };
       await refreshPreview();
       render();
-    } else if (a === 'toggle-sample-data') {
-      state.useSampleData = !state.useSampleData;
-      render();
+    } else if (a === 'expand-board') {
+      const slot = document.getElementById('classroom');
+      if(slot?.requestFullscreen) await slot.requestFullscreen();
     } else if (a === 'reset-draft') {
       discardDraft();
       render();
@@ -2755,12 +2853,6 @@ appEl.addEventListener('submit', async (e) => {
       } else {
         await api('POST', '/api/v1/admin/commands/batch', { targets, type: 'popup', payload: { title, message } });
       }
-      state.popupPreview = { title, message };
-      clearTimeout(state.popupTimer);
-      state.popupTimer = setTimeout(() => {
-        state.popupPreview = null;
-        updateSimulatorDom();
-      }, 6000);
       form.reset();
       await refreshCoreData({ keepDraft: state.draftDirty });
       render();
