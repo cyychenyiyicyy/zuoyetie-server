@@ -1684,8 +1684,9 @@ export function createApp(env = {}) {
             ? themes.getPackObject(effectiveThemeId)
             : null;
 
+          const activeThemePackHash = activeThemePack ? sha256Hex(JSON.stringify(activeThemePack)) : '';
           const etag = `"pub-${cls.id}-${board.revision}-${effectiveRole}-${sha256Hex(JSON.stringify([
-            announcements, policy, managedThemes, activeThemePack?.version || '', org.publicWindowDays, org.defaultTheme, org.name, org.subtitle,
+            announcements, policy, managedThemes, activeThemePackHash, org.publicWindowDays, org.defaultTheme, org.name, org.subtitle,
             cls.name, cls.grade, cls.slug, cls.public_read,
             effectiveRole === 'public' ? Object.keys(visibleBoard.days) : null,
           ]))}"`;
@@ -1718,8 +1719,23 @@ export function createApp(env = {}) {
                 cardStylePreset: policy.cardStylePreset || '',
                 cardStyleCustom: policy.cardStyleCustom || null,
                 lockTheme: Boolean(policy.lockTheme || appliedThemeDir?.mode === 'lock'),
+                lockScale: Boolean(policy.lockScale),
                 lockCardStyles: Boolean(policy.lockCardStyles),
+                lockSubjects: Boolean(policy.lockSubjects),
+                lockSettings: Boolean(policy.lockSettings),
+                allowClearDay: policy.allowClearDay !== false,
+                allowCardStudio: policy.allowCardStudio !== false,
+                allowAiLab: policy.allowAiLab !== false,
+                allowVoiceAi: policy.allowVoiceAi !== false,
                 readOnlyMode: Boolean(policy.readOnlyMode),
+                ...(effectiveRole !== 'public'
+                  ? {
+                      seatCount: policy.seatCount ?? null,
+                      excludedSeats: policy.excludedSeats ?? null,
+                      managedSubjects: policy.managedSubjects ?? null,
+                      managedWords: policy.managedWords ?? null,
+                    }
+                  : {}),
               },
               role: effectiveRole,
               editable: isEditor && !policy.readOnlyMode,
@@ -1814,7 +1830,10 @@ export function createApp(env = {}) {
                 ? hashClientPin(body.unenrollCode.trim())
                 : org.unenrollCodeHash || '',
             publicWebBoard: body.publicWebBoard !== false,
-            publicWindowDays: Math.max(1, Math.min(30, parseInt(body.publicWindowDays || 7, 10) || 7)),
+            publicWindowDays: Math.max(
+              1,
+              Math.min(30, parseInt(body.publicWindowDays ?? org.publicWindowDays ?? 7, 10) || 7)
+            ),
             defaultTheme: ['light', 'dark', 'christmas'].includes(body.defaultTheme) ? body.defaultTheme : 'light',
           });
 
@@ -2689,20 +2708,33 @@ export function createApp(env = {}) {
           if (!Number.isInteger(ttlSec) || ttlSec < 1 || ttlSec > 604800) fail(400, '指令有效期为 1 秒至 7 天');
           const now = Date.now();
           const expiresAt = now + ttlSec * 1000;
-          const sent = [];
+          const normalizedTargets = [];
           for (const t of targets) {
             const scope = ['global', 'class', 'device'].includes(t?.scope) ? t.scope : '';
             const targetId = scope === 'global' ? '' : String(t?.targetId || '').trim();
             if (!scope || (scope !== 'global' && !targetId)) fail(400, '目标范围无效');
             if (scope === 'class') ensureClassExists(targetId);
             if (scope === 'device' && !db.prepare("SELECT 1 FROM devices WHERE id = ? AND status = 'active'").get(targetId)) fail(404, '目标设备不存在');
-            const id = randomId('cmd');
-            db.prepare('INSERT INTO commands (id, scope, target_id, type, payload_json, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
-              id, scope, targetId, type, JSON.stringify(payload), admin.username, now, expiresAt
-            );
-            const cmdObj = signCommandObject({ id, scope, targetId, type, payload, createdAt: now, expiresAt });
+            normalizedTargets.push({ scope, targetId });
+          }
+          const sent = [];
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            for (const { scope, targetId } of normalizedTargets) {
+              const id = randomId('cmd');
+              db.prepare('INSERT INTO commands (id, scope, target_id, type, payload_json, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+                id, scope, targetId, type, JSON.stringify(payload), admin.username, now, expiresAt
+              );
+              const cmdObj = signCommandObject({ id, scope, targetId, type, payload, createdAt: now, expiresAt });
+              sent.push(cmdObj);
+            }
+            db.exec('COMMIT');
+          } catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+          }
+          for (const cmdObj of sent) {
             events.pushCommand(cmdObj);
-            sent.push(cmdObj);
           }
           addAudit(admin.username, `command.${type}`, `batch:${sent.length}`, { count: sent.length, payload }, ip);
           return sendJson(res, 201, { ok: true, count: sent.length, commands: sent });
@@ -2715,26 +2747,39 @@ export function createApp(env = {}) {
           const text = String(body.text || '').trim().slice(0, 500);
           if (!text) fail(400, '公告内容不能为空');
           const now = Date.now();
-          const created = [];
+          const normalizedTargets = [];
           for (const t of targets) {
             const scope = ['global', 'class', 'device'].includes(t?.scope) ? t.scope : '';
             const targetId = scope === 'global' ? '' : String(t?.targetId || '').trim();
             if (!scope || (scope !== 'global' && !targetId)) fail(400, '目标范围无效');
             if (scope === 'class') ensureClassExists(targetId);
             if (scope === 'device' && !db.prepare("SELECT 1 FROM devices WHERE id = ? AND status != 'revoked'").get(targetId)) fail(404, '目标设备不存在');
-            const id = randomId('ann');
-            db.prepare(
-              `INSERT INTO announcements (id, scope, target_id, text, detail, tone, speed, closable, pinned, enabled, starts_at, ends_at, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            ).run(
-              id, scope, targetId, text, String(body.detail || '').trim().slice(0, 4000),
-              ['info', 'success', 'warning', 'urgent'].includes(body.tone) ? body.tone : 'info',
-              ['slow', 'normal', 'fast'].includes(body.speed) ? body.speed : 'normal',
-              body.closable ? 1 : 0, body.pinned ? 1 : 0, body.enabled === false ? 0 : 1,
-              Number(body.startsAt || 0) || 0, Number(body.endsAt || 0) || 0, now, now
-            );
+            normalizedTargets.push({ scope, targetId });
+          }
+          const created = [];
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            for (const { scope, targetId } of normalizedTargets) {
+              const id = randomId('ann');
+              db.prepare(
+                `INSERT INTO announcements (id, scope, target_id, text, detail, tone, speed, closable, pinned, enabled, starts_at, ends_at, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              ).run(
+                id, scope, targetId, text, String(body.detail || '').trim().slice(0, 4000),
+                ['info', 'success', 'warning', 'urgent'].includes(body.tone) ? body.tone : 'info',
+                ['slow', 'normal', 'fast'].includes(body.speed) ? body.speed : 'normal',
+                body.closable ? 1 : 0, body.pinned ? 1 : 0, body.enabled === false ? 0 : 1,
+                Number(body.startsAt || 0) || 0, Number(body.endsAt || 0) || 0, now, now
+              );
+              created.push(id);
+            }
+            db.exec('COMMIT');
+          } catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+          }
+          for (const { scope, targetId } of normalizedTargets) {
             events.notifyAnnouncementsChanged(scope, targetId);
-            created.push(id);
           }
           addAudit(admin.username, 'announcement.create', `batch:${created.length}`, { count: created.length, text: text.slice(0, 50) }, ip);
           return sendJson(res, 201, { ok: true, count: created.length, ids: created });

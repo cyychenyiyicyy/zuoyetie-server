@@ -697,7 +697,7 @@ export function openDatabase(dataDir, env = {}) {
       unenrollCodeHash: env.UNENROLL_CODE ? hashClientPin(env.UNENROLL_CODE) : '',
       localExitPinHash: env.LOCAL_EXIT_PIN ? hashClientPin(env.LOCAL_EXIT_PIN) : '',
       publicWebBoard: env.PUBLIC_READ === '1',
-      publicRecentDays: Math.max(1, Math.min(30, Number(env.PUBLIC_RECENT_DAYS || 7) || 7)),
+      publicWindowDays: Math.max(1, Math.min(30, Number(env.PUBLIC_RECENT_DAYS || 7) || 7)),
       defaultTheme: 'light',
       createdAt: now,
     });

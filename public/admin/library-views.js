@@ -175,9 +175,20 @@ function renderUpdatesRepo(state) {
                 <option value="off" ${pol.mode === 'off' ? 'selected' : ''}>关闭托管更新</option>
                 <option value="latest" ${pol.mode === 'latest' ? 'selected' : ''}>推送最新版本</option>
                 <option value="pinned" ${pol.mode === 'pinned' ? 'selected' : ''}>锁定指定版本</option>
-                <option value="forced" ${pol.mode === 'forced' ? 'selected' : ''}>强制升级到指定版本</option>
+                <option value="rollback" ${pol.mode === 'rollback' ? 'selected' : ''}>回退至指定版本</option>
               </select>
             </div>
+            <div class="field">
+              <div class="field-label">生效时机</div>
+              <select class="select" name="timing">
+                <option value="startup" ${(pol.timing || 'startup') === 'startup' ? 'selected' : ''}>下次启动时更新</option>
+                <option value="immediate" ${pol.timing === 'immediate' ? 'selected' : ''}>立即强制更新</option>
+                <option value="window" ${pol.timing === 'window' ? 'selected' : ''}>维护窗口内更新</option>
+                <option value="confirm" ${pol.timing === 'confirm' ? 'selected' : ''}>提示教室确认后更新</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid-2">
             <div class="field">
               <div class="field-label">上游版本源</div>
               <select class="select" name="updateSource">
@@ -186,12 +197,12 @@ function renderUpdatesRepo(state) {
                 <option value="auto" ${pol.updateSource === 'auto' ? 'selected' : ''}>自动选择</option>
               </select>
             </div>
-          </div>
-          <div class="grid-2">
             <div class="field">
-              <div class="field-label">目标版本号（固定/强制模式）</div>
+              <div class="field-label">目标版本号（锁定/回退模式）</div>
               <input class="input" name="targetVersion" value="${esc(pol.targetVersion || '')}" placeholder="如 2.1.0" />
             </div>
+          </div>
+          <div class="grid-2">
             <div class="field">
               <div class="field-label">生效范围</div>
               <select class="select" name="scope">
@@ -199,6 +210,7 @@ function renderUpdatesRepo(state) {
                 <option value="classes" ${pol.scope === 'classes' ? 'selected' : ''}>仅指定班级</option>
               </select>
             </div>
+            <div></div>
           </div>
           <div class="field">
             <div class="field-label">指定班级（生效范围为「仅指定班级」时生效）</div>
@@ -303,7 +315,8 @@ function renderUpdatesRepo(state) {
 export function renderSettingsView(state) {
   const org = state.org || {};
   const ai = state.ai || { enabled: false, llmProviders: [], asrProviders: [] };
-  const origin = window.location.origin;
+  const basePath = new URL('../', import.meta.url).pathname.replace(/\/+$/, '');
+  const origin = `${window.location.origin}${basePath}`;
   const invites = state.invites || [];
   const rules = state.provisioningRules || [];
   const audits = state.audits || [];
@@ -462,7 +475,7 @@ export function renderSettingsView(state) {
               </div>
             </div>
             <div class="row-wrap" style="margin-bottom:14px">
-              <a class="btn primary" href="/api/v1/admin/backup" download>下载整库灾备包 (.gz)</a>
+              <a class="btn primary" href="${esc(basePath)}/api/v1/admin/backup" download>下载整库灾备包 (.gz)</a>
               <label class="btn soft" style="cursor:pointer">
                 在线原子恢复备份
                 <input type="file" id="restore-backup-file" accept=".gz,.json" style="display:none" />

@@ -16,6 +16,40 @@ const appEl = document.getElementById('app');
 const modalRoot = document.getElementById('modal-root');
 const snackRoot = document.getElementById('snackbar-root');
 
+// Supports both root `/` and subpath `PUBLIC_BASE_URL` (e.g. `/board/admin/`).
+const BASE_PATH = new URL('../', import.meta.url).pathname.replace(/\/+$/, '');
+const apiUrl = (p) => (p.startsWith('/') ? `${BASE_PATH}${p}` : p);
+
+function formatViewport(vp) {
+  if (!vp) return '—';
+  if (typeof vp === 'string') return vp;
+  if (typeof vp === 'object' && vp.w && vp.h) return `${vp.w}×${vp.h}`;
+  return '—';
+}
+
+function formatCloneAlert(alert) {
+  if (!alert) return '';
+  if (typeof alert === 'string') return alert;
+  if (typeof alert === 'object') {
+    const parts = [];
+    if (alert.anchoredMac && alert.reportedMac) {
+      parts.push(`MAC ${alert.anchoredMac} → ${alert.reportedMac}`);
+    } else if (alert.reportedMac) {
+      parts.push(`MAC ${alert.reportedMac}`);
+    }
+    if (alert.ip) parts.push(`IP ${alert.ip}`);
+    return parts.join(' · ') || '硬件指纹与初次接入不一致';
+  }
+  return String(alert);
+}
+
+function isEditingFormField() {
+  const active = document.activeElement;
+  if (!active || !appEl.contains(active)) return false;
+  const tag = active.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable;
+}
+
 const FILL_SWATCHES = ['#FFFFFF', '#F7FBF8', '#FFFDF4', '#F2F8FF', '#FDF2F8', '#1A231E', '#182436'];
 const ACCENT_SWATCHES = ['#006D40', '#1D62A6', '#B06D22', '#B92C2C', '#6A3BC4', '#0F766E', '#67D9A1'];
 
@@ -85,7 +119,7 @@ async function api(method, path, body, { raw = false } = {}) {
       init.headers['Content-Type'] = 'application/json';
     }
   }
-  const res = await fetch(path, init);
+  const res = await fetch(apiUrl(path), init);
   if (res.status === 401 && !path.includes('/login') && !path.includes('/setup')) {
     state.authed = false;
     stopSse();
@@ -182,7 +216,7 @@ function stopSse() {
 }
 
 let sseRefreshTimer = null;
-function scheduleSseRefresh({ previewOnly = false } = {}) {
+function scheduleSseRefresh({ previewOnly = false, heartbeat = false } = {}) {
   clearTimeout(sseRefreshTimer);
   sseRefreshTimer = setTimeout(async () => {
     if (!state.authed) return;
@@ -192,25 +226,29 @@ function scheduleSseRefresh({ previewOnly = false } = {}) {
         updateSimulatorDom();
       } else {
         await refreshCoreData({ keepDraft: state.draftDirty });
+        // Avoid tearing down DOM while admin is actively typing in forms or modals.
+        if (heartbeat && (isEditingFormField() || modalRoot.innerHTML.trim() !== '')) {
+          return;
+        }
         render();
       }
     } catch {
       // ignore transient
     }
-  }, 400);
+  }, heartbeat ? 900 : 400);
 }
 
 function startSse() {
   stopSse();
   try {
-    const es = new EventSource('/api/v1/admin/events');
+    const es = new EventSource(apiUrl('/api/v1/admin/events'));
     state.sse = es;
     es.addEventListener('connected', () => {
       state.sseLive = true;
       const dot = document.querySelector('.sse-dot');
       if (dot) dot.classList.add('live');
     });
-    es.addEventListener('device_heartbeat', () => scheduleSseRefresh());
+    es.addEventListener('device_heartbeat', () => scheduleSseRefresh({ heartbeat: true }));
     es.addEventListener('homework', () => scheduleSseRefresh({ previewOnly: true }));
     es.addEventListener('pairings', () => scheduleSseRefresh());
     es.addEventListener('themes', () => scheduleSseRefresh());
@@ -1213,7 +1251,7 @@ function renderInspectorDetail() {
         ${
           d.cloneAlert
             ? `<div class="pending-banner" style="margin-bottom:10px;background:#fee2e2;border-color:#fecaca">
-                 <div style="font-size:12px;font-weight:700;color:#991b1b">检测到硬件指纹变动：${esc(d.cloneAlert)}</div>
+                 <div style="font-size:12px;font-weight:700;color:#991b1b">检测到硬件指纹变动：${esc(formatCloneAlert(d.cloneAlert))}</div>
                  <button type="button" class="btn xs danger" style="margin-top:6px" data-clear-clone="${esc(d.id)}">确认并清除告警</button>
                </div>`
             : ''
@@ -1232,8 +1270,8 @@ function renderInspectorDetail() {
           </div>
           <div class="muted mono" style="font-size:11.5px;line-height:1.7;margin-bottom:10px">
             版本：${esc(d.appVersion || '未知')} · 系统：${esc(d.platform || '—')}<br/>
-            IP：${esc(d.lastIp || '—')} · MAC：${esc(d.macAddress || '—')}<br/>
-            当前画面：${esc(d.meta?.theme || '默认')} / ${esc(d.meta?.viewport || '—')}
+            IP：${esc(d.ip || d.lastIp || '—')} · MAC：${esc(d.macAddress || '—')}<br/>
+            当前画面：${esc(d.meta?.theme || '默认')} / ${esc(formatViewport(d.meta?.viewport))}
           </div>
           <div class="row-between">
             <button type="button" class="btn sm danger" data-revoke-device="${esc(d.id)}">解绑设备</button>
@@ -1406,7 +1444,7 @@ function renderShell() {
 
         <div class="topbar-right">
           ${pendingCount > 0 ? `<button type="button" class="btn sm soft" data-nav="workbench">待审批设备 (${pendingCount})</button>` : ''}
-          <a class="btn sm ghost" href="/" target="_blank" rel="noopener">网页看板</a>
+          <a class="btn sm ghost" href="${esc(BASE_PATH || '/')}" target="_blank" rel="noopener">网页看板</a>
           <button type="button" class="btn sm ghost" data-action="logout">退出</button>
         </div>
       </header>
@@ -1682,7 +1720,7 @@ function openNewClassModal() {
 }
 
 function openEnrollGuideModal() {
-  const origin = window.location.origin;
+  const origin = `${window.location.origin}${BASE_PATH}`;
   openModal(
     '接入教室新设备',
     `<div class="field">
@@ -1718,7 +1756,7 @@ async function openPolicyHistoryModal() {
                   <div><strong>v${h.version}</strong> · <span class="muted">${esc(h.actor || 'admin')}</span> ${h.note ? `· ${esc(h.note)}` : ''}</div>
                   <button type="button" class="btn xs soft" data-rollback-id="${esc(h.id)}">回滚到此版</button>
                 </div>
-                <div class="muted mono" style="font-size:11px;word-break:break-all">${esc(JSON.stringify(h.policy || {}))}</div>
+                <div class="muted mono" style="font-size:11px;word-break:break-all">${esc(JSON.stringify(h.patch || h.policy || {}))}</div>
               </div>`
             )
             .join('')
@@ -1744,10 +1782,13 @@ function openSplashModal() {
   const form = document.getElementById('settings-editor');
   const fileIn = form.querySelector('input[type="file"]');
   const previewImg = document.getElementById('splash-preview-img');
+  let previewUrl = '';
   fileIn.addEventListener('change', () => {
     const f = fileIn.files?.[0];
     if (!f) return;
-    previewImg.src = URL.createObjectURL(f);
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = URL.createObjectURL(f);
+    previewImg.src = previewUrl;
     previewImg.style.display = 'block';
   });
   form.addEventListener('submit', async (e) => {
@@ -1758,6 +1799,10 @@ function openSplashModal() {
       const buf = await f.arrayBuffer();
       await api('PUT', '/api/v1/admin/splash', buf, { raw: true });
       state.splashEnabled = true;
+      if (previewUrl) {
+        URL.revokeObjectURL(previewUrl);
+        previewUrl = '';
+      }
       closeModal();
       render();
       snack('开屏图已更新', 'ok');
@@ -2324,10 +2369,12 @@ appEl.addEventListener('click', async (e) => {
     const tid = expTh.dataset.exportTheme;
     await ensureThemePackLoaded(tid);
     const blob = new Blob([JSON.stringify(state.themePacks[tid], null, 2)], { type: 'application/json' });
+    const objUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = objUrl;
     a.download = `${tid}.zytheme`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
     return;
   }
   const delTh = e.target.closest('[data-del-theme]');
@@ -2768,6 +2815,7 @@ appEl.addEventListener('submit', async (e) => {
       const targetClassIds = fd.getAll('targetClassIds').map(String);
       await api('PUT', '/api/v1/admin/updates/policy', {
         mode: String(fd.get('mode') || 'off'),
+        timing: String(fd.get('timing') || 'startup'),
         updateSource: String(fd.get('updateSource') || 'gitee'),
         targetVersion: String(fd.get('targetVersion') || '').trim(),
         scope: String(fd.get('scope') || 'global'),

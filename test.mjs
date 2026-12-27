@@ -1543,3 +1543,101 @@ test('v3 central upgrades: theme packs, .ztp zip plugins, batch targets, live pr
   const rawBuf = Buffer.from(await brRes.arrayBuffer());
   assert.ok(rawBuf.length > 0);
 });
+
+test('v3 regressions: theme specificity precedence, ETag on in-place pack edit, policy locks, atomic batch & PUBLIC_RECENT_DAYS', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'zyt-v3-reg-'));
+  const base = await startServer(t, { DATA_DIR: dir, PUBLIC_RECENT_DAYS: '12' });
+
+  const setupRes = await fetch(base + '/api/v1/admin/setup', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      orgName: '回归测试中学',
+      username: 'admin',
+      password: 'strong-password-2026',
+    }),
+  });
+  assert.equal(setupRes.status, 200);
+  const cookie = setupRes.headers.get('set-cookie').split(';')[0];
+  const adminCall = async (method, path, body) => {
+    const res = await fetch(base + path, {
+      method,
+      headers: { Cookie: cookie, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, json: await res.json().catch(() => null), headers: res.headers };
+  };
+
+  // 1. PUBLIC_RECENT_DAYS populates org.publicWindowDays
+  const orgRes = await adminCall('GET', '/api/v1/admin/org');
+  assert.equal(orgRes.status, 200);
+  assert.equal(orgRes.json.publicWindowDays, 12);
+
+  // Create class
+  const c1 = (await adminCall('POST', '/api/v1/admin/classes', { name: '高二3班', publicRead: true })).json;
+
+  // 2. Upload two themes: class-level applied earlier, global applied later -> class must STILL win!
+  const packClass = {
+    schema: 1, id: 'cls_emerald', name: '班级翡翠', version: '1.0.0', base: 'light',
+    colors: { surface: '#eef8f2', primary: '#0a7a48' },
+  };
+  const packGlobal = {
+    schema: 1, id: 'glb_ocean', name: '全校海洋', version: '1.0.0', base: 'light',
+    colors: { surface: '#eef4fb', primary: '#1b5da8' },
+  };
+  assert.equal((await adminCall('POST', '/api/v1/admin/themes', { pack: packClass })).status, 201);
+  assert.equal((await adminCall('POST', '/api/v1/admin/themes/cls_emerald/assign-targets', {
+    targets: [{ scope: 'class', targetId: c1.id }], mode: 'apply',
+  })).status, 200);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal((await adminCall('POST', '/api/v1/admin/themes', { pack: packGlobal })).status, 201);
+  assert.equal((await adminCall('POST', '/api/v1/admin/themes/glb_ocean/assign-targets', {
+    targets: [{ scope: 'global' }], mode: 'apply',
+  })).status, 200);
+
+  // Also set policy locks & seatCount
+  assert.equal((await adminCall('PUT', `/api/v1/admin/policies?scope=class&targetId=${encodeURIComponent(c1.id)}`, {
+    lockScale: true, allowClearDay: false, seatCount: 46, excludedSeats: [10],
+  })).status, 200);
+
+  // Unlock with editCode so authenticated policy fields (seatCount/excludedSeats) are returned
+  const unlock = await fetch(base + '/api/v1/public/unlock-by-code', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code: c1.editCode }),
+  });
+  assert.equal(unlock.status, 200);
+  const { token } = await unlock.json();
+
+  const b1 = await fetch(base + `/api/v1/public/classes/${c1.id}/board`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(b1.status, 200);
+  const etag1 = b1.headers.get('etag');
+  const b1Json = await b1.json();
+  assert.equal(b1Json.policy.theme, 'cls_emerald', 'class theme assignment must beat global');
+  assert.equal(b1Json.policy.lockScale, true);
+  assert.equal(b1Json.policy.allowClearDay, false);
+  assert.equal(b1Json.policy.seatCount, 46);
+  assert.deepEqual(b1Json.policy.excludedSeats, [10]);
+
+  // 3. Edit cls_emerald in-place with SAME version -> ETag must change (no stale 304!)
+  const editedPack = { ...packClass, colors: { surface: '#fff6e8', primary: '#b45a27' } };
+  assert.equal((await adminCall('POST', '/api/v1/admin/themes', { pack: editedPack })).status, 201);
+  const b2 = await fetch(base + `/api/v1/public/classes/${c1.id}/board`, {
+    headers: { Authorization: `Bearer ${token}`, 'If-None-Match': etag1 },
+  });
+  assert.equal(b2.status, 200, 'in-place theme pack edit must invalidate ETag');
+  const b2Json = await b2.json();
+  assert.equal(b2Json.themePack.colors.primary, '#b45a27');
+
+  // 4. Atomic batch announcements: invalid target #2 rolls back target #1
+  const beforeAnns = (await adminCall('GET', '/api/v1/admin/announcements')).json.length;
+  const badBatch = await adminCall('POST', '/api/v1/admin/announcements/batch', {
+    targets: [{ scope: 'class', targetId: c1.id }, { scope: 'class', targetId: 'nonexistent-cls' }],
+    text: '原子性测试公告',
+  });
+  assert.equal(badBatch.status, 404);
+  const afterAnns = (await adminCall('GET', '/api/v1/admin/announcements')).json.length;
+  assert.equal(afterAnns, beforeAnns, 'failed batch announcement must not commit partial rows');
+});

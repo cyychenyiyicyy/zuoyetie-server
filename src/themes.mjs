@@ -449,21 +449,40 @@ export function createThemeService(store, events) {
     if (!Array.isArray(targets) || targets.length === 0) throw httpError(400, '请至少选择一个分发目标');
     const now = Date.now();
     const cleanMode = ['install', 'apply', 'lock', 'remove'].includes(mode) ? mode : 'install';
+    const normalizedTargets = [];
+    for (const t of targets) {
+      const scope = ['global', 'class', 'device'].includes(t?.scope) ? t.scope : '';
+      const targetId = scope === 'global' ? '' : String(t?.targetId || '').trim();
+      if (!scope || (scope !== 'global' && !targetId)) throw httpError(400, '目标范围无效');
+      if (scope === 'class' && !db.prepare('SELECT 1 FROM classes WHERE id = ? AND archived = 0').get(targetId)) {
+        throw httpError(404, '目标班级不存在');
+      }
+      if (scope === 'device' && !db.prepare("SELECT 1 FROM devices WHERE id = ? AND status != 'revoked'").get(targetId)) {
+        throw httpError(404, '目标设备不存在');
+      }
+      normalizedTargets.push({ scope, targetId });
+    }
     const delStmt = db.prepare('DELETE FROM theme_assignments WHERE theme_id = ? AND scope = ? AND target_id = ?');
     const upsStmt = db.prepare(
       `INSERT INTO theme_assignments (theme_id, scope, target_id, mode, updated_at)
        VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(theme_id, scope, target_id) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at`
     );
-    for (const t of targets) {
-      const scope = ['global', 'class', 'device'].includes(t?.scope) ? t.scope : '';
-      const targetId = scope === 'global' ? '' : String(t?.targetId || '').trim();
-      if (!scope || (scope !== 'global' && !targetId)) throw httpError(400, '目标范围无效');
-      if (cleanMode === 'remove') {
-        delStmt.run(themeId, scope, targetId);
-      } else {
-        upsStmt.run(themeId, scope, targetId, cleanMode, now);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const { scope, targetId } of normalizedTargets) {
+        if (cleanMode === 'remove') {
+          delStmt.run(themeId, scope, targetId);
+        } else {
+          upsStmt.run(themeId, scope, targetId, cleanMode, now);
+        }
       }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    for (const { scope, targetId } of normalizedTargets) {
       events.notifyThemesChanged(scope, targetId);
     }
     return getThemeById(themeId);
@@ -473,9 +492,12 @@ export function createThemeService(store, events) {
     return OFFICIAL_STARTER_THEMES.map((pack) => saveThemePack(pack, { isOfficial: true }));
   }
 
+  const SCOPE_RANK = { device: 3, class: 2, global: 1 };
+  const MODE_RANK = { lock: 3, apply: 2, install: 1 };
+
   function resolveForDevice({ classId = '', deviceId = '' } = {}) {
     const all = listThemes();
-    const out = [];
+    const ranked = [];
     for (const t of all) {
       const globalA = t.assignments.find((a) => a.scope === 'global');
       const classA = classId ? t.assignments.find((a) => a.scope === 'class' && a.targetId === classId) : null;
@@ -492,30 +514,52 @@ export function createThemeService(store, events) {
         mode: effective.mode,
         downloadUrl: `/api/v1/device/themes/${encodeURIComponent(t.id)}/pack`,
       };
-      out.push({ ...directive, signature: signing.sign('theme:v2:' + JSON.stringify(directive)) });
+      ranked.push({
+        scopeRank: SCOPE_RANK[effective.scope] || 0,
+        modeRank: MODE_RANK[effective.mode] || 0,
+        updatedAt: t.updatedAt || 0,
+        item: { ...directive, signature: signing.sign('theme:v2:' + JSON.stringify(directive)) },
+      });
     }
-    return out;
+    ranked.sort(
+      (a, b) =>
+        b.scopeRank - a.scopeRank ||
+        b.modeRank - a.modeRank ||
+        b.updatedAt - a.updatedAt
+    );
+    return ranked.map((r) => r.item);
   }
 
   function resolveForClass(classId = '') {
     const all = listThemes();
-    const out = [];
+    const ranked = [];
     for (const t of all) {
       const globalA = t.assignments.find((a) => a.scope === 'global');
       const classA = classId ? t.assignments.find((a) => a.scope === 'class' && a.targetId === classId) : null;
       const effective = classA || globalA;
       if (!effective) continue;
-      out.push({
-        id: t.id,
-        name: t.name,
-        version: t.version,
-        base: t.base,
-        sha256: t.sha256,
-        mode: effective.mode,
-        downloadUrl: `/api/v1/public/themes/${encodeURIComponent(t.id)}/pack`,
+      ranked.push({
+        scopeRank: SCOPE_RANK[effective.scope] || 0,
+        modeRank: MODE_RANK[effective.mode] || 0,
+        updatedAt: t.updatedAt || 0,
+        item: {
+          id: t.id,
+          name: t.name,
+          version: t.version,
+          base: t.base,
+          sha256: t.sha256,
+          mode: effective.mode,
+          downloadUrl: `/api/v1/public/themes/${encodeURIComponent(t.id)}/pack`,
+        },
       });
     }
-    return out;
+    ranked.sort(
+      (a, b) =>
+        b.scopeRank - a.scopeRank ||
+        b.modeRank - a.modeRank ||
+        b.updatedAt - a.updatedAt
+    );
+    return ranked.map((r) => r.item);
   }
 
   return {
