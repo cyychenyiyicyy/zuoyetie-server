@@ -7,7 +7,8 @@
   <title>作业帖集控中心</title>
   <link rel="icon" type="image/svg+xml" href="./brand.svg" />
   <link rel="apple-touch-icon" href="./logo.png" />
-  <link rel="stylesheet" href="./styles.css?v=4" />
+  <link rel="stylesheet" href="./styles.css?v=206" />
+  <link rel="stylesheet" href="./settings.css?v=206" />
 </head>
 <body>
   <div id="app">
@@ -15,12 +16,14 @@
       <div class="boot-card">
         <img class="brand-logo lg" src="./brand.svg" alt="作业帖" />
         <div class="boot-title">作业帖集控中心</div>
-        <div class="boot-sub">正在连接集控服务…</div>
+        <progress id="admin-meter" aria-label="后台加载阶段" max="5" value="1"></progress>
+        <div class="boot-sub" role="status"><span id="admin-step">正在加载管理资源</span><span id="admin-count">1 / 5</span></div>
+        <a id="admin-retry" href="./" hidden>重新加载</a>
       </div>
     </div>
   </div>
   <div id="modal-root"></div>
   <div id="snackbar-root" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=4"></script>
+  <script type="module" src="./app.js?v=206"></script>
 </body>
 </html>

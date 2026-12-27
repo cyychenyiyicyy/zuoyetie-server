@@ -24,11 +24,10 @@ export function renderLibraryView(state) {
           <div class="sub-tabs" role="tablist">
             <button type="button" class="sub-tab ${sub === 'themes' ? 'active' : ''}" data-lib-tab="themes">主题包 (.zytheme)</button>
             <button type="button" class="sub-tab ${sub === 'plugins' ? 'active' : ''}" data-lib-tab="plugins">插件包 (.ztp / JSON)</button>
-            <button type="button" class="sub-tab ${sub === 'updates' ? 'active' : ''}" data-lib-tab="updates">客户端版本与更新</button>
           </div>
-          <div class="muted" style="font-size:12.5px">在「控制中心」选中班级或设备后，可一键将这里的主题与插件下发到目标</div>
+          <div class="muted" style="font-size:12.5px">在「主题与插件」中分配给当前范围</div>
         </div>
-        ${sub === 'themes' ? renderThemesRepo(state) : sub === 'plugins' ? renderPluginsRepo(state) : renderUpdatesRepo(state)}
+        ${sub === 'themes' ? renderThemesRepo(state) : renderPluginsRepo(state)}
       </div>
     </div>`;
 }
@@ -150,117 +149,11 @@ function renderPluginsRepo(state) {
     </div>`;
 }
 
-function renderUpdatesRepo(state) {
-  const upd = state.updates || { policy: {}, releases: [] };
-  const pol = upd.policy || {};
-  const releases = upd.releases || [];
-  const classes = state.classes || [];
-  const selectedClassIds = new Set(pol.targetClassIds || []);
-
+export function packageManager(state) {
+  const releases = state.updates.releases;
   return `
-    <div class="settings-grid">
       <div class="card">
-        <div class="card-head">
-          <div>
-            <div class="card-title">版本下发策略</div>
-            <div class="card-sub">控制全校或指定班级的客户端升级方式，支持 Gitee 国内源镜像</div>
-          </div>
-          <button type="button" class="btn soft" data-action="sync-releases">立即同步版本</button>
-        </div>
-        <form id="update-policy-form">
-          <div class="grid-2">
-            <div class="field">
-              <div class="field-label">更新模式</div>
-              <select class="select" name="mode">
-                <option value="off" ${pol.mode === 'off' ? 'selected' : ''}>关闭托管更新</option>
-                <option value="latest" ${pol.mode === 'latest' ? 'selected' : ''}>推送最新版本</option>
-                <option value="pinned" ${pol.mode === 'pinned' ? 'selected' : ''}>锁定指定版本</option>
-                <option value="rollback" ${pol.mode === 'rollback' ? 'selected' : ''}>回退至指定版本</option>
-              </select>
-            </div>
-            <div class="field">
-              <div class="field-label">生效时机</div>
-              <select class="select" name="timing">
-                <option value="immediate" ${pol.timing === 'immediate' ? 'selected' : ''}>立即重启更新（下载后无需等待无人操作）</option>
-                <option value="idle" ${pol.timing === 'idle' ? 'selected' : ''}>空闲时自动重启（无人操作约 2 分钟后）</option>
-                <option value="window" ${pol.timing === 'window' ? 'selected' : ''}>维护窗口内无人自动重启</option>
-                <option value="startup" ${(pol.timing || 'startup') === 'startup' ? 'selected' : ''}>下次启动时自动更新</option>
-                <option value="confirm" ${pol.timing === 'confirm' ? 'selected' : ''}>提示教室确认后更新</option>
-              </select>
-            </div>
-          </div>
-          <div class="grid-2">
-            <div class="field">
-              <div class="field-label">维护窗口开始（维护窗口模式生效）</div>
-              <input class="input" type="time" name="windowStart" value="${esc(pol.windowStart || '18:00')}" />
-            </div>
-            <div class="field">
-              <div class="field-label">维护窗口结束（可跨夜，如 18:00–07:00）</div>
-              <input class="input" type="time" name="windowEnd" value="${esc(pol.windowEnd || '07:00')}" />
-            </div>
-          </div>
-          <div class="grid-2">
-            <div class="field">
-              <div class="field-label">上游版本源</div>
-              <select class="select" name="updateSource">
-                <option value="gitee" ${(pol.updateSource || 'gitee') === 'gitee' ? 'selected' : ''}>Gitee 国内加速源（推荐）</option>
-                <option value="github" ${pol.updateSource === 'github' ? 'selected' : ''}>GitHub Releases</option>
-                <option value="auto" ${pol.updateSource === 'auto' ? 'selected' : ''}>自动选择</option>
-              </select>
-            </div>
-            <div class="field">
-              <div class="field-label">目标版本号（锁定/回退模式）</div>
-              <input class="input" name="targetVersion" value="${esc(pol.targetVersion || '')}" placeholder="如 2.1.0" />
-            </div>
-          </div>
-          <div class="grid-2">
-            <div class="field">
-              <div class="field-label">生效范围</div>
-              <select class="select" name="scope">
-                <option value="global" ${pol.scope === 'global' ? 'selected' : ''}>全校所有设备</option>
-                <option value="classes" ${pol.scope === 'classes' ? 'selected' : ''}>仅指定班级</option>
-              </select>
-            </div>
-            <div></div>
-          </div>
-          <div class="field">
-            <div class="field-label">指定班级（生效范围为「仅指定班级」时生效）</div>
-            <div class="chip-bar">
-              ${classes
-                .map(
-                  (c) => `
-                  <label class="choice-chip ${selectedClassIds.has(c.id) ? 'active' : ''}" style="display:inline-flex;align-items:center;gap:5px">
-                    <input type="checkbox" name="targetClassIds" value="${esc(c.id)}" ${selectedClassIds.has(c.id) ? 'checked' : ''} style="accent-color:#fff" />
-                    ${esc(c.name)}
-                  </label>`
-                )
-                .join('')}
-            </div>
-          </div>
-          <div class="field">
-            <label class="switch-row">
-              <div class="switch-info">
-                <div class="switch-title">允许教室跳过此版本</div>
-                <div class="switch-desc">仅在「提示教室确认后更新」模式生效；静默更新后桌面端均提供一键立即重启按钮</div>
-              </div>
-              <span class="switch"><input type="checkbox" name="allowSkip" ${pol.allowSkip ? 'checked' : ''} /><span class="switch-track"></span></span>
-            </label>
-          </div>
-          <div class="row-wrap">
-            <button type="submit" class="btn primary">保存更新策略</button>
-            <button type="button" class="btn soft" data-action="save-and-restart-update">保存并立即重启在线设备</button>
-            <button type="button" class="btn" data-action="push-restart-update">仅下发立即重启指令</button>
-          </div>
-        </form>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <div class="card-title">本地上传离线安装包</div>
-            <div class="card-sub">无外网环境下可直接上传 Windows/Linux/macOS/Android 安装包供教室内网下载</div>
-          </div>
-        </div>
+        <div class="card-title">上传离线安装包</div>
         <form id="upload-update-form">
           <div class="grid-2">
             <div class="field">
@@ -284,8 +177,6 @@ function renderUpdatesRepo(state) {
           <button type="submit" class="btn soft">上传并签名托管</button>
         </form>
       </div>
-    </div>
-
     <div class="card">
       <div class="card-head">
         <div>
@@ -296,7 +187,6 @@ function renderUpdatesRepo(state) {
       ${
         releases.length
           ? releases
-              .slice(0, 8)
               .map(
                 (r) => `
               <div class="assign-item">
@@ -327,9 +217,65 @@ function renderUpdatesRepo(state) {
     </div>`;
 }
 
+export function renderAiView({ ai }) {
+  return `
+  <div class="card">
+    <div class="card-head">
+      <div>
+        <div class="card-title">集中 AI 代理网关</div>
+        <div class="card-sub">统一托管大模型与语音识别线路，教室端免填 API Key</div>
+      </div>
+      <button type="button" class="btn sm soft" data-action="save-ai-toggle">${ai.enabled ? '已启用 · 点此停用' : '已停用 · 点此启用'}</button>
+    </div>
+    <div class="field">
+      <div class="field-label">
+        <span>大模型对话线路 (LLM)</span>
+        <button type="button" class="btn xs soft" data-provider="llmProviders">+ 添加线路</button>
+      </div>
+      ${
+        (ai.llmProviders || []).length
+          ? ai.llmProviders
+              .map(
+                (p, idx) => `
+                <div class="assign-item" style="margin-top:6px">
+                  <div class="row-between">
+                    <div><strong>${esc(p.name)}</strong> <span class="muted mono" style="font-size:11.5px">${esc(p.model)}</span></div>
+                    <button type="button" class="btn xs danger" data-remove-provider="llmProviders" data-idx="${idx}">移除</button>
+                  </div>
+                  <div class="muted mono" style="font-size:11.5px">${esc(p.baseUrl)} · ${p.hasApiKey ? '密钥已安全保存' : '未填密钥'}</div>
+                </div>`
+              )
+              .join('')
+          : `<div class="muted" style="font-size:12.5px">暂未配置 LLM 线路</div>`
+      }
+    </div>
+    <div class="field" style="margin-top:12px">
+      <div class="field-label">
+        <span>语音识别线路 (ASR)</span>
+        <button type="button" class="btn xs soft" data-provider="asrProviders">+ 添加线路</button>
+      </div>
+      ${
+        (ai.asrProviders || []).length
+          ? ai.asrProviders
+              .map(
+                (p, idx) => `
+                <div class="assign-item" style="margin-top:6px">
+                  <div class="row-between">
+                    <div><strong>${esc(p.name)}</strong> <span class="muted mono" style="font-size:11.5px">${esc(p.model)}</span></div>
+                    <button type="button" class="btn xs danger" data-remove-provider="asrProviders" data-idx="${idx}">移除</button>
+                  </div>
+                  <div class="muted mono" style="font-size:11.5px">${esc(p.baseUrl)}</div>
+                </div>`
+              )
+              .join('')
+          : `<div class="muted" style="font-size:12.5px">暂未配置 ASR 语音线路</div>`
+      }
+    </div>
+  </div>`;
+}
+
 export function renderSettingsView(state) {
   const org = state.org || {};
-  const ai = state.ai || { enabled: false, llmProviders: [], asrProviders: [] };
   const basePath = new URL('../', import.meta.url).pathname.replace(/\/+$/, '');
   const origin = `${window.location.origin}${basePath}`;
   const invites = state.invites || [];
@@ -374,69 +320,21 @@ export function renderSettingsView(state) {
                 <div class="field-label">全局解绑口令（留空保持不变）</div>
                 <input class="input" name="unenrollCode" placeholder="${org.hasUnenrollCode ? '已设置（输入新口令可覆盖）' : '未设置'}" />
               </div>
+              <div class="splash-settings">
+                ${['landscape','portrait'].map((key,i)=>`
+                  <div>
+                    <strong>${i?'竖版开屏':'横版开屏'}</strong>
+                    ${state.splash?.[key] ? `<img alt="开屏图预览" src="${esc(basePath)}/api/v1/public/splash?orientation=${key}"/>` : '<small>未设置 · 自动沿用另一方向</small>'}
+                    <div class="row">
+                      <button type="button" class="btn sm" id="edit-splash${i?'-portrait':''}" data-splash="${key}">${state.splash?.[key]?'更换图片':'上传图片'}</button>
+                      ${state.splash?.[key] ? `<button type="button" class="btn ghost sm" id="reset-splash${i?'-portrait':''}" data-reset-splash="${key}">移除</button>` : ''}
+                    </div>
+                  </div>`).join('')}
+              </div>
               <div class="row-between" style="margin-top:12px">
-                <div class="row">
-                  <button type="button" class="btn soft" id="edit-splash">配置开屏图</button>
-                  ${state.splashEnabled ? `<button type="button" class="btn danger" id="reset-splash">恢复默认开屏</button>` : ''}
-                </div>
                 <button type="submit" class="btn primary">保存学校设置</button>
               </div>
             </form>
-          </div>
-
-          <!-- 2. Centralized AI Proxy -->
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <div class="card-title">集中 AI 代理网关</div>
-                <div class="card-sub">统一托管大模型与语音识别线路，教室端免填 API Key</div>
-              </div>
-              <button type="button" class="btn sm soft" data-action="save-ai-toggle">${ai.enabled ? '已启用 · 点此停用' : '已停用 · 点此启用'}</button>
-            </div>
-            <div class="field">
-              <div class="field-label">
-                <span>大模型对话线路 (LLM)</span>
-                <button type="button" class="btn xs soft" data-provider="llmProviders">+ 添加线路</button>
-              </div>
-              ${
-                (ai.llmProviders || []).length
-                  ? ai.llmProviders
-                      .map(
-                        (p, idx) => `
-                        <div class="assign-item" style="margin-top:6px">
-                          <div class="row-between">
-                            <div><strong>${esc(p.name)}</strong> <span class="muted mono" style="font-size:11.5px">${esc(p.model)}</span></div>
-                            <button type="button" class="btn xs danger" data-remove-provider="llmProviders" data-idx="${idx}">移除</button>
-                          </div>
-                          <div class="muted mono" style="font-size:11.5px">${esc(p.baseUrl)} · ${p.hasApiKey ? '密钥已安全保存' : '未填密钥'}</div>
-                        </div>`
-                      )
-                      .join('')
-                  : `<div class="muted" style="font-size:12.5px">暂未配置 LLM 线路</div>`
-              }
-            </div>
-            <div class="field" style="margin-top:12px">
-              <div class="field-label">
-                <span>语音识别线路 (ASR)</span>
-                <button type="button" class="btn xs soft" data-provider="asrProviders">+ 添加线路</button>
-              </div>
-              ${
-                (ai.asrProviders || []).length
-                  ? ai.asrProviders
-                      .map(
-                        (p, idx) => `
-                        <div class="assign-item" style="margin-top:6px">
-                          <div class="row-between">
-                            <div><strong>${esc(p.name)}</strong> <span class="muted mono" style="font-size:11.5px">${esc(p.model)}</span></div>
-                            <button type="button" class="btn xs danger" data-remove-provider="asrProviders" data-idx="${idx}">移除</button>
-                          </div>
-                          <div class="muted mono" style="font-size:11.5px">${esc(p.baseUrl)}</div>
-                        </div>`
-                      )
-                      .join('')
-                  : `<div class="muted" style="font-size:12.5px">暂未配置 ASR 语音线路</div>`
-              }
-            </div>
           </div>
 
           <!-- 3. Installers, Invites & Zero-Touch Provisioning -->

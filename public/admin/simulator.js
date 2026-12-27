@@ -60,27 +60,6 @@ export const BUILTIN_THEMES = [
   },
 ];
 
-export const CARD_PRESETS = {
-  '': { label: '跟随主题', style: null },
-  classic_green: {
-    label: '浅绿',
-    style: { radius: 20, border: 1, shadow: 10, padding: 1.02, gap: 1.05, fill: '#F7FBF8', accent: '#1F7A4C', stripe: true, divider: true },
-  },
-  warm_paper: {
-    label: '米白',
-    style: { radius: 18, border: 1, shadow: 9, padding: 1.04, gap: 1.1, fill: '#FFFBF2', accent: '#B06D22', stripe: false, divider: true },
-  },
-  ocean_blue: {
-    label: '浅蓝',
-    style: { radius: 22, border: 1, shadow: 12, padding: 1.04, gap: 1.08, fill: '#F2F8FF', accent: '#1D62A6', stripe: true, divider: true },
-  },
-  holiday_christmas: {
-    label: '节日红',
-    style: { radius: 24, border: 1.5, shadow: 14, padding: 1.05, gap: 1.1, fill: '#FFF7F4', accent: '#C62828', stripe: true, divider: true, caption: '节日快乐 · 认真完成作业' },
-  },
-  custom: { label: '自定义', style: null },
-};
-
 export function esc(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
@@ -88,25 +67,6 @@ export function esc(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-}
-
-export function argbToHex(val, fallback = '') {
-  if (typeof val === 'string' && /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(val.trim())) {
-    const clean = val.trim();
-    return clean.length === 9 ? '#' + clean.slice(3) : clean.toUpperCase();
-  }
-  if (typeof val === 'number' && Number.isFinite(val)) {
-    const rgb = (val >>> 0) & 0xffffff;
-    return '#' + rgb.toString(16).padStart(6, '0').toUpperCase();
-  }
-  return fallback;
-}
-
-export function hexToArgbInt(hex) {
-  if (typeof hex !== 'string') return null;
-  const clean = hex.trim();
-  if (!/^#[0-9a-fA-F]{6}$/.test(clean)) return null;
-  return (0xff000000 | parseInt(clean.slice(1), 16)) >>> 0;
 }
 
 export function resolveThemeObject(themeId, themePackMap) {
@@ -123,41 +83,4 @@ export function resolveThemeObject(themeId, themePackMap) {
     };
   }
   return BUILTIN_THEMES.find((t) => t.id === themeId) || BUILTIN_THEMES[0];
-}
-
-export function resolveCardVisual(policy, themeObj) {
-  const baseCard = {
-    radius: 18,
-    border: 1,
-    shadow: 10,
-    padding: 1,
-    gap: 1,
-    fill: '',
-    accent: '',
-    ink: '',
-    stripe: true,
-    divider: true,
-    caption: '',
-    parts: {},
-    ...(themeObj?.card || {}),
-  };
-  const presetId = policy?.cardStylePreset || '';
-  if (presetId && presetId !== 'custom' && CARD_PRESETS[presetId]?.style) {
-    Object.assign(baseCard, CARD_PRESETS[presetId].style);
-  }
-  if (presetId === 'custom' && policy?.cardStyleCustom && typeof policy.cardStyleCustom === 'object') {
-    const c = policy.cardStyleCustom;
-    if (c.radius != null) baseCard.radius = Number(c.radius);
-    if (c.border != null) baseCard.border = Number(c.border);
-    if (c.shadow != null) baseCard.shadow = Number(c.shadow);
-    if (c.padding != null) baseCard.padding = Number(c.padding);
-    if (c.gap != null) baseCard.gap = Number(c.gap);
-    if (c.stripe != null) baseCard.stripe = Boolean(c.stripe);
-    if (c.divider != null) baseCard.divider = Boolean(c.divider);
-    if (c.caption != null) baseCard.caption = String(c.caption);
-    if (c.fill != null) baseCard.fill = argbToHex(c.fill, baseCard.fill);
-    if (c.accent != null) baseCard.accent = argbToHex(c.accent, baseCard.accent);
-    if (c.parts && typeof c.parts === 'object') baseCard.parts = c.parts;
-  }
-  return baseCard;
 }

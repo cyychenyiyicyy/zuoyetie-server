@@ -206,7 +206,7 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   // M7: /health must NOT leak orgName, classCount or onlineDevices
   const health = await (await fetch(base + '/health')).json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, '2.0.5');
+  assert.equal(health.version, '2.0.6');
   assert.equal(health.mode, 'central-control');
   assert.equal(health.classCount, undefined);
   assert.equal(health.orgName, undefined);
@@ -1708,4 +1708,115 @@ test('v3 regressions: theme specificity precedence, ETag on in-place pack edit, 
     (devState.pendingCommands || []).some((c) => c.type === 'restart_update' && c.signature),
     'device must receive signed restart_update command in pendingCommands'
   );
+});
+
+test('on-demand caching shares the fetch with policy warmup and concurrent HTTP Range / HEAD requests', async t => {
+  const { createUpdateService } = await import('./src/updates.mjs');
+  const { createServer } = await import('node:http');
+  const store = openDatabase(mkdtempSync(join(tmpdir(), 'zyt-on-demand-')));
+  t.after(() => store.close());
+  const bytes = Buffer.from('installer-data');
+  const sha = createHash('sha256').update(bytes).digest('hex');
+  const url = 'https://gitee.com/owner/repo/releases/download/v9/app-windows.zip';
+  let pulls = 0;
+  let corrupt = false;
+  const http = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async location => {
+    if (location.startsWith('https://gitee.com/api/')) return Response.json([
+      { tag_name:'v9', assets: [
+        { name:'app-windows.zip', browser_download_url:url },
+        { name:'app-windows.zip.sha256', browser_download_url:url+'.sha256' }
+      ] }
+    ]);
+    if (location === url+'.sha256') return new Response(sha);
+    assert.equal(location, url);
+    pulls++;
+    await new Promise(resolve => setTimeout(resolve, 80));
+    return new Response(corrupt ? Buffer.alloc(bytes.length) : bytes);
+  });
+  const progress = [];
+  const service = createUpdateService(store, {
+    notifyUpdatePolicyChanged() {},
+    broadcastAdmin(name, e) { progress.push([name,e.progress.status]); }
+  });
+  const {releases} = await service.syncFromGithub();
+  const id = releases[0].assets[0].id;
+  assert.throws(() => service.updatePolicy({scope:'devices',targetDeviceIds:[],mode:'latest'}), /设备/);
+  service.updatePolicy({scope:'devices',targetDeviceIds:['d1','d2'],mode:'pinned',targetVersion:'9'});
+  assert.equal(service.canDownload(id,{deviceId:'d1',platform:'windows'}),true);
+  assert.equal(service.canDownload(id,{deviceId:'other',platform:'windows'}),false);
+  assert.equal(service.canDownload(id,{deviceId:'d1',platform:'linux'}),false);
+  const task = service.cacheAssetToServer(id);
+  assert.equal(task.done,service.cacheAssetToServer(id).done);
+  assert.equal(task.progress.status,'downloading');
+  const server = createServer((req,res) => service.streamAssetDownload(req,res,id).catch(err => {
+    res.writeHead(err.status || 500); res.end(err.message);
+  })).listen(0,'127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const local = 'http://127.0.0.1:'+server.address().port;
+  const [head,range] = await Promise.all([http(local,{method:'HEAD'}),http(local,{headers:{Range:'bytes=2-4'}})]);
+  assert.equal(head.status,200);
+  assert.equal(head.headers.get('x-checksum-sha256'),sha);
+  assert.equal(range.status,206);
+  assert.equal(await range.text(),'sta');
+  assert.equal(pulls,1);
+  assert.ok(progress.some(([key,status]) => key === 'update_cache' && status === 'done'));
+  for (const deviceId of ['d1','d2']) assert.equal(service.resolveForDevice({deviceId}).release.assets[0].cached,true);
+  for (const deviceId of ['other','']) assert.equal(service.resolveForDevice({deviceId}).release,null);
+  service.removeCachedAsset(id);
+  const result = await Promise.all(Array.from({length:5},()=>http(local).then(r=>r.text())));
+  assert.deepEqual(result,Array(5).fill(bytes.toString()));
+  assert.equal(pulls,2);
+  assert.equal((await http(local,{headers:{'if-none-match':'"'+sha+'"'}})).status,304);
+  assert.equal(pulls,2);
+  service.removeCachedAsset(id);
+  corrupt = true;
+  assert.equal((await http(local)).status,502);
+  assert.equal(service.listReleases()[0].assets[0].cached,false);
+  corrupt = false;
+  assert.equal((await http(local)).status,200);
+  assert.equal(pulls,4);
+});
+
+test('scoped card designs inherit per subject, admin projection preserves desktop images privately, and splash orientation falls back',async t=>{
+  const base = await startServer(t, { DATA_DIR:mkdtempSync(join(tmpdir(),'zyt-appearance-')),ADMIN_USERNAME:'admin',ADMIN_PASSWORD:'test-pw-1234',PUBLIC_READ:'1',ORG_NAME:'Test' });
+  const call = async (path,method='GET',body,token) => {
+    const r = await fetch(base+'/api/v1/'+path,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+    const data = await r.json();
+    assert.ok(r.ok, path+': '+r.status+' '+(data.error || ''));
+    return data;
+  };
+  const admin = (await call('admin/login','POST',{username:'admin',password:'test-pw-1234'})).token;
+  const cls = await call('admin/classes','POST',{name:'初一测试班',publicRead:true},admin);
+  const inv = await call('admin/invites','POST',{classId:cls.id,maxUses:1},admin);
+  const device = await call('enroll/invite','POST',{inviteCode:inv.code,machineId:'SYNC-ART',deviceName:'Board'});
+  const logo = readFileSync(new URL('./public/admin/logo.png',import.meta.url));
+  const image = logo.toString('base64');
+  const local = {cardStyles:{math:{image,radius:18}},cardBg:{},prefs:{showCardStickers:false},secret:'no'};
+  await call('device/appearance','PUT',local,device.deviceToken);
+  const query = 'admin/preview?scope=class&targetId='+cls.id;
+  const preview = await call(query,'GET',undefined,admin);
+  assert.equal(preview.appearance.cardStyles.math.image,image);
+  assert.equal(preview.appearance.secret,undefined);
+  assert.equal((await call(query+'&appearance='+preview.appearanceDigest,'GET',undefined,admin)).appearance,null);
+  assert.ok(!JSON.stringify(await call('admin/devices','GET',undefined,admin)).includes(image));
+  assert.ok(!JSON.stringify(await call('public/classes/'+cls.id+'/board')).includes(image));
+  const design = (id,radius)=>({subjectCards:{[id]:radius?{style:{radius}}:null}});
+  await call('admin/policies?scope=global','PUT',design('math',14),admin);
+  const target = 'admin/policies?scope=class&targetId='+cls.id;
+  await call(target,'PUT',design('math',22),admin);
+  await call(target,'PUT',design('chinese',16),admin);
+  const readPolicy = async () => (await call(query,'GET',undefined,admin)).policy.subjectCards;
+  assert.equal((await readPolicy()).math.style.radius,22);
+  await call(target,'PUT',design('math',null),admin);
+  assert.equal((await readPolicy()).math.style.radius,14);
+  assert.equal((await readPolicy()).chinese.style.radius,16);
+  const splash = async (key,method) => fetch(base+'/api/v1/'+(method?'admin':'public')+'/splash'+(key?'?orientation='+key:''),{method,headers:method?{Authorization:'Bearer '+admin}:{},body:method==='PUT'?logo:undefined});
+  assert.equal((await splash('portrait','PUT')).status,200);
+  assert.equal((await splash('landscape')).status,200);
+  assert.equal((await splash('')).status,200);
+  assert.equal((await splash('bogus','PUT')).status,400);
+  assert.equal((await splash('portrait','DELETE')).status,200);
+  assert.equal((await splash('portrait')).status,204);
 });

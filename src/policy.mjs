@@ -15,6 +15,7 @@ export const DEFAULT_POLICY = Object.freeze({
   allowCardStudio: true,
 
   // Flexible holiday/school card style preset (A2 / M13 — auto-backs up & restores classroom's own styles!)
+  subjectCards: {},
   cardStylePreset: '', // '' (classroom free design) | 'holiday_christmas' | 'classic_green' | 'warm_paper' | 'ocean_blue' | 'custom'
   cardStyleCustom: null, // optional custom CardStyle map when cardStylePreset === 'custom'
   lockCardStyles: false,
@@ -86,10 +87,10 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
     if (!object(style) || Object.keys(style).length === 0 ||
         Object.entries(style).some(([k, v]) => {
           if (k === 'parts') return !object(v) || Object.values(v).some(part => !object(part) || Object.values(part).some(x => x != null && !['number', 'boolean', 'string'].includes(typeof x)));
-          if (k === 'stickers') return !Array.isArray(v) || v.length > 12 || v.some(layer => !object(layer) || !['png', 'asset'].some(field => typeof layer[field] === 'string'));
+          if (k === 'stickers') return !Array.isArray(v) || v.length > 16 || v.some(layer => !object(layer) || !['png', 'asset'].some(field => typeof layer[field] === 'string'));
           if (k === 'caption') return v != null && (typeof v !== 'string' || v.length > 40);
           if (k === 'imageFile') return v != null && (typeof v !== 'string' || v.length > 160);
-          if (k === 'image') return v != null && (typeof v !== 'string' || v.length > 1048576);
+          if (k === 'image') return v != null && (typeof v !== 'string' || v.length > 2400000);
           if (k === 'fill' || k === 'accent') return v != null && parseArgb(v) === null;
           if (numProps.has(k)) return v != null && (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 256);
           if (boolProps.has(k)) return typeof v !== 'boolean';
@@ -100,6 +101,19 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
     if (normalizedCardStyle.accent != null) normalizedCardStyle.accent = parseArgb(normalizedCardStyle.accent);
   }
 
+  if (has('subjectCards')) {
+    const cards = raw.subjectCards;
+    if (!object(cards) || Object.keys(cards).length > 64) invalid('分科目卡片');
+    out.subjectCards = {};
+    for (const [id, design] of Object.entries(cards)) {
+      if (!validId(id)) invalid('卡片科目');
+      if (design === null) { out.subjectCards[id] = null; continue; }
+      if (!object(design) || !object(design.style) || design.style.imageFile ||
+          (design.theme != null && !validId(design.theme))) invalid('科目设计');
+      const style = sanitizePolicyPatch({cardStyleCustom:design.style}).cardStyleCustom;
+      out.subjectCards[id] = {style, theme:design.theme || null};
+    }
+  }
   if (has('theme')) {
     if (raw.theme === null && !isGlobal) out.theme = null;
     else {
@@ -256,7 +270,7 @@ function mergeLayer(base, override, sourceMap, layerName) {
   for (const [k, v] of Object.entries(override)) {
     if (v === undefined || v === null) continue;
     if ((k === 'theme' || k === 'startupWindow') && v === '' && layerName !== 'global') continue;
-    next[k] = v;
+    next[k] = k === 'subjectCards' ? {...base.subjectCards, ...v} : v;
     if (sourceMap) sourceMap[k] = layerName;
   }
   return next;

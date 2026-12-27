@@ -87,6 +87,24 @@ async function readJson(req, max = MAX_JSON_BYTES) {
   }
 }
 
+function mergePolicyPatch(beforePatch, cleanPatch) {
+  const next = {...beforePatch, ...cleanPatch};
+  if (cleanPatch.subjectCards) {
+    next.subjectCards = {...beforePatch.subjectCards};
+    for (const [id,style] of Object.entries(cleanPatch.subjectCards)) {
+      if (style === null) delete next.subjectCards[id];
+      else next.subjectCards[id] = style;
+    }
+  }
+  return next;
+}
+
+function splashKey(url) {
+  const orientation = url.searchParams.get('orientation') || 'landscape';
+  if (!['landscape','portrait'].includes(orientation)) fail(400, '无效的开屏方向');
+  return orientation === 'portrait' ? 'launch_image_portrait' : 'launch_image';
+}
+
 function sendJson(res, status, data, extraHeaders = {}) {
   if (res.destroyed || res.writableEnded) return;
   const body = JSON.stringify(data);
@@ -366,6 +384,7 @@ export function createApp(env = {}) {
     const managedPlugins = plugins.resolveForDevice({ classId: device.class_id || '', deviceId: device.id });
     const managedThemes = themes.resolveForDevice({ classId: device.class_id || '', deviceId: device.id });
     const updateDirective = updates.resolveForDevice({
+      deviceId: device.id,
       classId: device.class_id || '',
       platform: device.platform || '',
     });
@@ -696,7 +715,7 @@ export function createApp(env = {}) {
         const autoProvision = urlObj.searchParams.get('auto') !== '0';
         const plat = pathname === '/install.sh' ? 'linux' : 'windows';
         const directive = updates.resolveForDevice({ platform: plat, forInstaller: true });
-        const cachedAsset = directive.release?.assets?.find((a) => a.cached) || null;
+        const cachedAsset = directive.release?.assets?.[0] || null;
         const assetUrl = cachedAsset ? `${origin}/api/v1/public/installer/${encodeURIComponent(cachedAsset.id)}` : '';
         const script =
           pathname === '/install.sh'
@@ -738,8 +757,8 @@ export function createApp(env = {}) {
         const invite = code && db.prepare('SELECT * FROM invites WHERE UPPER(code)=? AND revoked=0').get(code);
         if (!invite || (invite.expires_at && invite.expires_at <= Date.now()) ||
             (invite.max_uses && invite.used_count >= invite.max_uses)) fail(403, '需要有效的部署邀请码');
-        if (!['linux','windows'].some(platform => updates.resolveForDevice({platform, forInstaller:true}).release?.assets?.find(a => a.cached)?.id === assetId)) fail(404);
-        return updates.streamAssetDownload(req, res, assetId);
+        if (!['linux','windows'].some(platform => updates.resolveForDevice({platform, forInstaller:true}).release?.assets?.[0]?.id === assetId)) fail(404);
+        return await updates.streamAssetDownload(req, res, assetId);
       }
 
       // ============================================================
@@ -1119,6 +1138,36 @@ export function createApp(env = {}) {
           return sendJson(res, 200, buildDeviceState(device));
         }
 
+        // Only device-authenticated writes and admin previews may access local designs.
+        // Keep them separate from public board data, SSE broadcasts and device list responses.
+        if (method === 'PUT' && pathname === '/api/v1/device/appearance') {
+          const input = await readJson(req, 32 * 1024 * 1024);
+          const cards = input?.cardStyles;
+          if (!cards || typeof cards !== 'object' || Array.isArray(cards)) fail(400,'无效的设备外观');
+          const entries = Object.entries(cards).map(([id, style]) => [id, {style}]);
+          const checked = sanitizePolicyPatch({subjectCards:Object.fromEntries(entries)}).subjectCards;
+          const cardStyles = Object.fromEntries(Object.entries(checked).map(([id, v]) => [id,v.style]));
+          const cardBg = Object.fromEntries(Object.entries(input.cardBg || {}).filter(([id, v]) =>
+            /^[a-zA-Z0-9_-]{1,64}$/.test(id) && v?.on === 1 && typeof v.theme === 'string' && v.theme.length <= 64));
+          const prefs = {};
+          for (const k of ['showCardStickers','stickerSmartAvoidance','highlightUrgentDue','showAnnouncementBar','reduceMotion']) {
+            if (typeof input.prefs?.[k] === 'boolean') prefs[k] = input.prefs[k];
+          }
+          const themePack = input.themePack || null;
+          if (themePack && (typeof themePack.id !== 'string' || JSON.stringify(themePack).length > 2097152)) fail(400,'主题包无效');
+          const snapshot = {cardStyles,cardBg,prefs,themePack};
+          const digest = sha256Hex(JSON.stringify(snapshot));
+          const current = db.prepare("SELECT class_id,token_hash,status FROM devices WHERE id=?").get(device.id);
+          if (!current || current.status === 'revoked' || current.class_id !== device.class_id || current.token_hash !== device.token_hash) fail(403);
+          const key = 'appearance:' + device.id;
+          if (getKv(key + ':digest') !== digest) {
+            setKv(key, snapshot);
+            setKv(key + ':digest', digest);
+            events.broadcastAdmin('appearance', {deviceId:device.id});
+          }
+          return sendJson(res,200,{ok:true,digest});
+        }
+
         if (method === 'POST' && pathname === '/api/v1/device/heartbeat') {
           const body = await readJson(req, 65536);
           detectDeviceClone(device, {
@@ -1129,7 +1178,13 @@ export function createApp(env = {}) {
           const now = Date.now();
           let meta = {};
           try { meta = JSON.parse(device.meta_json || '{}'); } catch {}
-          if (typeof body.updateStatus === 'string') meta.updateStatus = body.updateStatus.slice(0, 400);
+          if (typeof body.updateStatus === 'string') {
+            meta.updateStatus = body.updateStatus.slice(0, 400);
+            meta.updateAt = now;
+            meta.updateVersion = String(body.updateVersion || '').slice(0, 80);
+            meta.updateProgress = Number.isFinite(body.updateProgress) && body.updateProgress >= 0
+              ? Math.min(body.updateProgress, 1) : null;
+          }
           if (Array.isArray(body.rejections)) {
             meta.rejections = body.rejections
               .map((r) => String(r || '').trim().slice(0, 200))
@@ -1408,13 +1463,13 @@ export function createApp(env = {}) {
 
         if (method === 'GET' && pathname === '/api/v1/device/updates/manifest') {
           const os = urlObj.searchParams.get('os') || device.platform || '';
-          return sendJson(res, 200, updates.resolveForDevice({ classId: device.class_id || '', platform: os }));
+          return sendJson(res, 200, updates.resolveForDevice({ deviceId: device.id, classId: device.class_id || '', platform: os }));
         }
 
         if ((method === 'GET' || method === 'HEAD') && pathname.startsWith('/api/v1/device/updates/download/')) {
           const assetId = decodeURIComponent(pathname.slice('/api/v1/device/updates/download/'.length));
-          if (!updates.resolveForDevice({classId:device.class_id || '', platform:device.platform}).release?.assets.some(a=>a.id===assetId)) fail(403);
-          return updates.streamAssetDownload(req, res, assetId);
+          if (!updates.canDownload(assetId,{deviceId:device.id, classId:device.class_id, platform:device.platform})) fail(403);
+          return await updates.streamAssetDownload(req, res, assetId);
         }
 
         fail(404, 'Unknown device endpoint');
@@ -1424,7 +1479,7 @@ export function createApp(env = {}) {
       // 4. Multi-Class Public & Web Board APIs (/api/v1/public/*)
       // ============================================================
       if (pathname === '/api/v1/public/splash' && method === 'GET') {
-        const image = getKv('launch_image', null);
+        const image = getKv(splashKey(urlObj), null) || getKv('launch_image', null) || getKv('launch_image_portrait', null);
         if (!image?.data) { res.writeHead(204, { 'cache-control':'no-store' }); return res.end(); }
         const headers = { 'content-type': image.type, 'cache-control': 'no-cache',
           'x-content-type-options': 'nosniff', etag: image.etag };
@@ -1749,6 +1804,7 @@ export function createApp(env = {}) {
                 customTitleBadge: policy.customTitleBadge || '',
                 cardStylePreset: policy.cardStylePreset || '',
                 cardStyleCustom: policy.cardStyleCustom || null,
+                subjectCards: policy.subjectCards || {},
                 lockTheme: Boolean(policy.lockTheme || appliedThemeDir?.mode === 'lock'),
                 lockScale: Boolean(policy.lockScale),
                 lockCardStyles: Boolean(policy.lockCardStyles),
@@ -1981,9 +2037,9 @@ export function createApp(env = {}) {
             deviceRow = db
               .prepare(
                 `SELECT d.*, c.name AS class_name FROM devices d LEFT JOIN classes c ON c.id = d.class_id
-                 WHERE d.status != 'revoked' ORDER BY d.last_seen_at DESC LIMIT 1`
+                 WHERE d.status != 'revoked' AND d.class_id = ? ORDER BY d.last_seen_at DESC LIMIT 1`
               )
-              .get() || null;
+              .get(clsRow?.id || '') || null;
           }
 
           const classId = clsRow?.id || '';
@@ -1994,6 +2050,10 @@ export function createApp(env = {}) {
           const managedPlugins = plugins.resolveForDevice({ classId, deviceId });
           const managedThemes = themes.resolveForDevice({ classId, deviceId });
           const devFormatted = deviceRow ? formatDeviceRow(deviceRow) : null;
+          const appearanceKey = deviceRow && 'appearance:' + deviceRow.id;
+          const appearanceDigest = appearanceKey && getKv(appearanceKey + ':digest');
+          const appearance = appearanceDigest && urlObj.searchParams.get('appearance') !== appearanceDigest
+            ? getKv(appearanceKey) : null;
           const appliedThemeDir = managedThemes.find((t) => t.mode === 'lock' || t.mode === 'apply');
           const effectiveThemeId = effective.policy.theme || appliedThemeDir?.id || devFormatted?.meta?.theme || org.defaultTheme || 'light';
           const activeThemePack = !['light', 'dark', 'christmas'].includes(effectiveThemeId)
@@ -2009,6 +2069,8 @@ export function createApp(env = {}) {
             org: { name: org.name || '作业帖集控中心', subtitle: org.subtitle || '', defaultTheme: org.defaultTheme || 'light' },
             class: clsRow ? { id: clsRow.id, slug: clsRow.slug, name: clsRow.name, grade: clsRow.grade, publicRead: Boolean(clsRow.public_read) } : null,
             device: devFormatted,
+            appearanceDigest,
+            appearance,
             board,
             policy: effective.policy,
             patch: polRow ? JSON.parse(polRow.policy_json || '{}') : {},
@@ -2126,7 +2188,13 @@ export function createApp(env = {}) {
 
         // Organization settings
         if (pathname === '/api/v1/admin/splash') {
-          if (method === 'GET') return sendJson(res, 200, { enabled: Boolean(getKv('launch_image', null)?.data) });
+          const key = splashKey(urlObj);
+          const status = () => {
+            const landscape = Boolean(getKv('launch_image', null)?.data);
+            const portrait = Boolean(getKv('launch_image_portrait', null)?.data);
+            return {enabled:landscape || portrait, landscape, portrait};
+          };
+          if (method === 'GET') return sendJson(res, 200, status());
           if (method === 'PUT' || method === 'DELETE') {
             let image = null;
             if (method === 'PUT') {
@@ -2136,9 +2204,9 @@ export function createApp(env = {}) {
               if (!type || bytes.length < 32) fail(400, '请选择 PNG 或 JPEG 图片');
               image = { type, etag: '"' + sha256Hex(bytes) + '"', data: bytes.toString('base64') };
             }
-            setKv('launch_image', image);
-            addAudit(admin.username, 'splash.update', 'global', { enabled: !!image }, ip);
-            return sendJson(res, 200, { enabled: !!image });
+            setKv(key, image);
+            addAudit(admin.username, 'splash.update', key, { enabled: !!image }, ip);
+            return sendJson(res, 200, status());
           }
         }
 
@@ -2649,6 +2717,7 @@ export function createApp(env = {}) {
               devId
             );
             if (classId !== existing.class_id) {
+              db.prepare('DELETE FROM kv_settings WHERE key IN (?,?)').run('appearance:'+devId,'appearance:'+devId+':digest');
               db.prepare('UPDATE mobile_qr_tickets SET revoked = 1 WHERE device_id = ? AND claimed_at = 0').run(devId);
               events.disconnectDevice(devId);
             }
@@ -2675,6 +2744,7 @@ export function createApp(env = {}) {
             });
             events.pushCommand(cmdObj);
             events.disconnectDevice(devId);
+            db.prepare('DELETE FROM kv_settings WHERE key IN (?,?)').run('appearance:'+devId,'appearance:'+devId+':digest');
             addAudit(admin.username, 'device.revoke', devId, { name: existing.name }, ip);
             return sendJson(res, 200, { ok: true });
           }
@@ -2682,7 +2752,7 @@ export function createApp(env = {}) {
 
         // Batch Multi-Target Policy Update (apply same changes to selected classes / devices / global in 1 click)
         if (pathname === '/api/v1/admin/policies/batch' && method === 'PUT') {
-          const body = await readJson(req, 131072);
+          const body = await readJson(req, 16 * 1024 * 1024);
           const targets = Array.isArray(body.targets) ? body.targets : [];
           if (targets.length === 0) fail(400, '请至少选择一个目标（全校、班级或设备）');
           if (targets.length > 200) fail(400, '单次最多同时配置 200 个目标');
@@ -2708,7 +2778,7 @@ export function createApp(env = {}) {
             const cleanPatch = sanitizePolicyPatch(rawPatch, { isGlobal: scope === 'global' });
             const cur = db.prepare('SELECT policy_json, version FROM policies WHERE scope = ? AND target_id = ?').get(scope, targetId);
             const beforePatch = cur ? JSON.parse(cur.policy_json || '{}') : {};
-            const mergedPatch = { ...beforePatch, ...cleanPatch };
+            const mergedPatch = mergePolicyPatch(beforePatch, cleanPatch);
             if (scope !== 'global') {
               for (const [k, v] of Object.entries(mergedPatch)) {
                 if (v === null) delete mergedPatch[k];
@@ -2951,11 +3021,11 @@ export function createApp(env = {}) {
             if (scope === 'device' && !db.prepare("SELECT 1 FROM devices WHERE id = ? AND status != 'revoked'").get(targetId)) {
               fail(404, '目标设备不存在或已解绑');
             }
-            const body = await readJson(req, 65536);
+            const body = await readJson(req, 16 * 1024 * 1024);
             const cleanPatch = sanitizePolicyPatch(body, { isGlobal: scope === 'global' });
             const cur = db.prepare('SELECT policy_json, version FROM policies WHERE scope = ? AND target_id = ?').get(scope, targetId);
             const beforePatch = cur ? JSON.parse(cur.policy_json || '{}') : {};
-            const mergedPatch = { ...beforePatch, ...cleanPatch };
+            const mergedPatch = mergePolicyPatch(beforePatch, cleanPatch);
             if (scope !== 'global') {
               for (const [k, v] of Object.entries(mergedPatch)) {
                 if (v === null) delete mergedPatch[k];
@@ -2979,7 +3049,9 @@ export function createApp(env = {}) {
             events.notifyPolicyChanged(scope, targetId, nextVer);
             const changedDiff = {};
             for (const k of Object.keys(cleanPatch)) {
-              if (k === 'settingsPinHash' || k === 'localExitPinHash') {
+              if (k === 'subjectCards') {
+                changedDiff[k] = Object.keys(cleanPatch.subjectCards);
+              } else if (k === 'settingsPinHash' || k === 'localExitPinHash') {
                 changedDiff[k] = { before: beforePatch[k] ? '已设置' : '未设置', after: mergedPatch[k] ? '已更新' : '已清除' };
               } else if (JSON.stringify(beforePatch[k]) !== JSON.stringify(mergedPatch[k])) {
                 changedDiff[k] = { before: beforePatch[k] ?? '(继承)', after: mergedPatch[k] ?? '(继承)' };
@@ -3259,7 +3331,7 @@ export function createApp(env = {}) {
               admin.username,
               'updates.policy',
               next.mode,
-              { beforeMode: before.mode, afterMode: next.mode, targetVersion: next.targetVersion, scope: next.scope },
+              { beforeMode: before.mode, afterMode: next.mode, targetVersion: next.targetVersion, scope: next.scope, targetClassIds: next.targetClassIds, targetDeviceIds: next.targetDeviceIds },
               ip
             );
             return sendJson(res, 200, { ok: true, policy: next });
@@ -3270,6 +3342,14 @@ export function createApp(env = {}) {
           const result = await updates.syncFromGithub();
           addAudit(admin.username, 'updates.sync_github', `${result.syncedCount} releases`, {}, ip);
           return sendJson(res, 200, { ok: true, ...result });
+        }
+
+        if (method === 'POST' && pathname === '/api/v1/admin/updates/prepare') {
+          const { tagName } = await readJson(req, 4096);
+          const release = updates.listReleases().find(r => r.tagName === tagName);
+          if (!release) fail(404, '该版本不存在，请刷新版本列表');
+          updates.warmRelease(release);
+          return sendJson(res, 202, { releases: updates.listReleases() });
         }
 
         if (method === 'POST' && pathname === '/api/v1/admin/updates/cache-asset') {

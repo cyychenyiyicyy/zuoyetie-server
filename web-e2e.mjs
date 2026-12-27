@@ -32,7 +32,12 @@ async function run() {
     // 1. Target-First Admin Console + Live Screen Simulator + Card Studio + Theme/Plugin Packs
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await ctx.newPage();
+    const shot = name => page.screenshot({path:join(SHOT_DIR,name+'.png')});
+    const delay = ms => new Promise(resolve => setTimeout(resolve,ms));
+    await page.route('**/api/v1/bootstrap',async route => {await delay(1200);await route.continue();},{times:1});
     await page.goto(`${BASE}/admin/`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#admin-meter').waitFor();
+    await shot('admin-loading');
     await page.waitForSelector('#login-form, .admin-shell', { timeout: 10000 });
     const loginBtn = page.locator('#login-form button[type="submit"]');
     if (await loginBtn.isVisible()) {
@@ -91,9 +96,21 @@ async function run() {
     // Reload workbench to see new classes & select cls1 directly
     // (Never use waitUntil: 'networkidle' because /admin/ holds a live Admin SSE EventSource open!)
     await page.reload({ waitUntil: 'domcontentloaded' });
-    const cls1Node = page.locator(`[data-select-target="class"][data-target-id="${cls1.id}"]`);
-    await cls1Node.waitFor({ timeout: 15000 });
-    await cls1Node.click();
+    const pick = async (mode, ids, capture) => {
+      await page.click('#scope-picker');
+      await page.click('[data-range="'+mode+'"]');
+      if (mode !== 'global') {
+        await page.click('[data-pick="none"]');
+        for (const id of ids) await page.check('[data-target-id="'+id+'"]');
+        if (!ids.length) await page.click('[data-pick="all"]');
+      }
+      if (capture) await shot(capture);
+      await page.click('#confirm-range');
+      await page.waitForSelector('#scope-options',{state:'detached'});
+    };
+    await page.waitForSelector('#classroom[data-state="painted"]',{timeout:90000});
+    await shot('school');
+    await pick('class',[cls1.id]);
     const surface = page.locator('#classroom');
     const painted = async (prev = 0, id = cls1.id) => {
       await page.waitForFunction(({prev,id})=>{
@@ -120,10 +137,10 @@ async function run() {
     assert.ok(update.ok,'class update');
     serial = await painted(serial);
     assert.ok(Number(await surface.getAttribute('data-revision')) > received.board.revision);
-    await page.locator('[data-select-target="class"][data-target-id="'+cls2.id+'"]').click();
+    await pick('class',[cls2.id]);
     serial = await painted(serial,cls2.id);
     await page.screenshot({path:join(SHOT_DIR,'00b-empty-class.png')});
-    await cls1Node.click();
+    await pick('class',[cls1.id]);
     serial = await painted(serial);
 
     // Enroll a real classroom device on cls1 and send live heartbeat telemetry
@@ -217,22 +234,67 @@ async function run() {
     );
     serial = Number(await surface.getAttribute('data-serial'));
 
+    const sample = async (portrait, art=false) => Buffer.from(await page.evaluate(({portrait,art})=>{
+      const canvas = document.createElement('canvas');
+      canvas.width = portrait ? 540 : 1280;
+      canvas.height = portrait ? 1168 : 800;
+      const c = canvas.getContext('2d');
+      const g = c.createLinearGradient(0,0,canvas.width,canvas.height);
+      g.addColorStop(0,art?'#fff9de':portrait?'#214866':'#1b574b');
+      g.addColorStop(1,art?'#f8dd9d':portrait?'#73adb8':'#6faf92');
+      c.fillStyle=g; c.fillRect(0,0,canvas.width,canvas.height);
+      c.fillStyle='rgba(255,255,255,.14)';
+      for (const side of [0,1]) {
+        c.beginPath();c.arc(canvas.width*side,canvas.height*side,canvas.width*0.42,0,Math.PI*2);c.fill();
+      }
+      if (!art) {
+        c.fillStyle='white';c.textAlign='center';c.font='500 42px sans-serif';
+        c.fillText('云溪实验中学',canvas.width/2,canvas.height*0.46);
+        c.font='24px sans-serif';c.fillText('每日作业看板',canvas.width/2,canvas.height*0.46+60);
+      }
+      return canvas.toDataURL().split(',')[1];
+    },{portrait,art}),'base64');
+    const localStyle = {radius:20, image:(await sample(false,true)).toString('base64')};
+    const designResponse = await fetch(BASE+'/api/v1/device/appearance',{
+      method:'PUT',headers:{Authorization:'Bearer '+cls1Dev.deviceToken,'Content-Type':'application/json'},
+      body:JSON.stringify({cardStyles:{chinese:localStyle,english:{fill:0xffe3f3fe}},prefs:{showCardStickers:true}}),
+    });
+    assert.ok(designResponse.ok);
+    serial = await painted(serial);
+    await page.waitForTimeout(600);
+    await shot('desktop-art');
+    await page.selectOption('#design-subject','math');
+    await page.click('#edit-design');
+    await page.locator('#classroom.editing').waitFor();
+    await page.waitForTimeout(1500);
+    await shot('subject-studio');
+    // Flutter draws this full-screen dialog on CanvasKit; use the 1440x900 viewport above.
+    await page.mouse.click(1194,221);
+    await page.waitForTimeout(350);
+    const saving = page.waitForResponse(r=>r.url().includes('/admin/policies?') && r.request().method()==='PUT',{timeout:15000});
+    await page.mouse.click(1320,845);
+    const saved = await saving;
+    assert.ok(saved.ok());
+    const subjectPatch = (await saved.json()).patch.subjectCards;
+    assert.deepEqual(Object.keys(subjectPatch),['math']);
+    assert.ok(subjectPatch.math.style.parts);
+    await page.locator('#classroom.editing').waitFor({state:'detached',timeout:8000});
+    await page.waitForTimeout(450);
+    await shot('subject-saved');
     await page.locator('[data-panel=window] summary').click();
     await page.fill('[data-policy-str="customTitleBadge"]', '高一年级统一看板');
     serial = await painted(serial);
-    await page.locator('[data-card-preset="warm_paper"]').click();
-    serial = await painted(serial);
     assert.ok(!frame.isDetached(),'screen should not reload during edits');
-    await page.locator('[data-card-color="accent"][data-hex="#1D62A6"]').click();
+    assert.equal(await page.locator('[data-panel=uniform],[data-card-preset],[data-pick-theme],#builtin-theme').count(),0);
     await page.locator('#draft-status-pill', { hasText: '已保存' }).waitFor({ timeout: 10000 });
-    await painted(serial);
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(SHOT_DIR, '01-admin-workbench-live-sim.png') });
 
     // Test Multi-Select mode: select both classes and install + apply official theme packs!
-    await page.locator('[data-tree-mode="multi"]').click();
-    await page.locator('[data-action="select-all-classes"]').click();
-    await page.locator('[data-inspector-tab="packages"]').click();
+    await pick('class',[cls1.id,cls2.id],'class-picker');
+    await page.locator('#scope-picker strong',{hasText:'2 个班级'}).waitFor();
+    await shot('classes');
+    await page.click('[data-nav="packages"]');
     await page.locator('[data-action="install-starter-themes"]').click();
     await page.waitForSelector('[data-assign-theme="campus-emerald"]', { timeout: 8000 });
     await page.locator('[data-assign-theme="campus-emerald"][data-mode="apply"]').click();
@@ -244,21 +306,47 @@ async function run() {
     await page.waitForSelector('.repo-grid .repo-card', { timeout: 8000 });
     await page.screenshot({ path: join(SHOT_DIR, '03-admin-library-themes.png') });
 
+    await page.click('[data-nav=ai]');
+    await page.waitForSelector('[data-provider=llmProviders]');
+    await page.waitForSelector('[data-provider=asrProviders]');
+    await shot('ai-services');
     await page.locator('[data-nav="settings"]').click();
+    await page.waitForSelector('#edit-splash');
+    assert.equal(await page.locator('[data-provider],[data-action=save-ai-toggle]').count(),0);
     await page.waitForSelector('#org-form', { timeout: 8000 });
+    const landscape = await sample(false);
+    const portrait = await sample(true);
     await page.locator('#edit-splash').click();
     await page.locator('#settings-editor input[type="file"]').setInputFiles({
       name: 'sample.png',
       mimeType: 'image/png',
-      buffer: Buffer.from(await (await fetch(`${BASE}/admin/logo.png`)).arrayBuffer()),
+      buffer: landscape,
     });
     await page.locator('#settings-editor button[type="submit"]').click();
     await page.locator('#reset-splash').waitFor({ timeout: 8000 });
     assert.equal((await fetch(`${BASE}/api/v1/public/splash`)).status, 200);
+    await page.click('#edit-splash-portrait');
+    await page.locator('#settings-editor input[type=file]').setInputFiles({name:'portrait.png',mimeType:'image/png',buffer:portrait});
+    await page.click('#settings-editor button[type=submit]');
+    await page.waitForSelector('#reset-splash-portrait');
+    await page.locator('.splash-settings').scrollIntoViewIfNeeded();
+    await shot('splash-settings');
+    for (const [name,bytes] of [['portrait',portrait],['landscape',landscape]]) {
+      const response = await fetch(BASE+'/api/v1/public/splash?orientation='+name);
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()),bytes);
+    }
     await page.locator('#reset-splash').click();
     await page.locator('#cfm-ok').click();
     await page.locator('#reset-splash').waitFor({ state: 'detached', timeout: 8000 });
-    assert.equal((await fetch(`${BASE}/api/v1/public/splash`)).status, 204);
+    assert.equal((await fetch(BASE+'/api/v1/public/splash')).status,200);
+    await page.click('#reset-splash-portrait');
+    await page.click('#cfm-ok');
+    await page.locator('#reset-splash-portrait').waitFor({state:'detached'});
+    assert.equal((await fetch(BASE+'/api/v1/public/splash')).status,204);
+    for (const [orientation,bytes] of [['portrait',portrait],['landscape',landscape]]) {
+      const response = await fetch(BASE+'/api/v1/admin/splash?orientation='+orientation,{method:'PUT',headers:{Cookie:cookieHeader},body:bytes});
+      assert.ok(response.ok);
+    }
     assert.deepEqual(failed, [], 'Admin console must have zero page errors or 4xx/5xx API errors');
 
     // 2. Verify Unified Web Board on BOTH Desktop (1366x860) AND Mobile (390x844)
@@ -276,11 +364,19 @@ async function run() {
       const vErrors = [];
       vPage.on('pageerror', (e) => vErrors.push(e.message));
       const loaded = vPage.waitForResponse(r => r.url().includes('/api/v1/public/classes/') && r.url().endsWith('/board') && r.status() === 200, {timeout:60000});
+      await vPage.route('**/api/v1/public/classes/*/board',async route => {
+        await vPage.waitForFunction(()=>document.querySelector('#boot-meter')?.getAttribute('aria-valuenow')==='4',null,{timeout:5000});
+        await vPage.waitForFunction(expected=>document.querySelector('#boot-shell.branded') && document.querySelector('#launch-art').naturalWidth===expected,viewport.width<viewport.height?540:1280,{timeout:7000});
+        await vPage.screenshot({path:join(SHOT_DIR,label+'-loading.png')});
+        await route.continue();
+      },{times:1});
       await vPage.goto(`${BASE}${path}`, { waitUntil: 'domcontentloaded' });
       const snapshot = await (await loaded).json();
+      await vPage.locator('#boot-shell').waitFor({state:'detached',timeout:30000});
       assert.equal(snapshot.class.id,cls1.id);
-      assert.equal(snapshot.policy.cardStylePreset,'custom');
-      assert.equal(snapshot.policy.cardStyleCustom.accent,0xff1d62a6);
+      assert.equal(snapshot.policy.theme,'campus-emerald');
+      assert.equal(snapshot.policy.cardStylePreset,'');
+      assert.deepEqual(snapshot.policy.subjectCards.math,subjectPatch.math);
       assert.equal(snapshot.board.days[today].chinese[0].book,'同步学与练');
       assert.equal(snapshot.board.days[today].chinese[0].note,undefined);
       // Wait for Flutter first frame (flutter-view / canvas) or fallback board
@@ -347,6 +443,59 @@ async function run() {
     assert.equal(await qrPage.evaluate(() => location.hash), '', '#qr= fragment must be cleared immediately');
     await qrCtx.close();
 
+    const sendStatus = async (device, updateStatus, appVersion='2.0.5') => {
+      const response = await fetch(BASE+'/api/v1/device/heartbeat',{
+        method:'POST',headers:{Authorization:'Bearer '+device.deviceToken,'Content-Type':'application/json'},
+        body:JSON.stringify({appVersion, platform:device===dev?'linux':'windows', updateStatus,updateVersion:'2.0.6'}),
+      });
+      assert.ok(response.ok);
+    };
+    await sendStatus(dev,'');
+    await page.click('[data-nav="updates"]');
+    await page.waitForSelector('#update-policy-form');
+    await pick('device',[],'device-picker');
+    await page.locator('#scope-picker strong',{hasText:'2 台设备'}).waitFor();
+    await shot('devices');
+    if (process.env.TEST_CACHE) {
+      await page.click('[data-action="sync-releases"]');
+    } else {
+      const upload = await fetch(BASE+'/api/v1/admin/updates/upload?version=2.0.6&platform=windows&fileName=test-windows.zip',{
+        method:'POST',headers:{Cookie:cookieHeader,'Content-Type':'application/octet-stream'},body:'test fixture'
+      });
+      assert.ok(upload.ok);
+      await page.click('[data-nav="updates"]');
+    }
+    const form = page.locator('#update-policy-form');
+    await form.locator('select[name="release"]').selectOption('tag:v2.0.6');
+    await form.locator('select[name="timing"]').selectOption('immediate');
+    await form.locator('button[type="submit"]').click();
+    await page.click('#cfm-ok');
+    await page.waitForFunction(()=>document.querySelector('#active-policy')?.textContent.includes('2 台设备'));
+    await sendStatus(cls1Dev,'后台下载 v2.0.6 · 64%');
+    await sendStatus(dev,'正在连接集控 · v2.0.6');
+    await page.getByText('后台下载 v2.0.6 · 64%').waitFor();
+    await page.waitForTimeout(process.env.TEST_CACHE ? 3800 : 800);
+    await shot('push-cache');
+    if (process.env.TEST_CACHE) {
+      await page.getByText('2 / 2 已就绪').waitFor({timeout:20000});
+    }
+    await sendStatus(cls1Dev,'安装程序已就绪 · 等待重启');
+    await sendStatus(dev,'正在下载 v2.0.6 · 78%');
+    await page.getByText('安装程序已就绪 · 等待重启').waitFor();
+    await page.getByText('正在下载 v2.0.6 · 78%').waitFor();
+    await shot('push-devices');
+    await sendStatus(cls1Dev,'','2.0.6');
+    await page.getByText('已是目标版本').waitFor();
+    await page.setViewportSize({width:390,height:844});
+    await shot('push-mobile');
+    assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
+    await page.setViewportSize({width:1440,height:900});
+    for (const key of ['permissions','notify','detail']) {
+      await page.click('[data-nav="'+key+'"]');
+      await page.waitForSelector('.settings-sheet h1');
+    }
+    assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
+    assert.deepEqual(failed,[]);
     console.log('WEB_E2E_ALL_PASSED');
   } finally {
     await browser.close();

@@ -1,14 +1,7 @@
-// Zuoyetie Central Control v3 — Target-First Spatial Workbench
-import {
-  BUILTIN_THEMES,
-  CARD_PRESETS,
-  argbToHex,
-  esc,
-  hexToArgbInt,
-  resolveCardVisual,
-  resolveThemeObject,
-} from './simulator.js';
-import { renderLibraryView, renderSettingsView } from './library-views.js';
+import {navigation, openPicker, scopeLabel, scopedDevices} from './scope.js';
+import {pushView, progressView, releaseFor} from './push.js';
+import { BUILTIN_THEMES, esc } from './simulator.js';
+import { renderLibraryView, renderAiView, renderSettingsView, packageManager } from './library-views.js';
 
 const appEl = document.getElementById('app');
 const modalRoot = document.getElementById('modal-root');
@@ -48,9 +41,6 @@ function isEditingFormField() {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable;
 }
 
-const FILL_SWATCHES = ['#FFFFFF', '#F7FBF8', '#FFFDF4', '#F2F8FF', '#FDF2F8', '#1A231E', '#182436'];
-const ACCENT_SWATCHES = ['#006D40', '#1D62A6', '#B06D22', '#B92C2C', '#6A3BC4', '#0F766E', '#67D9A1'];
-
 const state = {
   booted: false,
   initialized: true,
@@ -58,13 +48,12 @@ const state = {
   sseLive: false,
   sse: null,
 
-  view: 'workbench', // 'workbench' | 'library' | 'settings'
-  libraryTab: 'themes', // 'themes' | 'plugins' | 'updates'
-  inspectorTab: 'appearance', // 'appearance' | 'packages' | 'permissions' | 'notify' | 'detail'
+  view: 'workbench',
+  libraryTab: 'themes',
 
   dashboard: null,
   org: null,
-  splashEnabled: false,
+  splash: {},
   classes: [],
   devices: [],
   pairings: [],
@@ -81,11 +70,10 @@ const state = {
   serverLogs: [],
 
   // Target-first selection
-  treeSearch: '',
-  multiSelect: false,
+  pushChoice: null,
   focusTarget: { scope: 'global', targetId: '' }, // active target for screen & single-edit
   selectedTargets: [{ scope: 'global', targetId: '' }], // 1 or many targets
-  expandedClasses: new Set(),
+
 
   // Live preview & policy draft
   preview: null,
@@ -131,32 +119,12 @@ function targetKey(t) {
   return `${t.scope}:${t.targetId || ''}`;
 }
 
-function isTargetSelected(scope, targetId = '') {
-  const k = `${scope}:${targetId || ''}`;
-  return state.selectedTargets.some((t) => targetKey(t) === k);
-}
-
-function isTargetFocused(scope, targetId = '') {
-  return state.focusTarget.scope === scope && (state.focusTarget.targetId || '') === (targetId || '');
-}
-
 function getEffectiveTargets() {
-  if (state.multiSelect && state.selectedTargets.length > 0) return state.selectedTargets;
-  return [state.focusTarget];
+  return state.selectedTargets;
 }
 
-function countImpactedDevices(targets) {
-  const ids = new Set();
-  for (const t of targets) {
-    if (t.scope === 'global') {
-      state.devices.forEach((d) => ids.add(d.id));
-    } else if (t.scope === 'class') {
-      state.devices.filter((d) => d.classId === t.targetId).forEach((d) => ids.add(d.id));
-    } else if (t.scope === 'device') {
-      ids.add(t.targetId);
-    }
-  }
-  return ids.size;
+function countImpactedDevices() {
+  return scopedDevices(state).length;
 }
 
 function describeTarget(t) {
@@ -173,7 +141,9 @@ function getMergedPreviewPolicy() {
   const base = state.preview?.policy || {};
   const merged = { ...base };
   for (const [k, v] of Object.entries(state.draftPatch)) {
-    if (v === null) {
+    if (k === 'subjectCards') {
+      merged.subjectCards = {...merged.subjectCards, ...v};
+    } else if (v === null) {
       delete merged[k];
     } else {
       merged[k] = v;
@@ -217,7 +187,7 @@ function scheduleSseRefresh({ previewOnly = false, heartbeat = false } = {}) {
   clearTimeout(sseRefreshTimer);
   sseRefreshTimer = setTimeout(async () => {
     sseRefreshTimer = null;
-    if (!state.authed) return;
+    if (!state.authed || state.view === 'updates') return;
     try {
       if (previewOnly) {
         await refreshPreview({ keepDraft: state.draftDirty });
@@ -225,7 +195,7 @@ function scheduleSseRefresh({ previewOnly = false, heartbeat = false } = {}) {
       } else {
         await refreshCoreData({ keepDraft: state.draftDirty });
         // Avoid tearing down DOM while admin is actively typing in forms or modals.
-        if (heartbeat && (isEditingFormField() || modalRoot.innerHTML.trim() !== '')) {
+        if (state.view === 'updates' || heartbeat && (isEditingFormField() || modalRoot.innerHTML.trim() !== '')) {
           refreshScreen();
           return;
         }
@@ -248,7 +218,25 @@ function startSse() {
       const dot = document.querySelector('.sse-dot');
       if (dot) dot.classList.add('live');
     });
-    es.addEventListener('device_heartbeat', () => scheduleSseRefresh({ heartbeat: true }));
+    es.addEventListener('device_heartbeat', event => {
+      const {device} = JSON.parse(event.data);
+      const i = state.devices.findIndex(d => d.id === device.id);
+      if (i < 0) state.devices.push(device);
+      else state.devices[i] = device;
+      if (state.view === 'updates') paintProgress();
+      else if (state.view === 'workbench' || state.view === 'detail') scheduleSseRefresh({ heartbeat: true });
+    });
+    es.addEventListener('update_cache', event => {
+      const {assetId, progress} = JSON.parse(event.data);
+      const asset = state.updates.releases.flatMap(r=>r.assets).find(a=>a.id===assetId);
+      if (!asset) return;
+      asset.downloadProgress = progress;
+      asset.cached = progress.status === 'done';
+      if (asset.cached) asset.size = progress.received;
+      paintProgress();
+    });
+    es.addEventListener('update', refreshTransfers);
+    es.addEventListener('appearance', () => scheduleSseRefresh({heartbeat:true}));
     es.addEventListener('homework', () => scheduleSseRefresh({ previewOnly: true }));
     es.addEventListener('pairings', () => scheduleSseRefresh());
     es.addEventListener('themes', () => scheduleSseRefresh());
@@ -272,6 +260,7 @@ let draftRevision = 0;
 let targetAtEdit = '';
 const targetSignature = () => JSON.stringify(getEffectiveTargets().map(targetKey));
 const expandedPanels = new Set(['colors']);
+let designSubject = 'chinese';
 appEl.addEventListener('toggle', event => {
   const panel = event.target.dataset?.panel;
   if (!panel) return;
@@ -293,7 +282,10 @@ async function refreshPreview({ keepDraft = false } = {}) {
   const revision = draftRevision;
   const t = state.focusTarget || { scope: 'global', targetId: '' };
   const qs = `scope=${encodeURIComponent(t.scope)}${t.targetId ? `&targetId=${encodeURIComponent(t.targetId)}` : ''}`;
-  const prev = await api('GET', `/api/v1/admin/preview?${qs}`);
+  const previous = state.preview;
+  const hint = previous?.appearanceDigest || '';
+  const prev = await api('GET', `/api/v1/admin/preview?${qs}&appearance=${encodeURIComponent(hint)}`);
+  if (hint && prev.appearanceDigest === hint && !prev.appearance) prev.appearance = previous.appearance;
   if (token !== previewSequence || targetKey(t) !== targetKey(state.focusTarget)) return;
   state.preview = prev;
   if (prev.themePack && prev.effectiveThemeId) {
@@ -317,7 +309,7 @@ async function refreshCoreData({ keepDraft = false } = {}) {
   ]);
   state.dashboard = dash;
   state.org = org;
-  state.splashEnabled = Boolean(splash?.enabled);
+  state.splash = splash;
   state.classes = classes;
   state.devices = devices;
   state.pairings = pairings;
@@ -325,42 +317,51 @@ async function refreshCoreData({ keepDraft = false } = {}) {
   state.plugins = plugins;
   state.announcements = anns;
   state.commands = cmds;
-  if (state.expandedClasses.size === 0) {
-    classes.slice(0, 6).forEach((c) => state.expandedClasses.add(c.id));
-  }
-  // Ensure focus target still exists
-  if (state.focusTarget.scope === 'class' && !classes.some((c) => c.id === state.focusTarget.targetId)) {
-    state.focusTarget = { scope: 'global', targetId: '' };
-    state.selectedTargets = [{ scope: 'global', targetId: '' }];
-  }
-  if (state.focusTarget.scope === 'device' && !devices.some((d) => d.id === state.focusTarget.targetId)) {
-    state.focusTarget = { scope: 'global', targetId: '' };
-    state.selectedTargets = [{ scope: 'global', targetId: '' }];
+  // A removed member may never silently widen the remaining scope.
+  const valid = state.selectedTargets.filter(t => t.scope === 'global' ||
+    (t.scope === 'class' ? classes : devices).some(row=>row.id===t.targetId));
+  if (valid.length !== state.selectedTargets.length) {
+    discardDraft();
+    state.selectedTargets = valid.length ? valid : [{scope:'global',targetId:''}];
+    state.focusTarget = state.selectedTargets[0];
+    snack('所选目标已变更，请核对应用范围');
   }
   await loadAllThemePacks();
   await refreshPreview({ keepDraft });
 }
 
 async function loadLibraryExtra() {
-  const upd = await api('GET', '/api/v1/admin/updates/policy').catch(() => ({ policy: {}, releases: [] }));
+  const upd = await api('GET', '/api/v1/admin/updates/policy');
   state.updates = upd;
 }
 
+async function loadAi() {
+  state.ai = await api('GET', '/api/v1/admin/ai/config');
+}
+
 async function loadSettingsExtra() {
-  const [ai, invites, rules, logs] = await Promise.all([
-    api('GET', '/api/v1/admin/ai/config').catch(() => ({ enabled: false, llmProviders: [], asrProviders: [] })),
+  const [invites, rules, logs] = await Promise.all([
     api('GET', '/api/v1/admin/invites').catch(() => []),
     api('GET', '/api/v1/admin/provisioning-rules').catch(() => []),
     api('GET', '/api/v1/admin/logs').catch(() => ({ logs: [] })),
   ]);
-  state.ai = ai;
   state.invites = invites;
   state.provisioningRules = rules;
   state.audits = state.dashboard?.recentAudits || [];
   state.serverLogs = Array.isArray(logs?.logs) ? logs.logs : Array.isArray(logs) ? logs : [];
 }
 
+function bootStep(step, label) {
+  const progress = document.getElementById('admin-meter');
+  if (progress) {
+    progress.value = step;
+    document.getElementById('admin-step').textContent = label;
+    document.getElementById('admin-count').textContent = step + ' / 5';
+  }
+}
+
 async function boot() {
+  bootStep(2, '正在连接集控服务');
   try {
     const b = await fetch(apiUrl('/api/v1/bootstrap')).then((r) => r.json());
     state.initialized = Boolean(b.initialized);
@@ -370,15 +371,20 @@ async function boot() {
       return;
     }
     try {
+      bootStep(3, '正在验证管理会话');
       await api('GET', '/api/v1/admin/org');
+      bootStep(4, '正在同步班级与设备');
       await refreshCoreData();
+      bootStep(5, '正在打开控制台');
       state.authed = true;
       startSse();
     } catch {
       state.authed = false;
     }
   } catch (e) {
-    snack('连接服务端失败：' + e.message, 'err');
+    bootStep(2, '连接失败，请重新加载');
+    document.getElementById('admin-retry').hidden = false;
+    return;
   }
   state.booted = true;
   render();
@@ -408,13 +414,16 @@ function presentBoard(id, studioPack = null) {
   if (policy.scale == null && Number.isFinite(meta.scale)) policy.scale = meta.scale;
   const activeDate = /^\d{4}-\d{2}-\d{2}$/.test(meta.activeDate) ? meta.activeDate : data.today;
   const mode = meta.mode === 'checkin' ? 'checkin' : 'board';
+  const art = data.appearance;
   const resolvedPack =
     studioPack ||
+    (art?.themePack?.id === policy.theme ? art.themePack : null) ||
     state.themePacks[policy.theme] ||
     (data.effectiveThemeId === policy.theme ? data.themePack : null) ||
     null;
   const payload = {
-    class: cls, org: data.org, board: data.board, policy,
+    class: cls, org: data.org, policy,
+    board: art ? {...data.board, cardStyles:art.cardStyles, cardBg:art.cardBg, prefs:art.prefs} : data.board,
     themePack: resolvedPack,
     announcements: data.announcements,
     activeDate,
@@ -465,7 +474,7 @@ function fitScreen({frame, slot, width, height}) {
   frame.style.transform = 'translate(-50%,-50%) scale(' + scale + ')';
 }
 function sendBoard(entry) {
-  if (!entry.ready || !entry.payload) return;
+  if (!entry.ready || !entry.payload || entry.editSubject) return;
   entry.frame.contentWindow?.postMessage('zyt:board:' + JSON.stringify(entry.payload), location.origin);
 }
 function disposeBoard(id) {
@@ -482,6 +491,17 @@ window.addEventListener('message', (event) => {
     if (!frame.isConnected || event.source !== frame.contentWindow) continue;
     if (event.data === 'zyt:ready') {
       entry.ready = true;
+      sendBoard(entry);
+    } else if (entry.editSubject && event.data.startsWith('zyt:design:')) {
+      if (entry.editScope !== targetSignature()) return;
+      const id = entry.editSubject;
+      const saved = JSON.parse(event.data.slice('zyt:design:'.length));
+      if (Object.hasOwn(saved, id)) mutateDraft({subjectCards:{[id]:saved[id]}});
+    } else if (entry.editSubject && event.data === 'zyt:editor-closed') {
+      entry.editSubject = null;
+      slot.classList.remove('editing');
+      frame.inert = true;
+      render();
       sendBoard(entry);
     } else if (payload && event.data === 'zyt:painted:' + payload.serial) {
       clearTimeout(entry.timer);
@@ -515,6 +535,7 @@ function mutateDraft(patchObj, { immediateSim = true, autoPush = true } = {}) {
   if (targetAtEdit !== targetSignature()) discardDraft();
   targetAtEdit = targetSignature();
   draftRevision++;
+  if (patchObj.subjectCards) patchObj.subjectCards = {...state.draftPatch.subjectCards,...patchObj.subjectCards};
   Object.assign(state.draftPatch, patchObj);
   state.draftDirty = true;
   if (immediateSim) refreshScreen();
@@ -641,10 +662,8 @@ function renderLogin() {
 // =========================================================================
 // Rendering: Target-First Spatial Workbench
 // =========================================================================
-function renderTargetTree() {
-  const q = state.treeSearch.trim().toLowerCase();
+function pendingDevices() {
   const pending = (state.pairings || []).filter((p) => p.status === 'pending');
-  const onlineTotal = state.devices.filter((d) => d.online).length;
 
   const pendingHtml = pending.length
     ? `
@@ -677,125 +696,7 @@ function renderTargetTree() {
       </div>`
     : '';
 
-  const classNodes = state.classes
-    .filter((c) => {
-      if (!q) return true;
-      if ((c.name || '').toLowerCase().includes(q) || (c.grade || '').toLowerCase().includes(q)) return true;
-      return state.devices.some((d) => d.classId === c.id && ((d.name || '').toLowerCase().includes(q) || (d.ip || '').includes(q)));
-    })
-    .map((c) => {
-      const devs = state.devices.filter((d) => d.classId === c.id);
-      const filteredDevs = q
-        ? devs.filter((d) => (d.name || '').toLowerCase().includes(q) || (d.ip || '').includes(q) || (c.name || '').toLowerCase().includes(q))
-        : devs;
-      const onlineCount = devs.filter((d) => d.online).length;
-      const expanded = state.expandedClasses.has(c.id) || Boolean(q);
-      const selected = state.multiSelect ? isTargetSelected('class', c.id) : isTargetFocused('class', c.id);
-
-      const devRows = expanded
-        ? filteredDevs
-            .map((d) => {
-              const devSel = state.multiSelect ? isTargetSelected('device', d.id) : isTargetFocused('device', d.id);
-              return `
-                <div class="target-node device-node ${devSel ? 'selected' : ''}" data-select-target="device" data-target-id="${esc(d.id)}">
-                  ${
-                    state.multiSelect
-                      ? `<input type="checkbox" class="target-node-check" ${devSel ? 'checked' : ''} data-check-target="device" data-target-id="${esc(d.id)}" />`
-                      : ''
-                  }
-                  <span class="status-dot ${d.cloneAlert ? 'alert' : d.online ? 'online' : ''}" title="${d.cloneAlert ? '硬件指纹异常' : d.online ? '在线' : '离线'}"></span>
-                  <div class="target-node-main">
-                    <div class="target-node-title">${esc(d.name)}</div>
-                    <div class="target-node-meta">${esc(d.appVersion || 'v?')} · ${esc(d.meta?.theme || '默认主题')}</div>
-                  </div>
-                </div>`;
-            })
-            .join('')
-        : '';
-
-      return `
-        <div>
-          <div class="target-node ${selected ? 'selected' : ''}" data-select-target="class" data-target-id="${esc(c.id)}">
-            ${
-              state.multiSelect
-                ? `<input type="checkbox" class="target-node-check" ${selected ? 'checked' : ''} data-check-target="class" data-target-id="${esc(c.id)}" />`
-                : `<button type="button" class="btn xs ghost" style="padding:1px 4px" data-toggle-expand="${esc(c.id)}" aria-label="展开">${expanded ? '▾' : '▸'}</button>`
-            }
-            <div class="target-node-main">
-              <div class="target-node-title">${esc(c.name)}</div>
-              <div class="target-node-meta">${devs.length ? onlineCount + ' / ' + devs.length + ' 在线 · ' : ''}今日 ${c.todayCount || 0} 项</div>
-            </div>
-          </div>
-          ${devRows}
-        </div>`;
-    })
-    .join('');
-
-  const unassignedDevs = state.devices.filter((d) => !d.classId);
-  const globalSel = state.multiSelect ? isTargetSelected('global', '') : isTargetFocused('global', '');
-
-  return `
-    <aside class="tree-pane">
-      <div class="tree-header">
-        <div class="tree-mode-bar">
-          <div class="seg-mini">
-            <button type="button" class="${!state.multiSelect ? 'active' : ''}" data-tree-mode="single">单选</button>
-            <button type="button" class="${state.multiSelect ? 'active' : ''}" data-tree-mode="multi">多选</button>
-          </div>
-          ${
-            state.multiSelect
-              ? `<div class="row" style="gap:4px">
-                   <button type="button" class="btn xs ghost" data-action="select-all-classes">全选班</button>
-                   <button type="button" class="btn xs ghost" data-action="clear-multi">清空</button>
-                 </div>`
-              : state.devices.length ? `<span class="badge-pill ok">${onlineTotal}/${state.devices.length} 在线</span>` : ''
-          }
-        </div>
-        <input class="input sm" id="tree-search-input" value="${esc(state.treeSearch)}" placeholder="搜索班级、教室设备或 IP…" />
-      </div>
-
-      <div class="tree-scroll">
-        ${pendingHtml}
-        <div class="target-node ${globalSel ? 'selected' : ''}" data-select-target="global" data-target-id="">
-          ${
-            state.multiSelect
-              ? `<input type="checkbox" class="target-node-check" ${globalSel ? 'checked' : ''} data-check-target="global" data-target-id="" />`
-              : ''
-          }
-          <img class="brand-logo sm" src="./brand.svg" alt="" />
-          <div class="target-node-main">
-            <div class="target-node-title">全校设置</div>
-            <div class="target-node-meta">${state.classes.length} 个班级 · ${onlineTotal}/${state.devices.length} 设备在线</div>
-          </div>
-        </div>
-
-        <div class="tree-section-label">
-          <span>班级</span>
-          <span>${state.classes.length}</span>
-        </div>
-        ${classNodes || '<div class="muted" style="padding:12px 8px;font-size:12.5px">没有匹配的班级或设备</div>'}
-
-        ${
-          unassignedDevs.length
-            ? `<div class="tree-section-label"><span>未分配班级设备</span><span>${unassignedDevs.length}</span></div>
-               ${unassignedDevs
-                 .map((d) => {
-                   const sel = state.multiSelect ? isTargetSelected('device', d.id) : isTargetFocused('device', d.id);
-                   return `<div class="target-node device-node ${sel ? 'selected' : ''}" data-select-target="device" data-target-id="${esc(d.id)}">
-                     <span class="status-dot ${d.online ? 'online' : ''}"></span>
-                     <div class="target-node-main"><div class="target-node-title">${esc(d.name)}</div></div>
-                   </div>`;
-                 })
-                 .join('')}`
-            : ''
-        }
-      </div>
-
-      <div class="tree-footer">
-        <button type="button" class="btn sm soft" data-action="open-new-class">+ 新建班级</button>
-        <button type="button" class="btn sm" data-action="open-enroll-guide">+ 接入设备</button>
-      </div>
-    </aside>`;
+  return pendingHtml;
 }
 
 function renderStagePane() {
@@ -804,15 +705,7 @@ function renderStagePane() {
   const dev = state.preview?.device;
   const cls = state.preview?.class;
 
-  const titleLabel =
-    targets.length > 1
-      ? `批量设置 ${targets.length} 个目标`
-      : state.focusTarget.scope === 'global'
-        ? '看板预览'
-        : state.focusTarget.scope === 'class'
-          ? `${cls?.name || '班级'}`
-          : `${dev?.name || '设备'}`;
-
+  const titleLabel = '作业看板';
   const boardUrl = apiUrl(cls?.slug ? `/c/${encodeURIComponent(cls.slug)}` : '/');
   const meta = dev?.meta || {};
   const vpW = Math.max(800, Math.min(4096, Number(meta.viewport?.w) || 1440));
@@ -822,6 +715,7 @@ function renderStagePane() {
   const activeMode = meta.mode === 'checkin' ? '交作业登记' : '作业看板';
   const activeDate = /^\d{4}-\d{2}-\d{2}$/.test(meta.activeDate) ? meta.activeDate : (state.preview?.today || '');
   const stageMetaParts = [
+    cls?.name,
     `${vpW}×${vpH}`,
     `${Math.round(activeScale * 100)}%`,
     activeMode,
@@ -841,40 +735,37 @@ function renderStagePane() {
           <div class="stage-meta-line">${esc(stageMetaParts.join(' · '))}</div>
         </div>
         <div class="row-wrap">
-          <label class="live-sync-pill ${state.liveSync ? 'on' : ''}" title="开启后，右侧调节主题和卡片样式会实时同步推送到选中设备">
+          <label class="live-sync-pill ${state.liveSync ? 'on' : ''}" title="将科目卡片和窗口设置同步到所选范围">
             <span>实时同步</span>
             <span class="switch"><input type="checkbox" id="toggle-live-sync" ${state.liveSync ? 'checked' : ''} /><span class="switch-track"></span></span>
           </label>
-          <button type="button" class="btn sm" data-action="expand-board">全屏查看</button>
-          <a class="btn sm soft" href="${boardUrl}" target="_blank" rel="noopener">打开看板</a>
+          <button class="btn primary announce" data-quick-action="popup">
+            <svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="none" aria-hidden="true"><path d="M3 9h5l12-5v16L8 15H3z M8 9v6l2 6H6l-2-6"/></svg>通知与公告
+          </button>
         </div>
       </div>
-
       <div id="classroom" aria-label="教室大屏"></div>
-
       <div class="stage-actions-bar">
-        <div class="row-wrap">
-          <button type="button" class="btn sm soft" data-quick-action="popup">发通知</button>
-          <button type="button" class="btn sm soft" data-quick-action="announcement">发公告</button>
-          <button type="button" class="btn sm" data-quick-cmd="sync_now">立即同步</button>
-          <details class="stage-more"><summary>更多</summary>
-            <button type="button" class="btn sm" data-quick-cmd="reload_plugins">重载插件</button>
-            <button type="button" class="btn sm" data-quick-cmd="check_update">检查更新</button>
-            <button type="button" class="btn sm" data-quick-cmd="restart_update">立即重启更新</button>
-          </details>
+        ${targets.length > 1 ? `<select id="preview-target" class="select sm" aria-label="切换预览">${targets.map((t,i)=>`<option value="${i}" ${targetKey(t)===targetKey(state.focusTarget)?'selected':''}>预览 · ${esc(describeTarget(t))}</option>`).join('')}</select>` :
+        `<span class="stage-meta-line">${dev ? (state.preview?.appearance ? '已同步设备外观' : '等待设备上报外观') : '班级预览'}</span>`}
+        <div class="row">
+          <button class="btn sm ghost" data-action="expand-board">全屏预览</button>
+          <details class="stage-more"><summary>更多操作</summary><div>
+            <a href="${boardUrl}" target="_blank" rel="noopener">打开网页看板</a>
+            <button data-quick-cmd="sync_now">立即同步</button>
+            <button data-quick-cmd="reload_plugins">重载插件</button>
+            <button data-quick-cmd="check_update">检查更新</button>
+            <button data-quick-cmd="restart_update">立即重启更新</button>
+            ${targets.length===1?'<button data-action="open-policy-history">历史版本</button>':''}
+          </div></details>
         </div>
-        ${
-          targets.length === 1
-            ? `<button type="button" class="btn sm ghost" data-action="open-policy-history">历史版本</button>`
-            : ''
-        }
       </div>
 
     </main>`;
 }
 
 function sourceTag(key) {
-  if (state.multiSelect && state.selectedTargets.length > 1) return '';
+  if (state.selectedTargets.length > 1) return '';
   const src = state.preview?.layerSources?.[key];
   const scope = state.focusTarget.scope;
   if (!src || src === 'default') return '';
@@ -886,139 +777,26 @@ function sourceTag(key) {
 }
 
 function renderInspectorAppearance(merged) {
-  const activeThemeId = getActiveThemeId(merged);
-  const themeObj = resolveThemeObject(activeThemeId, state.themePacks);
-  const card = resolveCardVisual(merged, themeObj);
-  const allThemes = [
-    ...BUILTIN_THEMES,
-    ...(state.themes || []).map((t) => resolveThemeObject(t.id, state.themePacks)),
-  ];
-  const presetId = merged.cardStylePreset || '';
+  const subjects = new Map(Object.entries({chinese:'语文',math:'数学',english:'英语',physics:'物理',chemistry:'化学',biology:'生物',politics:'政治',history:'历史',geography:'地理',other:'其他'}));
+  const board = state.preview?.board || {};
+  for (const subject of [...(board.subjects || []),...(merged.managedSubjects || [])]) subjects.set(subject.id,subject.name);
+  for (const id of board.archivedSubjects || []) subjects.delete(id);
+  if (!subjects.has(designSubject)) designSubject = subjects.keys().next().value;
+  const local = state.preview?.appearance;
+  const designed = id => merged.subjectCards?.[id] ? '集控设计' :
+    local?.cardStyles?.[id]?.image ? '设备背景' : local?.cardStyles?.[id] || local?.cardBg?.[id] ? '设备设计' : '';
 
   return `
     <div class="inspector-section">
       <div class="inspector-sec-head">
-        <div class="inspector-sec-title">主题</div>
-        <div class="row" style="gap:4px">
-          ${sourceTag('theme')}
-          <button type="button" class="btn xs soft" data-action="new-theme-studio">+ 新建</button>
-        </div>
+        <div class="inspector-sec-title">分科目卡片</div>
       </div>
-      <div class="theme-grid" role="radiogroup" aria-label="大屏主题">
-        ${allThemes
-          .map((t) => {
-            const bgTop = t.board?.top || t.colors?.surface || '#eef6f1';
-            const bgBot = t.board?.bottom || bgTop;
-            const cFill = t.card?.fill || t.colors?.surfaceContainerLow || '#ffffff';
-            const cAcc = t.card?.accent || t.colors?.primary || '#006d40';
-            const isSel = activeThemeId === t.id;
-            return `
-              <button type="button" class="theme-tile ${isSel ? 'active' : ''}" data-pick-theme="${esc(t.id)}" aria-pressed="${isSel}">
-                <div class="theme-preview-bar" style="background:linear-gradient(135deg,${esc(bgTop)},${esc(bgBot)})">
-                  <div class="theme-preview-card" style="background:${esc(cFill)};border-left-color:${esc(cAcc)}"></div>
-                  <div class="theme-preview-card" style="background:${esc(cFill)};border-left-color:${esc(cAcc)}"></div>
-                </div>
-                <div class="theme-tile-name">${esc(t.name)}</div>
-              </button>`;
-          })
-          .join('')}
+      <div class="subject-editor">
+        <select id="design-subject" aria-label="设计科目" class="select">
+          ${[...subjects].map(([id,name])=>`<option value="${esc(id)}" ${id===designSubject?'selected':''}>${esc(name)}${designed(id)?' · '+designed(id):''}</option>`).join('')}
+        </select>
+        <button class="btn soft" id="edit-design">设计卡片</button>
       </div>
-      <div style="margin-top:10px">
-        <label class="switch-row">
-          <div class="switch-info"><div class="switch-title">锁定主题 ${sourceTag('lockTheme')}</div></div>
-          <span class="switch"><input type="checkbox" data-policy-bool="lockTheme" ${merged.lockTheme ? 'checked' : ''} /><span class="switch-track"></span></span>
-        </label>
-      </div>
-    </div>
-
-    <div class="inspector-section">
-      <div class="inspector-sec-head">
-        <div class="inspector-sec-title">卡片样式</div>
-        ${sourceTag('cardStylePreset')}
-      </div>
-
-      <div class="field">
-        <div class="chip-bar" role="radiogroup" aria-label="卡片样式">
-          ${Object.entries(CARD_PRESETS)
-            .map(([id, meta]) => {
-              const dotColor = meta.style?.accent || '';
-              return `<button type="button" class="choice-chip ${presetId === id ? 'active' : ''}" data-card-preset="${esc(id)}" aria-pressed="${presetId === id}">${dotColor ? `<span class="preset-dot" style="background:${esc(dotColor)}"></span>` : ''}<span>${esc(meta.label)}</span></button>`;
-            })
-            .join('')}
-        </div>
-      </div>
-
-      <details data-panel="colors" ${expandedPanels.has('colors') ? 'open':''}><summary>配色</summary>
-      <div class="field">
-        <div class="field-label">
-          <span>卡片底色</span>
-          <button type="button" class="btn xs ghost" data-card-clear-color="fill">跟随主题</button>
-        </div>
-        <div class="color-chip-row">
-          ${FILL_SWATCHES.map(
-            (hex) =>
-              `<button type="button" class="color-swatch ${argbToHex(card.fill) === hex ? 'active' : ''}" style="background:${hex}" data-card-color="fill" data-hex="${hex}" title="${hex}"></button>`
-          ).join('')}
-          <input type="color" class="color-picker-input" data-card-color-input="fill" value="${esc(argbToHex(card.fill, '#FFFFFF'))}" />
-        </div>
-      </div>
-
-      <div class="field">
-        <div class="field-label">
-          <span>卡片强调色</span>
-          <button type="button" class="btn xs ghost" data-card-clear-color="accent">按科目色</button>
-        </div>
-        <div class="color-chip-row">
-          ${ACCENT_SWATCHES.map(
-            (hex) =>
-              `<button type="button" class="color-swatch ${argbToHex(card.accent) === hex ? 'active' : ''}" style="background:${hex}" data-card-color="accent" data-hex="${hex}" title="${hex}"></button>`
-          ).join('')}
-          <input type="color" class="color-picker-input" data-card-color-input="accent" value="${esc(argbToHex(card.accent, '#006D40'))}" />
-        </div>
-      </div>
-
-      </details>
-      <details data-panel="layout" ${expandedPanels.has('layout') ? 'open':''}><summary>间距与边框</summary>
-      <div class="slider-row">
-        <div class="slider-head"><span>圆角半径</span><span class="slider-val" id="val-radius">${Math.round(card.radius)} px</span></div>
-        <input type="range" class="range-input" min="0" max="40" step="1" value="${Math.round(card.radius)}" data-card-num="radius" />
-      </div>
-      <div class="slider-row">
-        <div class="slider-head"><span>边框粗细</span><span class="slider-val" id="val-border">${Number(card.border).toFixed(1)} px</span></div>
-        <input type="range" class="range-input" min="0" max="4" step="0.5" value="${Number(card.border)}" data-card-num="border" />
-      </div>
-      <div class="slider-row">
-        <div class="slider-head"><span>阴影层次</span><span class="slider-val" id="val-shadow">${Math.round(card.shadow)}</span></div>
-        <input type="range" class="range-input" min="0" max="28" step="1" value="${Math.round(card.shadow)}" data-card-num="shadow" />
-      </div>
-      <div class="grid-2">
-        <div class="slider-row">
-          <div class="slider-head"><span>内边距</span><span class="slider-val" id="val-padding">${Number(card.padding).toFixed(2)}x</span></div>
-          <input type="range" class="range-input" min="0.6" max="1.6" step="0.05" value="${Number(card.padding)}" data-card-num="padding" />
-        </div>
-        <div class="slider-row">
-          <div class="slider-head"><span>条目间距</span><span class="slider-val" id="val-gap">${Number(card.gap).toFixed(2)}x</span></div>
-          <input type="range" class="range-input" min="0.5" max="2.0" step="0.05" value="${Number(card.gap)}" data-card-num="gap" />
-        </div>
-      </div>
-
-      <div class="grid-2" style="margin:8px 0">
-        <label class="switch-row">
-          <div class="switch-info"><div class="switch-title">左侧色条</div></div>
-          <span class="switch"><input type="checkbox" data-card-bool="stripe" ${card.stripe ? 'checked' : ''} /><span class="switch-track"></span></span>
-        </label>
-        <label class="switch-row">
-          <div class="switch-info"><div class="switch-title">条目分隔线</div></div>
-          <span class="switch"><input type="checkbox" data-card-bool="divider" ${card.divider ? 'checked' : ''} /><span class="switch-track"></span></span>
-        </label>
-      </div>
-
-      <div class="field">
-        <div class="field-label">副标题</div>
-        <input class="input sm" data-card-str="caption" maxlength="40" value="${esc(card.caption || '')}" placeholder="如：今日作业请认真完成" />
-      </div>
-
-      </details>
       <label class="switch-row">
         <div class="switch-info">
           <div class="switch-title">锁定卡片样式 ${sourceTag('lockCardStyles')}</div>
@@ -1070,7 +848,8 @@ function getAssignmentModeForTarget(assignments, target) {
 function renderInspectorPackages() {
   const focus = state.focusTarget;
   const targetCount = getEffectiveTargets().length;
-  const scopeNote = targetCount > 1 ? `将同时分配给已选中的 ${targetCount} 个目标` : `直接分配给「${describeTarget(focus)}」`;
+  const merged = getMergedPreviewPolicy();
+  const activeTheme = getActiveThemeId(merged);
 
   const themeRows = (state.themes || []).length
     ? state.themes
@@ -1135,11 +914,22 @@ function renderInspectorPackages() {
     : `<div class="muted" style="font-size:12.5px">暂无插件，可上传 .ztp 压缩包或安装官方示例插件。</div>`;
 
   return `
-    <div class="badge-pill brand" style="align-self:flex-start">${esc(scopeNote)}</div>
+    <div class="inspector-section">
+      <div class="inspector-sec-head"><div class="inspector-sec-title">内置主题</div>${sourceTag('theme')}</div>
+      <div class="row" style="flex-wrap:wrap">
+        <select id="builtin-theme" aria-label="内置主题" class="select" style="width:auto;flex:1">
+          ${BUILTIN_THEMES.some(t=>t.id===activeTheme)?'':'<option value="" disabled selected>选择内置主题</option>'}
+          ${BUILTIN_THEMES.map(t=>'<option value="'+esc(t.id)+'" '+(t.id===activeTheme?'selected':'')+'>'+esc(t.name)+'</option>').join('')}
+        </select>
+        <label class="row"><input type="checkbox" id="builtin-lock" ${merged.lockTheme?'checked':''}> 锁定主题</label>
+        <button type="button" class="btn soft" id="apply-builtin">应用</button>
+      </div>
+    </div>
     <div class="inspector-section">
       <div class="inspector-sec-head">
-        <div class="inspector-sec-title">下发主题包 (.zytheme)</div>
+        <div class="inspector-sec-title">主题包</div>
         <div class="row" style="gap:5px">
+          <button type="button" class="btn xs soft" data-action="new-theme-studio">新建主题包</button>
           <button type="button" class="btn xs soft" data-action="install-starter-themes">官方示例</button>
           <label class="btn xs" style="cursor:pointer">上传<input type="file" accept=".zytheme,.json" id="quick-upload-theme" style="display:none" /></label>
         </div>
@@ -1149,7 +939,7 @@ function renderInspectorPackages() {
 
     <div class="inspector-section">
       <div class="inspector-sec-head">
-        <div class="inspector-sec-title">下发插件包 (.ztp / JSON)</div>
+        <div class="inspector-sec-title">插件</div>
         <div class="row" style="gap:5px">
           <button type="button" class="btn xs soft" data-action="install-starter-plugins">官方示例</button>
           <label class="btn xs" style="cursor:pointer">上传<input type="file" accept=".ztp,.zip,.json,.ztplugin.json" id="quick-upload-plugin" style="display:none" /></label>
@@ -1228,13 +1018,12 @@ function renderInspectorPermissions(merged) {
 
 function renderInspectorNotify() {
   const targets = getEffectiveTargets();
-  const focus = state.focusTarget;
-  const relevantAnns = (state.announcements || []).filter((a) => {
+  const relevantAnns = (state.announcements || []).filter((a) => targets.some(focus => {
     if (focus.scope === 'global') return a.scope === 'global';
     if (focus.scope === 'class') return a.scope === 'global' || (a.scope === 'class' && a.targetId === focus.targetId);
     const dev = state.devices.find((d) => d.id === focus.targetId);
     return a.scope === 'global' || (a.scope === 'class' && a.targetId === dev?.classId) || (a.scope === 'device' && a.targetId === focus.targetId);
-  });
+  }));
 
   return `
     <div class="inspector-section">
@@ -1456,7 +1245,7 @@ function renderInspectorDetail() {
     <div class="inspector-section">
       <div class="inspector-sec-head">
         <div class="inspector-sec-title">全校运行概况</div>
-        <span class="badge-pill brand">v${esc(state.dashboard?.serverVersion || '2.0.5')}</span>
+        <span class="badge-pill brand">v${esc(state.dashboard?.serverVersion || '2.0.6')}</span>
       </div>
       <div class="muted" style="font-size:12.5px;line-height:1.9">
         学校名称：<strong>${esc(state.org?.name || '—')}</strong><br/>
@@ -1477,84 +1266,105 @@ function renderInspectorDetail() {
     </div>`;
 }
 
-function renderInspectorPane() {
-  const merged = getMergedPreviewPolicy();
-  const targets = getEffectiveTargets();
-  const tab = state.inspectorTab || 'appearance';
-  const tabs = [
-    ['appearance', '外观'],
-    ['packages', '资源'],
-    ['permissions', '权限'],
-    ['notify', '通知'],
-    ['detail', '详情'],
-  ];
-
-  let bodyHtml = '';
-  if (tab === 'appearance') bodyHtml = renderInspectorAppearance(merged);
-  else if (tab === 'packages') bodyHtml = renderInspectorPackages();
-  else if (tab === 'permissions') bodyHtml = renderInspectorPermissions(merged);
-  else if (tab === 'notify') bodyHtml = renderInspectorNotify();
-  else bodyHtml = renderInspectorDetail();
-
+function saveFooter() {
   return `
-    <aside class="inspector-pane">
-      <div class="inspector-head">
-        <div class="inspector-tabs">
-          ${tabs
-            .map(
-              ([id, label]) =>
-                `<button type="button" class="inspector-tab ${tab === id ? 'active' : ''}" data-inspector-tab="${id}">${label}</button>`
-            )
-            .join('')}
-        </div>
-      </div>
-
-      <div class="inspector-body">${bodyHtml}</div>
-
       <div class="inspector-footer">
         <span id="draft-status-pill" role="status" class="badge-pill" style="margin-right:auto">${state.draftDirty ? '未保存' : '已保存'}</span>
         <button type="button" class="btn sm ghost" data-action="reset-draft">重置</button>
         <button type="button" class="btn sm primary" id="btn-apply-policy" ${state.draftDirty ? '' : 'disabled'}>应用更改</button>
-      </div>
-    </aside>`;
+      </div>`;
+}
+
+function mainPanel() {
+  if (state.view === 'workbench') return `<div class="workbench">${renderStagePane()}
+    <aside class="inspector-pane"><div class="inspector-body">${renderInspectorAppearance(getMergedPreviewPolicy())}</div>${saveFooter()}</aside></div>`;
+  if (state.view === 'library') return renderLibraryView(state);
+  if (state.view === 'settings') return renderSettingsView(state);
+  const panels = {
+    ai: ['AI 服务', () => renderAiView(state)],
+    packages: ['主题与插件', renderInspectorPackages],
+    permissions: ['使用权限', () => renderInspectorPermissions(getMergedPreviewPolicy()) + saveFooter()],
+    notify: ['通知与指令', renderInspectorNotify],
+    detail: ['班级与设备', () => pendingDevices() + renderInspectorDetail() +
+      '<div class="row"><button class="btn" data-action="open-new-class">新建班级</button><button class="btn" data-action="open-enroll-guide">接入设备</button></div>'],
+    updates: ['版本推送', () => pushView(state,packageManager(state))],
+  };
+  const [title,content] = panels[state.view];
+  const targets = getEffectiveTargets();
+  const scope = state.view === 'ai' ? '全校共用 · 设备使用权限在「使用权限」中设置' : targets.length === 1 ? scopeLabel(state) : targets.map(describeTarget).join('、');
+  return `<main class="page-scroll"><div class="settings-sheet"><h1>${title}</h1>
+    <div class="scope-caption" title="${esc(scope)}">${esc(scope)}</div>${content()}</div></main>`;
 }
 
 function renderShell() {
-  const pendingCount = (state.pairings || []).filter((p) => p.status === 'pending').length;
-  let mainContent = '';
-  if (state.view === 'workbench') {
-    mainContent = `<div class="workbench">${renderTargetTree()}${renderStagePane()}${renderInspectorPane()}</div>`;
-  } else if (state.view === 'library') {
-    mainContent = renderLibraryView(state);
-  } else {
-    mainContent = renderSettingsView(state);
-  }
-
-  return `
-    <div class="admin-shell">
-      <header class="topbar">
-        <div class="topbar-left">
-          <img class="brand-logo" src="./brand.svg" alt="作业帖" />
-          <div class="topbar-title-group">
-            <div class="topbar-org">${esc(state.org?.name || '作业帖集控中心')}</div>
-          </div>
-        </div>
-
-        <nav class="top-nav" aria-label="主导航">
-          <button type="button" class="top-nav-btn ${state.view === 'workbench' ? 'active' : ''}" data-nav="workbench">控制中心</button>
-          <button type="button" class="top-nav-btn ${state.view === 'library' ? 'active' : ''}" data-nav="library">资源库</button>
-          <button type="button" class="top-nav-btn ${state.view === 'settings' ? 'active' : ''}" data-nav="settings">系统设置</button>
-        </nav>
-
-        <div class="topbar-right">
-          ${pendingCount > 0 ? `<button type="button" class="btn sm soft" data-nav="workbench">待审批设备 (${pendingCount})</button>` : ''}
-          <a class="btn sm ghost" href="${esc(BASE_PATH || '/')}" target="_blank" rel="noopener">网页看板</a>
-          <button type="button" class="btn sm ghost" data-action="logout">退出</button>
-        </div>
-      </header>
-      ${mainContent}
-    </div>`;
+  return `<div class="admin-shell">${navigation(state)}${mainPanel()}</div>`;
 }
+
+async function canChangeScope() {
+  if (state.draftDirty && state.liveSync) await applyPolicyChanges();
+  if (state.draftDirty) snack('请先应用或重置更改');
+  return !state.draftDirty;
+}
+
+function paintProgress() {
+  const transfer = document.getElementById('transfers');
+  const form = document.getElementById('update-policy-form');
+  if (!transfer || !form) return;
+  transfer.innerHTML = progressView(state,form.elements.release.value);
+  const devices = scopedDevices(state);
+  const online = devices.filter(d=>d.online).length;
+  document.querySelector('.scope-info').textContent = devices.length + ' 台设备 · ' + online + ' 台在线';
+  form.querySelector('.push-footer span').textContent = '范围内在线 ' + online + ' / ' + devices.length + ' 台';
+}
+
+let fetchingTransfers = false;
+async function refreshTransfers() {
+  if (!state.authed || state.view !== 'updates' || fetchingTransfers) return;
+  fetchingTransfers = true;
+  try {
+    const [devices, updates] = await Promise.all([api('GET','/api/v1/admin/devices'),api('GET','/api/v1/admin/updates/policy')]);
+    if (state.view !== 'updates') return;
+    state.devices = devices;
+    state.updates = updates;
+    paintProgress();
+  } catch { /* SSE or the next refresh will reconcile the snapshot. */ }
+  finally { fetchingTransfers = false; }
+}
+// Reconcile after lost SSE events, server restarts and devices silently going offline.
+setInterval(() => { if (!document.hidden) refreshTransfers(); }, 8000);
+
+appEl.addEventListener('change', async ({target}) => {
+  if (target.id === 'design-subject') {
+    designSubject = target.value;
+    render();
+    return;
+  }
+  if (target.id === 'preview-target') {
+    if (!await canChangeScope()) { render(); return; }
+    state.focusTarget = state.selectedTargets[Number(target.value)];
+    await refreshPreview();
+    render();
+    return;
+  }
+  if (target.form?.id !== 'update-policy-form') return;
+  if (target.name === 'timing') {
+    state.installTiming = target.value;
+    document.getElementById('window-times').hidden = target.value !== 'window';
+  }
+  if (target.name !== 'release') return;
+  const choice = state.pushChoice = target.value;
+  target.form.querySelector('[type="submit"]').textContent = choice === 'off' ? '保存策略' : '推送更新';
+  const release = releaseFor(state.updates,choice);
+  paintProgress();
+  if (!release) return;
+  try {
+    const res = await api('POST','/api/v1/admin/updates/prepare',{tagName:release.tagName});
+    if (choice === state.pushChoice) {
+      state.updates.releases = res.releases;
+      paintProgress();
+    }
+  } catch (err) { snack(err.message,'err'); }
+});
 
 function render() {
   if (!state.booted) return;
@@ -1572,13 +1382,13 @@ function render() {
   if (state.view === 'workbench' && appEl.querySelector('#classroom')) {
     const next = document.createElement('template');
     next.innerHTML = shell;
-    for (const selector of ['.topbar', '.tree-pane', '.stage-header', '.stage-actions-bar', '.inspector-pane']) {
+    for (const selector of ['.rail', '.stage-header', '.stage-actions-bar', '.inspector-pane']) {
       const current = appEl.querySelector(selector);
       const replacement = next.content.querySelector(selector);
       if (!current || !replacement) continue;
-      const scroll = current.querySelector('.tree-scroll, .inspector-body')?.scrollTop || 0;
+      const scroll = current.querySelector('.inspector-body')?.scrollTop || 0;
       current.replaceWith(replacement);
-      const scrolling = replacement.querySelector('.tree-scroll, .inspector-body');
+      const scrolling = replacement.querySelector('.inspector-body');
       if (scrolling) scrolling.scrollTop = scroll;
     }
   } else {
@@ -1586,6 +1396,8 @@ function render() {
     appEl.innerHTML = shell;
   }
   if (state.view === 'workbench') refreshScreen();
+  const nav = appEl.querySelector('.rail nav [aria-current]');
+  if (nav && window.innerWidth <= 960) nav.parentNode.scrollLeft = nav.offsetLeft - 80;
 }
 
 // =========================================================================
@@ -1883,9 +1695,9 @@ async function openPolicyHistoryModal() {
   }
 }
 
-function openSplashModal() {
+function openSplashModal(orientation) {
   openModal(
-    '配置开屏引导图',
+    orientation === 'portrait' ? '配置竖版开屏图' : '配置横版开屏图',
     `<form id="settings-editor">
        <div class="field">
          <div class="field-label">选择 PNG 或 JPEG 图片（最大 4MB）</div>
@@ -1913,8 +1725,7 @@ function openSplashModal() {
     if (!f) return;
     try {
       const buf = await f.arrayBuffer();
-      await api('PUT', '/api/v1/admin/splash', buf, { raw: true });
-      state.splashEnabled = true;
+      state.splash = await api('PUT', '/api/v1/admin/splash?orientation='+orientation, buf, { raw: true });
       if (previewUrl) {
         URL.revokeObjectURL(previewUrl);
         previewUrl = '';
@@ -1953,7 +1764,7 @@ function openAiProviderModal(fieldKey) {
     try {
       await api('PUT', '/api/v1/admin/ai/config', { ...state.ai, enabled: true, [fieldKey]: list });
       closeModal();
-      await loadSettingsExtra();
+      await loadAi();
       render();
       snack('AI 线路已添加', 'ok');
     } catch (err) {
@@ -2031,34 +1842,6 @@ function openProvisioningRuleModal() {
   });
 }
 
-// =========================================================================
-// Helper: Mutating Custom Card Style cleanly without losing other fields
-// =========================================================================
-function updateCardCustomField(key, value) {
-  const merged = getMergedPreviewPolicy();
-  const themeObj = resolveThemeObject(getActiveThemeId(merged), state.themePacks);
-  const current = resolveCardVisual(merged, themeObj);
-  const nextCustom = {
-    radius: Number(current.radius ?? 18),
-    border: Number(current.border ?? 1),
-    shadow: Number(current.shadow ?? 10),
-    padding: Number(current.padding ?? 1),
-    gap: Number(current.gap ?? 1),
-    stripe: Boolean(current.stripe),
-    divider: Boolean(current.divider),
-    ...(current.caption ? { caption: current.caption } : {}),
-    ...(current.fill ? { fill: hexToArgbInt(argbToHex(current.fill)) } : {}),
-    ...(current.accent ? { accent: hexToArgbInt(argbToHex(current.accent)) } : {}),
-    ...(merged.cardStylePreset === 'custom' ? merged.cardStyleCustom : {}),
-  };
-  if (value === null || value === undefined || value === '') {
-    delete nextCustom[key];
-  } else {
-    nextCustom[key] = value;
-  }
-  mutateDraft({ cardStylePreset: 'custom', cardStyleCustom: nextCustom });
-}
-
 async function handleThemeUploadFile(file) {
   if (!file) return;
   try {
@@ -2126,14 +1909,54 @@ appEl.addEventListener('click', async (e) => {
   const el = e.target.closest('button, a, [data-select-target]');
   if (!el) return;
 
+  if (el.id === 'edit-design') {
+    const entry = projections.get('classroom');
+    if (!entry?.ready || entry.slot.dataset.state !== 'painted') { snack('请等待看板加载完成'); return; }
+    entry.editSubject = document.getElementById('design-subject').value;
+    entry.editScope = targetSignature();
+    entry.slot.classList.add('editing');
+    entry.frame.inert = false;
+    entry.frame.focus();
+    entry.frame.contentWindow.postMessage('zyt:edit:' + entry.editSubject, location.origin);
+    return;
+  }
+  if (el.id === 'scope-picker') {
+    if (!await canChangeScope()) return;
+    openPicker(state,openModal,closeModal,async targets => {
+      const old = state.selectedTargets;
+      const oldFocus = state.focusTarget;
+      appEl.inert = true;
+      state.selectedTargets = targets;
+      state.focusTarget = targets[0];
+      try {
+        await refreshPreview();
+        if (['library','settings','ai'].includes(state.view)) state.view = 'workbench';
+      } catch (err) {
+        state.selectedTargets = old;
+        state.focusTarget = oldFocus;
+        snack(err.message,'err');
+      } finally { appEl.inert = false; }
+      render();
+    });
+    return;
+  }
+
   // Top nav
   const navBtn = e.target.closest('[data-nav]');
   if (navBtn) {
+    if (!await canChangeScope()) return;
     const nextView = navBtn.dataset.nav;
-    state.view = nextView;
-    if (nextView === 'library') await loadLibraryExtra();
-    if (nextView === 'settings') await loadSettingsExtra();
-    render();
+    try {
+      if (nextView === 'updates') {
+        await Promise.all([loadLibraryExtra(), refreshCoreData({keepDraft:true})]);
+        state.pushChoice = null;
+        state.installTiming = null;
+      }
+      if (nextView === 'ai') await loadAi();
+      if (nextView === 'settings') await loadSettingsExtra();
+      state.view = nextView;
+      render();
+    } catch (err) { snack(err.message, 'err'); }
     return;
   }
 
@@ -2141,78 +1964,12 @@ appEl.addEventListener('click', async (e) => {
   const libTab = e.target.closest('[data-lib-tab]');
   if (libTab) {
     state.libraryTab = libTab.dataset.libTab;
-    if (state.libraryTab === 'updates') await loadLibraryExtra();
+
     render();
     return;
   }
 
-  // Inspector tabs
-  const insTab = e.target.closest('[data-inspector-tab]');
-  if (insTab) {
-    state.inspectorTab = insTab.dataset.inspectorTab;
-    render();
-    return;
-  }
-
-  // Never let a queued patch follow a changed selection.
-  if (state.draftDirty && e.target.closest('[data-select-target],[data-remove-multi],[data-action="select-all-classes"],[data-action="clear-multi"]')) {
-    if (state.liveSync) await applyPolicyChanges();
-    if (state.draftDirty) {
-      snack('请先应用或重置更改');
-      render();
-      return;
-    }
-  }
-
-  // Tree single / multi mode toggle
-  const modeBtn = e.target.closest('[data-tree-mode]');
-  if (modeBtn) {
-    if (state.draftDirty && state.liveSync) await applyPolicyChanges();
-    if (state.draftDirty) { snack('请先应用或重置更改'); return; }
-    state.multiSelect = modeBtn.dataset.treeMode === 'multi';
-    if (!state.multiSelect) {
-      state.selectedTargets = [state.focusTarget];
-    } else if (state.selectedTargets.length === 0) {
-      state.selectedTargets = [state.focusTarget];
-    }
-    render();
-    return;
-  }
-
-  // Expand / collapse class
-  const expBtn = e.target.closest('[data-toggle-expand]');
-  if (expBtn) {
-    e.stopPropagation();
-    const cid = expBtn.dataset.toggleExpand;
-    if (state.expandedClasses.has(cid)) state.expandedClasses.delete(cid);
-    else state.expandedClasses.add(cid);
-    render();
-    return;
-  }
-
-  // Select target node in tree
-  const node = e.target.closest('[data-select-target]');
-  if (node && !e.target.closest('[data-toggle-expand]')) {
-    const scope = node.dataset.selectTarget;
-    const targetId = node.dataset.targetId || '';
-    const next = { scope, targetId };
-    if (state.multiSelect) {
-      const k = targetKey(next);
-      const exists = state.selectedTargets.some((t) => targetKey(t) === k);
-      if (exists && state.selectedTargets.length > 1) {
-        state.selectedTargets = state.selectedTargets.filter((t) => targetKey(t) !== k);
-      } else if (!exists) {
-        state.selectedTargets = [...state.selectedTargets, next];
-      }
-      state.focusTarget = exists && state.selectedTargets.length ? state.selectedTargets[0] : next;
-    } else {
-      state.focusTarget = next;
-      state.selectedTargets = [next];
-    }
-    await refreshPreview({ keepDraft: false });
-    render();
-    return;
-  }
+  if (e.target.closest('[data-remove-multi],[data-action="clear-multi"]') && !await canChangeScope()) return;
 
   // Remove target from multi-select chip
   const remMulti = e.target.closest('[data-remove-multi]');
@@ -2254,44 +2011,11 @@ appEl.addEventListener('click', async (e) => {
     return;
   }
 
-  // Pick theme tile
-  const themeTile = e.target.closest('[data-pick-theme]');
-  if (themeTile) {
-    const tid = themeTile.dataset.pickTheme;
-    const target = targetSignature();
-    await ensureThemePackLoaded(tid);
-    if (target !== targetSignature()) return;
-    mutateDraft({ theme: tid });
-    render();
-    return;
-  }
-
-  // Pick card preset chip
-  const presetChip = e.target.closest('[data-card-preset]');
-  if (presetChip) {
-    const pid = presetChip.dataset.cardPreset;
-    if (pid === 'custom') {
-      const merged = getMergedPreviewPolicy();
-      const card = resolveCardVisual(merged, resolveThemeObject(getActiveThemeId(merged), state.themePacks));
-      updateCardCustomField('radius', Number(card.radius));
-      expandedPanels.add('colors');
-    } else {
-      mutateDraft({ cardStylePreset: pid, cardStyleCustom: null });
-    }
-    render();
-    return;
-  }
-
-  // Card color swatch & clear color
-  const colorSw = e.target.closest('[data-card-color]');
-  if (colorSw) {
-    updateCardCustomField(colorSw.dataset.cardColor, hexToArgbInt(colorSw.dataset.hex));
-    render();
-    return;
-  }
-  const clearCol = e.target.closest('[data-card-clear-color]');
-  if (clearCol) {
-    updateCardCustomField(clearCol.dataset.cardClearColor, null);
+  if (e.target.closest('#apply-builtin')) {
+    const theme = document.getElementById('builtin-theme').value;
+    if (!theme) return;
+    mutateDraft({theme,lockTheme:document.getElementById('builtin-lock').checked,cardStylePreset:'',cardStyleCustom:null},{autoPush:false});
+    await applyPolicyChanges();
     render();
     return;
   }
@@ -2315,7 +2039,7 @@ appEl.addEventListener('click', async (e) => {
     try {
       await api('POST', `/api/v1/admin/themes/${encodeURIComponent(tid)}/assign-targets`, { targets, mode });
       if (mode === 'apply' || mode === 'lock') {
-        const patch = mode === 'lock' ? { theme: tid, lockTheme: true } : { theme: tid };
+        const patch = {theme:tid,lockTheme:mode === 'lock',cardStylePreset:'',cardStyleCustom:null};
         if (targets.length === 1) {
           const t = targets[0];
           const qs = `scope=${encodeURIComponent(t.scope)}${t.targetId ? `&targetId=${encodeURIComponent(t.targetId)}` : ''}`;
@@ -2354,6 +2078,7 @@ appEl.addEventListener('click', async (e) => {
   const quickCmd = e.target.closest('[data-quick-cmd]');
   if (quickCmd) {
     const type = quickCmd.dataset.quickCmd;
+    if (type === 'restart_update' && !window.confirm('确定向当前范围发送立即重启更新指令？')) return;
     const targets = getEffectiveTargets();
     try {
       if (targets.length === 1) {
@@ -2371,7 +2096,8 @@ appEl.addEventListener('click', async (e) => {
   }
   const quickAct = e.target.closest('[data-quick-action]');
   if (quickAct) {
-    state.inspectorTab = 'notify';
+    if (!await canChangeScope()) return;
+    state.view = 'notify';
     render();
     return;
   }
@@ -2392,12 +2118,6 @@ appEl.addEventListener('click', async (e) => {
       discardDraft();
       state.authed = false;
       stopSse();
-      render();
-    } else if (a === 'select-all-classes') {
-      if (!state.classes.length) { snack('暂无班级'); return; }
-      state.selectedTargets = state.classes.map((c) => ({ scope: 'class', targetId: c.id }));
-      if (state.selectedTargets.length) state.focusTarget = state.selectedTargets[0];
-      await refreshPreview();
       render();
     } else if (a === 'clear-multi') {
       state.selectedTargets = [{ scope: 'global', targetId: '' }];
@@ -2437,6 +2157,8 @@ appEl.addEventListener('click', async (e) => {
         snack(err.message, 'err');
       }
     } else if (a === 'sync-releases') {
+      actBtn.disabled = true;
+      actBtn.textContent = '正在同步…';
       try {
         const res = await api('POST', '/api/v1/admin/updates/sync-github', {});
         await loadLibraryExtra();
@@ -2444,59 +2166,14 @@ appEl.addEventListener('click', async (e) => {
         snack(`已从 ${res.source || '上游'} 同步 ${res.syncedCount || 0} 个版本`, 'ok');
       } catch (err) {
         snack(err.message, 'err');
+      } finally {
+        actBtn.disabled = false;
+        actBtn.textContent = '同步版本列表';
       }
-    } else if (a === 'save-and-restart-update' || a === 'push-restart-update') {
-      const form = document.getElementById('update-policy-form');
-      if (!form) return;
-      const fd = new FormData(form);
-      const scope = String(fd.get('scope') || 'global');
-      const targetClassIds = fd.getAll('targetClassIds').map(String).filter(Boolean);
-      if (scope === 'classes' && !targetClassIds.length) {
-        snack('请先选择目标班级', 'err');
-        return;
-      }
-      const alsoSave = a === 'save-and-restart-update';
-      const scopeLabel = scope === 'global' ? '全校所有在线设备' : `已选 ${targetClassIds.length} 个班级的在线设备`;
-      confirmDialog(
-        alsoSave ? '保存策略并立即重启更新' : '下发立即重启更新指令',
-        `将向${scopeLabel}发送「立即重启更新」指令：已下载就绪的设备会立刻重启安装，未下载的将自动下载并在完成后立即重启（跳过无人等待与维护时段）。确认继续？`,
-        async () => {
-          try {
-            if (alsoSave) {
-              await api('PUT', '/api/v1/admin/updates/policy', {
-                mode: String(fd.get('mode') || 'off'),
-                timing: String(fd.get('timing') || 'startup'),
-                windowStart: String(fd.get('windowStart') || '18:00'),
-                windowEnd: String(fd.get('windowEnd') || '07:00'),
-                updateSource: String(fd.get('updateSource') || 'gitee'),
-                targetVersion: String(fd.get('targetVersion') || '').trim(),
-                scope,
-                targetClassIds,
-                allowSkip: fd.get('allowSkip') === 'on',
-              });
-            }
-            if (scope === 'global') {
-              await api('POST', '/api/v1/admin/commands', { scope: 'global', targetId: '', type: 'restart_update', payload: { force: true } });
-            } else {
-              await api('POST', '/api/v1/admin/commands/batch', {
-                targets: targetClassIds.map((id) => ({ scope: 'class', targetId: id })),
-                type: 'restart_update',
-                payload: { force: true },
-              });
-            }
-            await loadLibraryExtra();
-            await refreshCoreData({ keepDraft: state.draftDirty });
-            render();
-            snack(alsoSave ? '更新策略已保存，并已下发立即重启更新指令' : '已下发立即重启更新指令', 'ok');
-          } catch (err) {
-            snack(err.message, 'err');
-          }
-        }
-      );
     } else if (a === 'save-ai-toggle') {
       try {
         await api('PUT', '/api/v1/admin/ai/config', { ...state.ai, enabled: !state.ai.enabled });
-        await loadSettingsExtra();
+        await loadAi();
         render();
         snack(state.ai.enabled ? 'AI 代理已启用' : 'AI 代理已停用', 'ok');
       } catch (err) {
@@ -2666,16 +2343,15 @@ appEl.addEventListener('click', async (e) => {
   }
 
   // Settings: splash, AI provider, invites, rules, copy
-  if (e.target.closest('#edit-splash')) {
-    openSplashModal();
+  if (el.dataset.splash) {
+    openSplashModal(el.dataset.splash);
     return;
   }
-  if (e.target.closest('#reset-splash')) {
-    confirmDialog('恢复默认开屏', '确定清除自定义开屏图片并恢复官方默认开屏？', async () => {
-      await api('DELETE', '/api/v1/admin/splash');
-      state.splashEnabled = false;
+  if (el.dataset.resetSplash) {
+    confirmDialog('移除开屏图', '确定移除此方向的开屏图？如有另一张图片，将自动沿用。', async () => {
+      state.splash = await api('DELETE', '/api/v1/admin/splash?orientation='+el.dataset.resetSplash);
       render();
-      snack('已恢复默认开屏', 'ok');
+      snack('已移除开屏图', 'ok');
     });
     return;
   }
@@ -2691,7 +2367,7 @@ appEl.addEventListener('click', async (e) => {
     confirmDialog('移除 AI 线路', '确定移除该 AI 接口线路？', async () => {
       const next = (state.ai[field] || []).filter((_, i) => i !== idx);
       await api('PUT', '/api/v1/admin/ai/config', { ...state.ai, [field]: next });
-      await loadSettingsExtra();
+      await loadAi();
       render();
       snack('AI 线路已移除', 'ok');
     });
@@ -2723,33 +2399,6 @@ appEl.addEventListener('click', async (e) => {
 // Live 60fps Input Events (Sliders, Color Pickers, Search, Text inputs)
 appEl.addEventListener('input', (e) => {
   const t = e.target;
-  if (t.id === 'tree-search-input') {
-    state.treeSearch = t.value;
-    const pos = t.selectionStart;
-    render();
-    const re = document.getElementById('tree-search-input');
-    if (re) {
-      re.focus();
-      re.setSelectionRange(pos, pos);
-    }
-    return;
-  }
-  if (t.dataset.cardNum) {
-    const k = t.dataset.cardNum;
-    const val = Number(t.value);
-    const lbl = document.getElementById('val-' + k);
-    if (lbl) lbl.textContent = k === 'radius' ? `${Math.round(val)} px` : k === 'border' ? `${val.toFixed(1)} px` : k === 'shadow' ? `${Math.round(val)}` : `${val.toFixed(2)}x`;
-    updateCardCustomField(k, val);
-    return;
-  }
-  if (t.dataset.cardColorInput) {
-    updateCardCustomField(t.dataset.cardColorInput, hexToArgbInt(t.value));
-    return;
-  }
-  if (t.dataset.cardStr) {
-    updateCardCustomField(t.dataset.cardStr, t.value);
-    return;
-  }
   if (t.dataset.policyStr) {
     mutateDraft({ [t.dataset.policyStr]: t.value });
     return;
@@ -2797,10 +2446,6 @@ appEl.addEventListener('change', async (e) => {
       }
     });
     t.value = '';
-    return;
-  }
-  if (t.dataset.cardBool) {
-    updateCardCustomField(t.dataset.cardBool, t.checked);
     return;
   }
   if (t.dataset.policyBool) {
@@ -2866,16 +2511,22 @@ appEl.addEventListener('submit', async (e) => {
   }
 
   if (form.id === 'login-form') {
+    const login = form.querySelector('button[type=submit]');
+    login.disabled = true;
+    login.textContent = '正在验证身份…';
     try {
       await api('POST', '/api/v1/admin/login', {
         username: String(fd.get('username') || '').trim(),
         password: String(fd.get('password') || ''),
       });
       state.authed = true;
+      login.textContent = '正在同步班级与设备…';
       await refreshCoreData();
       startSse();
       render();
     } catch (err) {
+      login.disabled = false;
+      login.textContent = '登录';
       snack(err.message, 'err');
     }
     return;
@@ -2974,25 +2625,40 @@ appEl.addEventListener('submit', async (e) => {
   }
 
   if (form.id === 'update-policy-form') {
-    try {
-      const targetClassIds = fd.getAll('targetClassIds').map(String);
-      await api('PUT', '/api/v1/admin/updates/policy', {
-        mode: String(fd.get('mode') || 'off'),
-        timing: String(fd.get('timing') || 'startup'),
-        windowStart: String(fd.get('windowStart') || '18:00'),
-        windowEnd: String(fd.get('windowEnd') || '07:00'),
-        updateSource: String(fd.get('updateSource') || 'gitee'),
-        targetVersion: String(fd.get('targetVersion') || '').trim(),
-        scope: String(fd.get('scope') || 'global'),
-        targetClassIds,
-        allowSkip: fd.get('allowSkip') === 'on',
-      });
-      await loadLibraryExtra();
-      render();
-      snack('版本更新策略已保存', 'ok');
-    } catch (err) {
-      snack(err.message, 'err');
-    }
+    const targets = getEffectiveTargets();
+    const scope = {global:'global',class:'classes',device:'devices'}[targets[0].scope];
+    const choice = fd.get('release');
+    const release = releaseFor(state.updates, choice);
+    const off = choice === 'off';
+    if (!off && !release) { snack('请先同步版本或上传安装包', 'err'); return; }
+    const mode = choice.startsWith('tag:') ? (fd.has('rollback') ? 'rollback' : 'pinned') : choice;
+    const immediate = !off && fd.get('timing') === 'immediate';
+    const patch = {
+      mode, scope, timing:fd.get('timing'), windowStart:fd.get('windowStart'), windowEnd:fd.get('windowEnd'),
+      updateSource:fd.get('updateSource'), allowSkip:fd.has('allowSkip'),
+      targetTag: choice.startsWith('tag:') ? release.tagName : '',
+      targetVersion: choice.startsWith('tag:') ? release.version : '',
+      targetClassIds: targets.filter(t=>t.scope==='class').map(t=>t.targetId),
+      targetDeviceIds: targets.filter(t=>t.scope==='device').map(t=>t.targetId),
+    };
+    const names = targets.map(describeTarget).join('、');
+    const message = off ? '将关闭当前托管更新策略，所有设备都将停止接收该策略。' :
+      `向${names}（共 ${scopedDevices(state).length} 台设备）${mode==='rollback'?'回退到':'推送'} ${release.tagName}。${immediate?'下载完成后将立即重启安装。':''}此操作会替换现有更新策略。`;
+    confirmDialog(off ? '关闭托管更新' : immediate ? '推送并立即重启' : '确认版本推送', message, async () => {
+      try {
+        await api('PUT','/api/v1/admin/updates/policy',patch);
+        if (immediate) {
+          try {
+            await api('POST','/api/v1/admin/commands/batch',{targets,type:'restart_update',payload:{force:true}});
+          } catch (err) { snack('策略已保存，重启指令失败：' + err.message,'err'); }
+        }
+        await loadLibraryExtra();
+        state.pushChoice = null;
+        state.installTiming = null;
+        render();
+        snack(off ? '已关闭托管更新' : '已保存推送策略','ok');
+      } catch (err) { snack(err.message,'err'); }
+    });
     return;
   }
 

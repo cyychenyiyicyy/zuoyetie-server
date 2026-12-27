@@ -99,6 +99,25 @@ export function createUpdateService(store, events) {
 
   // Live download progress map: assetId -> { status, received, total, speed, error, startedAt }
   const activeDownloads = new Map();
+  const tasks = new Map();
+  const getAsset = id => db.prepare('SELECT * FROM update_assets WHERE id = ?').get(id);
+
+  function cachedPath(asset) {
+    if (!asset?.cached || !asset.local_path || !/^[a-f0-9]{64}$/i.test(asset.sha256)) return '';
+    try {
+      const file = realpathSync(asset.local_path);
+      if (!file.startsWith(realCacheDir + sep)) return '';
+      const stat = statSync(file);
+      if (stat.isFile() && stat.size > 0 && stat.size === asset.size) return file;
+    } catch { /* A removed file is a cache miss. */ }
+    return '';
+  }
+
+  function isInstaller(a) {
+    if (a.platform === 'windows') return /\.zip$/i.test(a.name);
+    if (a.platform === 'linux') return /\.tar\.gz$/i.test(a.name);
+    return true;
+  }
 
   function getPolicy() {
     const saved = getKv('update_policy', null) || {};
@@ -113,6 +132,7 @@ export function createUpdateService(store, events) {
       includePreRelease: false,
       scope: 'global',
       targetClassIds: [],
+      targetDeviceIds: [],
       message: '学校集控管理员已推送新版本，请立即更新以继续使用。',
       updateSource: 'auto',
       giteeOwner: 'x3678',
@@ -132,8 +152,12 @@ export function createUpdateService(store, events) {
     if (!['startup','idle','immediate','window','confirm'].includes(timing) ||
         ![windowStart,windowEnd].every(t => /^([01]\d|2[0-3]):[0-5]\d$/.test(t)) ||
         windowStart === windowEnd) throw httpError(400, '请选择有效安装时机和时间段');
-    if (!['classes','global'].includes(patch.scope)) throw httpError(400,'请选择更新范围');
-    if (patch.scope === 'classes' && !patch.targetClassIds?.some?.(id => String(id).trim())) throw httpError(400,'请选择目标班级');
+    if (!['classes','devices','global'].includes(patch.scope)) throw httpError(400,'请选择更新范围');
+    if (patch.scope === 'classes' && (!Array.isArray(patch.targetClassIds) || !patch.targetClassIds.length || patch.targetClassIds.some(id => typeof id !== 'string' || !id.trim()))) throw httpError(400,'请选择目标班级');
+    if (patch.scope === 'devices' && (!Array.isArray(patch.targetDeviceIds) ||
+        !patch.targetDeviceIds.length || patch.targetDeviceIds.some(id => typeof id !== 'string' || !id.trim()))) {
+      throw httpError(400, '请选择目标设备');
+    }
     const next = {
       ...cur, timing, windowStart, windowEnd,
       mode: ['off', 'latest', 'pinned', 'rollback'].includes(patch.mode) ? patch.mode : cur.mode,
@@ -147,10 +171,10 @@ export function createUpdateService(store, events) {
       allowRollback: patch.allowRollback !== undefined ? Boolean(patch.allowRollback) : cur.allowRollback !== false,
       includePreRelease:
         patch.includePreRelease !== undefined ? Boolean(patch.includePreRelease) : cur.includePreRelease,
-      scope: patch.scope === 'classes' ? 'classes' : 'global',
-      targetClassIds: Array.isArray(patch.targetClassIds)
-        ? [...new Set(patch.targetClassIds.map(String).filter(Boolean))]
-        : cur.targetClassIds,
+      scope: patch.scope,
+      targetClassIds: patch.scope === 'classes' ? [...new Set(patch.targetClassIds.map(String).filter(Boolean))] : [],
+      targetDeviceIds: patch.scope === 'devices' ? [...new Set(patch.targetDeviceIds)] : [],
+      pushedAt: Date.now(),
       message: patch.message !== undefined ? String(patch.message).trim().slice(0, 500) : cur.message,
       updateSource: ['auto', 'gitee', 'github'].includes(patch.updateSource)
         ? patch.updateSource
@@ -165,6 +189,7 @@ export function createUpdateService(store, events) {
       throw httpError(400,'请指定目标版本');
     }
     setKv('update_policy', next);
+    warmPolicy(next);
     events.notifyUpdatePolicyChanged();
     return next;
   }
@@ -174,7 +199,7 @@ export function createUpdateService(store, events) {
     const assets = db.prepare('SELECT * FROM update_assets ORDER BY platform, name').all();
     const byTag = new Map();
     for (const a of assets) {
-      const verifiedCached = Boolean(a.cached && a.local_path && existsSync(a.local_path));
+      const verifiedCached = Boolean(cachedPath(a));
       const dl = activeDownloads.get(a.id) || null;
       const item = {
         id: a.id,
@@ -349,7 +374,10 @@ export function createUpdateService(store, events) {
       }
       syncedCount++;
     }
-    if (syncedCount > 0) events.notifyUpdatePolicyChanged();
+    if (syncedCount > 0) {
+      warmPolicy(getPolicy());
+      events.notifyUpdatePolicyChanged();
+    }
     return { syncedCount, source: syncedSource, releases: listReleases() };
   }
 
@@ -375,13 +403,49 @@ export function createUpdateService(store, events) {
     return '';
   }
 
-  async function cacheAssetToServer(assetId) {
+  function chooseRelease(policy, releases) {
+    if (['pinned', 'rollback'].includes(policy.mode)) {
+      return releases.find(r => policy.targetTag ? r.tagName === policy.targetTag : r.version === policy.targetVersion);
+    }
+    return releases.find(r => policy.includePreRelease || !r.isPreRelease);
+  }
+
+  function inScope(policy, {classId, deviceId}) {
+    return policy.scope === 'global' ||
+      (policy.scope === 'classes' && !!classId && policy.targetClassIds.includes(classId)) ||
+      (policy.scope === 'devices' && !!deviceId && policy.targetDeviceIds.includes(deviceId));
+  }
+
+  // A legitimate device can still hold a URL while sync is fetching the new digest.
+  // Keep unsigned records out of the signed manifest, then verify before serving any bytes.
+  function canDownload(assetId, device) {
+    const policy = getPolicy();
+    if (policy.mode === 'off' || !inScope(policy, device)) return false;
+    const release = chooseRelease(policy, listReleases());
+    return release?.assets.some(a => a.id === assetId && isInstaller(a) &&
+      (!device.platform || a.platform === device.platform.toLowerCase()));
+  }
+
+  function warmPolicy(policy) {
+    if (policy.mode === 'off') return;
+    const release = chooseRelease(policy, listReleases());
+    if (release) warmRelease(release);
+  }
+
+  function warmRelease(release) {
+    for (const asset of release.assets.filter(isInstaller)) {
+      if (!asset.cached && asset.upstreamUrl) cacheAssetToServer(asset.id);
+    }
+  }
+
+  function cacheAssetToServer(assetId) {
     const asset = db.prepare('SELECT * FROM update_assets WHERE id = ?').get(assetId);
     if (!asset) throw httpError(404, '未找到该安装包记录');
-    if (activeDownloads.get(assetId)?.status === 'downloading') {
-      return { ok: true, status: 'downloading', progress: activeDownloads.get(assetId) };
+    if (tasks.has(assetId)) return tasks.get(assetId);
+    if (cachedPath(asset)) {
+      return { ok: true, status: 'done', progress: { status: 'done', received: asset.size, total: asset.size } };
     }
-    if (!asset.upstream_url) throw httpError(400, '该安装包没有上游下载地址');
+    if (!asset.upstream_url) throw httpError(503, '离线包文件丢失，请重新上传');
 
     const policy = getPolicy();
     const mirror = normalizeMirrorPrefix(policy.mirrorPrefix);
@@ -389,6 +453,11 @@ export function createUpdateService(store, events) {
     const urls = [];
     if (isGitee) {
       urls.push({ label: 'Gitee 国内源', url: asset.upstream_url });
+      // A Gitee release may have been mirrored from GitHub. Only accept the same verified bytes.
+      if (policy.updateSource === 'auto') {
+        const segments = [policy.githubOwner, policy.githubRepo, 'releases', 'download', asset.tag_name, asset.name];
+        urls.push({label:'GitHub 直连', url:'https://github.com/' + segments.map(encodeURIComponent).join('/')});
+      }
     } else {
       if (mirror) urls.push({ label: '加速镜像', url: `${mirror}${asset.upstream_url}` });
       urls.push({ label: 'GitHub 直连', url: asset.upstream_url });
@@ -405,28 +474,35 @@ export function createUpdateService(store, events) {
     };
     activeDownloads.set(assetId, progress);
 
-    const targetDir = assertContainedPath(asset.tag_name);
-    mkdirSync(targetDir, { recursive: true });
-    const finalPath = assertContainedPath(asset.tag_name, asset.name);
-    const partPath = `${finalPath}.${Date.now()}.part`;
+    let lastSent = 0;
+    function publish(force = false) {
+      if (!force && Date.now() - lastSent < 350) return;
+      lastSent = Date.now();
+      events.broadcastAdmin?.('update_cache', { assetId, progress: { ...progress } });
+    }
 
     const run = async () => {
+      publish(true);
+      const targetDir = assertContainedPath(asset.tag_name);
+      mkdirSync(targetDir, { recursive: true });
+      if (!realpathSync(targetDir).startsWith(realCacheDir + sep)) throw Error('安装包路径校验失败');
+      const finalPath = assertContainedPath(asset.tag_name, asset.name);
+      const partPath = finalPath + '.' + progress.startedAt + '.part';
       let downloaded = false;
       let lastErr = '';
       // Fetch authoritative SHA-256 before/alongside download
-      const expectedSha = asset.sha256 || await fetchExpectedSha256(asset.sha256_url, mirror);
-      if (!expectedSha) {
-        progress.status = 'error';
-        progress.error = '无法获取官方 SHA-256 校验文件，为确保安全已拒绝缓存';
-        setTimeout(() => {
-          if (activeDownloads.get(assetId) === progress) activeDownloads.delete(assetId);
-        }, 15000).unref?.();
-        return;
+      let expectedSha = asset.sha256 || await fetchExpectedSha256(asset.sha256_url);
+      if (!expectedSha && isGitee && urls.length > 1) {
+        expectedSha = await fetchExpectedSha256(urls[1].url + '.sha256');
       }
+      if (!/^[a-f0-9]{64}$/i.test(expectedSha)) throw Error('无法取得官方 SHA-256，已拒绝缓存');
 
       for (const candidate of urls) {
         progress.source = candidate.label;
         progress.received = 0;
+        progress.speed = 0;
+        progress.total = asset.size;
+        publish(true);
         try {
           const res = await fetch(candidate.url, {
             headers: { 'User-Agent': `Zuoyetie-Central-Server/${SERVER_VERSION}` },
@@ -458,10 +534,11 @@ export function createUpdateService(store, events) {
             progress.received += chunk.length;
             const sec = Math.max(0.1, (Date.now() - started) / 1000);
             progress.speed = Math.round(progress.received / sec);
+            publish();
             done(null, chunk);
           }});
           await pipeline(nodeStream, limit, ws);
-          if (asset.size && progress.received !== asset.size) throw Error('更新包大小与清单不符');
+          if (!progress.received || (asset.size && progress.received !== asset.size)) throw Error('更新包大小与清单不符');
 
           const actualSha = hasher.digest('hex');
           if (expectedSha && expectedSha !== actualSha) {
@@ -471,7 +548,11 @@ export function createUpdateService(store, events) {
           }
 
           const st = statSync(partPath);
-          if (existsSync(finalPath)) unlinkSync(finalPath);
+          const current = getAsset(assetId);
+          if (!current || current.upstream_url !== asset.upstream_url ||
+              current.sha256 !== asset.sha256 || current.size !== asset.size) {
+            throw Error('安装包清单已变更，请重试');
+          }
           renameSync(partPath, finalPath);
 
           db.prepare(
@@ -489,17 +570,21 @@ export function createUpdateService(store, events) {
           lastErr = `${candidate.label}: ${e.message || e}`;
         }
       }
-      if (!downloaded) {
-        progress.status = 'error';
-        progress.error = lastErr || '下载失败';
-      }
-      setTimeout(() => {
-        if (activeDownloads.get(assetId) === progress) activeDownloads.delete(assetId);
-      }, 15000).unref?.();
+      if (!downloaded) throw Error(lastErr || '下载失败');
     };
 
-    const promise = run();
-    return { ok: true, status: 'downloading', progress, done: promise };
+    // Start in a microtask so all callers (including re-entrant listeners) share the same completion.
+    const done = Promise.resolve().then(run).catch(error => {
+      progress.status = 'error';
+      progress.error = error.message || '缓存失败';
+    }).finally(() => {
+      tasks.delete(assetId);
+      publish(true);
+      if (progress.status === 'done') activeDownloads.delete(assetId);
+    });
+    const task = { ok: true, status: 'downloading', progress, done };
+    tasks.set(assetId, task);
+    return task;
   }
 
   /**
@@ -509,6 +594,8 @@ export function createUpdateService(store, events) {
     const cleanVer = String(version || '').trim().replace(/^[vV]/, '');
     const cleanTag = String(tagName || (cleanVer ? `v${cleanVer}` : '')).trim();
     const safeName = safeSegment(fileName);
+    const id = safeSegment(cleanTag) + '__' + safeName;
+    if (tasks.has(id)) throw httpError(409, '该安装包正在缓存');
     const plat = platform || detectPlatform(safeName);
     if (!cleanVer || !cleanTag || !plat || !safeName) {
       throw httpError(400, '缺少有效的版本号、平台或安装包文件名');
@@ -538,7 +625,8 @@ export function createUpdateService(store, events) {
         try { unlinkSync(partPath); } catch {}
         throw httpError(400, '安装包文件内容为空');
       }
-      if (existsSync(finalPath)) unlinkSync(finalPath);
+      if (tasks.has(id)) throw httpError(409, '该安装包正在缓存');
+      activeDownloads.delete(id);
       renameSync(partPath, finalPath);
     } catch (err) {
       try { if (existsSync(partPath)) unlinkSync(partPath); } catch {}
@@ -553,11 +641,10 @@ export function createUpdateService(store, events) {
        ON CONFLICT(tag_name) DO UPDATE SET notes = COALESCE(NULLIF(excluded.notes,''), update_releases.notes), synced_at = excluded.synced_at`
     ).run(cleanTag, cleanVer, isPreRelease ? 1 : 0, String(notes || ''), new Date(now).toISOString(), now);
 
-    const id = `${safeSegment(cleanTag)}__${safeName}`;
     db.prepare(
       `INSERT INTO update_assets (id, tag_name, version, platform, name, size, sha256, upstream_url, sha256_url, cached, local_path, cached_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, '', '', 1, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET size = excluded.size, sha256 = excluded.sha256, cached = 1, local_path = excluded.local_path, cached_at = excluded.cached_at`
+       ON CONFLICT(id) DO UPDATE SET upstream_url = '', sha256_url = '', size = excluded.size, sha256 = excluded.sha256, cached = 1, local_path = excluded.local_path, cached_at = excluded.cached_at`
     ).run(id, cleanTag, cleanVer, plat, safeName, totalBytes, sha256, finalPath, now);
     events.notifyUpdatePolicyChanged();
     return {
@@ -587,6 +674,8 @@ export function createUpdateService(store, events) {
   }
 
   function removeCachedAsset(assetId) {
+    if (tasks.has(assetId)) throw httpError(409, '该安装包正在缓存');
+    activeDownloads.delete(assetId);
     const asset = db.prepare('SELECT * FROM update_assets WHERE id = ?').get(assetId);
     if (!asset) throw httpError(404, 'Asset not found');
     if (asset.local_path && existsSync(asset.local_path)) {
@@ -646,28 +735,15 @@ export function createUpdateService(store, events) {
    * - Includes server Ed25519 signature over canonical update payload so clients on LAN HTTP
    *   verify both directive integrity and installer SHA-256.
    */
-  function resolveForDevice({ classId = '', platform = '', forInstaller = false } = {}) {
+  function resolveForDevice({ classId = '', deviceId = '', platform = '', forInstaller = false } = {}) {
     const policy = getPolicy();
     const releases = listReleases();
-    const appliesToClass =
-      policy.scope === 'global'
-        ? true
-        : Array.isArray(policy.targetClassIds) && policy.targetClassIds.length > 0 && policy.targetClassIds.includes(classId);
-
-    let chosen = null;
-    if ((policy.mode === 'pinned' || policy.mode === 'rollback') && (policy.targetTag || policy.targetVersion)) {
-      chosen =
-        releases.find((r) => policy.targetTag && r.tagName === policy.targetTag) ||
-        releases.find((r) => policy.targetVersion && r.version === policy.targetVersion) ||
-        null;
-    } else {
-      const pool = policy.includePreRelease ? releases : releases.filter((r) => !r.isPreRelease);
-      chosen = pool[0] || null;
-    }
+    const appliesToClass = inScope(policy, { classId, deviceId });
+    let chosen = chooseRelease(policy, releases);
 
     const filterAssets = (list) => {
       list = list.filter(a => /^[a-f0-9]{64}$/i.test(a.sha256) && a.size > 0 && (a.cached || a.upstreamUrl) &&
-        (a.platform === 'linux' ? /\.tar\.gz$/i.test(a.name) : a.platform === 'windows' ? /\.zip$/i.test(a.name) : true));
+        isInstaller(a));
       const plat = String(platform || '').toLowerCase();
       const filtered = plat ? list.filter((a) => a.platform === plat) : list;
       return filtered.sort((a, b) => {
@@ -678,6 +754,15 @@ export function createUpdateService(store, events) {
     };
 
     if (!forInstaller && (!appliesToClass || policy.mode === 'off')) chosen = null;
+    if (chosen && !forInstaller) {
+      for (const a of chosen.assets) {
+        if (!isInstaller(a) || a.cached || !a.upstreamUrl || (platform && platform.toLowerCase() !== a.platform)) continue;
+        const previous = activeDownloads.get(a.id);
+        if (!previous || (previous.status === 'error' && Date.now() - previous.startedAt > 60000)) {
+          cacheAssetToServer(a.id);
+        }
+      }
+    }
     const effectiveMode = appliesToClass ? policy.mode : 'off';
     const filteredAssets = chosen ? filterAssets(chosen.assets) : [];
     const targetVersion = !chosen ? '' :
@@ -723,14 +808,18 @@ export function createUpdateService(store, events) {
     };
   }
 
-  function streamAssetDownload(req, res, assetId) {
-    const asset = db.prepare('SELECT * FROM update_assets WHERE id = ?').get(assetId);
-    if (!asset || !/^[a-f0-9]{64}$/i.test(asset.sha256) || !asset.cached || !asset.local_path || !existsSync(asset.local_path)) {
-      throw httpError(404, '集控服务器尚未缓存该安装包');
-    }
-    const resolved = resolve(asset.local_path);
-    if (!resolved.startsWith(realCacheDir + sep)) {
-      throw httpError(403, '安装包路径校验失败');
+  async function streamAssetDownload(req, res, assetId) {
+    let asset = getAsset(assetId);
+    if (!asset) throw httpError(404, '未找到该安装包记录');
+    let resolved = cachedPath(asset);
+    if (!resolved) {
+      const task = cacheAssetToServer(assetId);
+      await task.done;
+      if (res.destroyed) return;
+      asset = getAsset(assetId);
+      resolved = cachedPath(asset);
+      // The signed client can fall back to its upstream without forwarding the device token.
+      if (!resolved) throw httpError(502, task.progress.error || '缓存未成功，请重试或使用上游下载');
     }
     const st = statSync(resolved);
     const total = st.size;
@@ -787,12 +876,14 @@ export function createUpdateService(store, events) {
     updatePolicy,
     listReleases,
     syncFromGithub,
+    warmRelease,
     cacheAssetToServer,
     registerUploadedPackage,
     registerUploadedStream,
     removeCachedAsset,
     pruneCachedPackages,
     resolveForDevice,
+    canDownload,
     streamAssetDownload,
   };
 }
