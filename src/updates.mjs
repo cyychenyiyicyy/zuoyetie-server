@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { SERVER_VERSION } from './db.mjs';
 import {
+  closeSync,
+  openSync,
+  readSync,
   createReadStream,
   createWriteStream,
   existsSync,
@@ -102,13 +105,31 @@ export function createUpdateService(store, events) {
   const tasks = new Map();
   const getAsset = id => db.prepare('SELECT * FROM update_assets WHERE id = ?').get(id);
 
+  // Recheck disk contents on first use and whenever the file or its manifest
+  // changes. Share the verdict across list, heartbeat, Range and HEAD requests.
+  const verified = new Map();
   function cachedPath(asset) {
     if (!asset?.cached || !asset.local_path || !/^[a-f0-9]{64}$/i.test(asset.sha256)) return '';
     try {
       const file = realpathSync(asset.local_path);
       if (!file.startsWith(realCacheDir + sep)) return '';
-      const stat = statSync(file);
-      if (stat.isFile() && stat.size > 0 && stat.size === asset.size) return file;
+      const stat = statSync(file, { bigint: true });
+      if (!stat.isFile() || !asset.size || stat.size !== BigInt(asset.size)) return '';
+      const key = [file,stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs,asset.sha256].join(':');
+      const prev = verified.get(asset.id);
+      if (prev?.key === key) return prev.valid ? file : '';
+      const hash = createHash('sha256');
+      const buf = Buffer.allocUnsafe(256 * 1024);
+      const fd = openSync(file, 'r');
+      try {
+        let count;
+        while ((count = readSync(fd, buf, 0, buf.length, null)) > 0) hash.update(buf.subarray(0,count));
+      } finally {
+        closeSync(fd);
+      }
+      const valid = hash.digest('hex') === asset.sha256.toLowerCase();
+      verified.set(asset.id,{key,valid});
+      if (valid) return file;
     } catch { /* A removed file is a cache miss. */ }
     return '';
   }
@@ -445,7 +466,7 @@ export function createUpdateService(store, events) {
     if (cachedPath(asset)) {
       return { ok: true, status: 'done', progress: { status: 'done', received: asset.size, total: asset.size } };
     }
-    if (!asset.upstream_url) throw httpError(503, '离线包文件丢失，请重新上传');
+    if (!asset.upstream_url) throw httpError(503, '离线包缺失或校验失败，请重新上传');
 
     const policy = getPolicy();
     const mirror = normalizeMirrorPrefix(policy.mirrorPrefix);
@@ -676,6 +697,7 @@ export function createUpdateService(store, events) {
   function removeCachedAsset(assetId) {
     if (tasks.has(assetId)) throw httpError(409, '该安装包正在缓存');
     activeDownloads.delete(assetId);
+    verified.delete(assetId);
     const asset = db.prepare('SELECT * FROM update_assets WHERE id = ?').get(assetId);
     if (!asset) throw httpError(404, 'Asset not found');
     if (asset.local_path && existsSync(asset.local_path)) {
@@ -784,7 +806,7 @@ export function createUpdateService(store, events) {
       preferServerDownload: policy.preferServerDownload !== false,
       allowSkip: Boolean(policy.allowSkip),
       allowRollback: policy.allowRollback !== false,
-      message: policy.message || '',
+      message: effectiveMode === 'off' ? '' : policy.message || '',
       release: chosen
         ? {
             tagName: chosen.tagName,
@@ -829,7 +851,7 @@ export function createUpdateService(store, events) {
       'content-disposition': `attachment; filename="${safeSegment(asset.name) || 'installer.bin'}"`,
       'accept-ranges': 'bytes',
       etag,
-      'cache-control': 'public, max-age=3600',
+      'cache-control': 'private, no-store',
       ...(asset.sha256 ? { 'x-checksum-sha256': asset.sha256 } : {}),
       ...(asset.sha256 && signing ? { 'x-signature-ed25519': signing.sign(`asset:${asset.id}:${asset.sha256}`) } : {}),
     };
@@ -850,7 +872,8 @@ export function createUpdateService(store, events) {
         start = Math.max(0, total - suffix);
         end = total - 1;
       }
-      if (start < 0 || end >= total || start > end) {
+      if (startStr && endStr) end = Math.min(end, total - 1);
+      if ((!startStr && !endStr) || start < 0 || end >= total || start > end) {
         res.writeHead(416, { 'content-range': `bytes */${total}` });
         res.end();
         return;

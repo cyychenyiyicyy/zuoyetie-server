@@ -206,7 +206,7 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   // M7: /health must NOT leak orgName, classCount or onlineDevices
   const health = await (await fetch(base + '/health')).json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, '2.0.6');
+  assert.equal(health.version, '2.0.7');
   assert.equal(health.mode, 'central-control');
   assert.equal(health.classCount, undefined);
   assert.equal(health.orgName, undefined);
@@ -556,6 +556,22 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   assert.equal(dlRange.status, 206);
   assert.equal(dlRange.headers.get('x-checksum-sha256'), expectedSha);
   assert.ok(dlRange.headers.get('x-signature-ed25519'));
+
+  const resource = base + dev1Upd.release.assets[0].serverDownloadUrl;
+  const fetchAs = (url,token,method='GET')=>fetch(url,{method,headers:{Authorization:'Bearer '+token}});
+  assert.equal((await fetchAs(resource,dev2Token)).status,403);
+  await adminCall('PUT','/api/v1/admin/updates/policy',{
+    mode:'pinned',targetVersion:'2.0.0',scope:'devices',targetDeviceIds:[dev2Id],message:'仅供指定设备',
+  });
+  const former = await (await fetchAs(base+'/api/v1/device/updates/manifest?os=windows',dev1Token)).json();
+  assert.equal(former.mode,'off');
+  assert.equal(former.release,null);
+  assert.equal(former.message,'');
+  assert.equal((await fetchAs(resource,dev1Token,'HEAD')).status,403);
+  assert.equal((await fetchAs(resource,dev1Token)).status,403);
+  assert.equal((await fetchAs(resource,dev2Token)).status,403,'wrong platform');
+  assert.equal((await fetchAs(base+'/api/v1/admin/preview?scope=global',dev1Token)).status,401);
+  assert.equal((await fetchAs(base+'/api/v1/admin/ai/config',dev2Token)).status,401);
 
   // 8. H4: AI config NEVER leaks plaintext API keys
   await adminCall('PUT', '/api/v1/admin/ai/config', {
@@ -1777,6 +1793,24 @@ test('on-demand caching shares the fetch with policy warmup and concurrent HTTP 
   corrupt = false;
   assert.equal((await http(local)).status,200);
   assert.equal(pulls,4);
+  const file = store.db.prepare('SELECT local_path FROM update_assets WHERE id=?').get(id).local_path;
+  // Same size, new content: no stale 304, and both waiters share a verified refill.
+  writeFileSync(file,Buffer.alloc(bytes.length,0xab));
+  assert.equal(service.listReleases()[0].assets[0].cached,false);
+  const [fixed,partial]=await Promise.all([http(local),http(local,{headers:{range:'bytes=2-9999'}})]);
+  assert.equal(fixed.headers.get('cache-control'),'private, no-store');
+  assert.deepEqual(Buffer.from(await fixed.arrayBuffer()),bytes);
+  assert.equal(partial.status,206);
+  assert.equal(await partial.text(),bytes.toString().slice(2));
+  assert.equal(pulls,5);
+  writeFileSync(file,bytes.subarray(0,3));
+  assert.equal(service.listReleases()[0].assets[0].cached,false);
+  assert.equal(await (await http(local)).text(),bytes.toString());
+  assert.equal(pulls,6);
+  store.db.prepare("UPDATE update_assets SET upstream_url='' WHERE id=?").run(id);
+  writeFileSync(file,Buffer.alloc(bytes.length,0xcd));
+  assert.equal((await http(local)).status,503);
+  assert.equal(pulls,6);
 });
 
 test('scoped card designs inherit per subject, admin projection preserves desktop images privately, and splash orientation falls back',async t=>{
