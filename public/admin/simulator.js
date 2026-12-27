@@ -269,9 +269,9 @@ export function renderSimulatorHtml({
   const padScale = Math.min(1.8, Math.max(0.5, Number(card.padding ?? 1)));
   const gapScale = Math.min(2.2, Math.max(0.4, Number(card.gap ?? 1)));
   const titleSize = Number(card.parts?.title?.size || 1);
-  const titleWeight = card.parts?.title?.bold === false ? 500 : 700;
+  const titleWeight = card.parts?.title?.bold === false ? 400 : 500;
   const bookSize = Number(card.parts?.book?.size || 1);
-  const bookWeight = card.parts?.book?.bold === false ? 500 : 700;
+  const bookWeight = card.parts?.book?.bold === false ? 400 : 500;
   const detailSize = Number(card.parts?.detail?.size || 1);
 
   const screenStyle = [
@@ -293,8 +293,8 @@ export function renderSimulatorHtml({
     `--card-shadow-y:${Math.round(shadowNum * 0.35)}px`,
     `--card-shadow-blur:${Math.round(shadowNum * 1.4)}px`,
     `--card-shadow-alpha:${(Math.min(0.24, shadowNum * 0.008)).toFixed(3)}`,
-    `--card-pad-y:${Math.round(9 * padScale)}px`,
-    `--card-pad-x:${Math.round(11 * padScale)}px`,
+    `--card-pad-y:${Math.round(15 * padScale)}px`,
+    `--card-pad-x:${Math.round(16 * padScale)}px`,
     `--card-gap:${Math.round(5 * gapScale)}px`,
     `--part-title-size:${titleSize}`,
     `--part-title-weight:${titleWeight}`,
@@ -341,7 +341,7 @@ export function renderSimulatorHtml({
         .map(
           (it, idx) => `
           <div class="sim-hw-row">
-            <span class="sim-hw-num">${idx + 1}.</span>
+            ${items.length > 1 ? `<span class="sim-hw-num">${idx + 1}.</span>` : ''}
             <div>
               ${it.book ? `<span class="sim-hw-book">${esc(it.book)}</span> ` : ''}
               <span class="sim-hw-detail">${esc(it.detail || '')}</span>
@@ -355,10 +355,9 @@ export function renderSimulatorHtml({
           ${card.stripe ? '<div class="sim-card-stripe"></div>' : ''}
           <div class="sim-card-head">
             <div class="sim-card-sub">
-              <span class="sim-sub-icon">${esc(sub.short)}</span>
               <span class="sim-sub-title">${esc(sub.name)}</span>
             </div>
-            <span class="sim-sub-count">${items.length} 项</span>
+            ${items.length > 1 ? `<span class="sim-sub-count">${items.length} 项</span>` : ''}
           </div>
           ${card.caption ? `<div class="sim-card-caption">${esc(card.caption)}</div>` : ''}
           <div class="sim-hw-list">${rowsHtml}</div>
@@ -420,7 +419,7 @@ export function renderSimulatorHtml({
             ${policy?.customTitleBadge ? `<span class="sim-badge">${esc(policy.customTitleBadge)}</span>` : ''}
           </div>
           <div class="sim-top-meta">
-            <span>${esc(todayKey)} · ${esc(theme.name)}</span>
+            <span>${esc(todayKey)}</span>
             ${locks.map((l) => `<span class="sim-lock-chip">${esc(l)}</span>`).join('')}
           </div>
         </div>

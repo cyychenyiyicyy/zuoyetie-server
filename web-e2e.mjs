@@ -99,6 +99,18 @@ async function run() {
 
     // Test Visual Card Theme Studio + Live Sync to selected class
     await page.evaluate(()=>document.fonts.ready);
+    await page.evaluate(() => document.fonts.ready);
+    assert.equal(await page.locator('.sim-sub-icon').count(), 0);
+    const spacing = await page.locator('.sim-card').first().evaluate((el) => {
+      el.style.transition = 'none';
+      const before = getComputedStyle(el).paddingRight;
+      el.style.setProperty('--card-pad-x', '25px');
+      const after = getComputedStyle(el).paddingRight;
+      el.style.removeProperty('transition');
+      el.style.removeProperty('--card-pad-x');
+      return {before, after};
+    });
+    assert.notEqual(spacing.before, spacing.after);
     await page.screenshot({path:join(SHOT_DIR,'00-admin-appearance.png')});
     await page.locator('[data-panel=window] summary').click();
     await page.fill('[data-policy-str="customTitleBadge"]', '高一年级统一看板');
