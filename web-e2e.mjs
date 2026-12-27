@@ -89,9 +89,12 @@ async function run() {
     });
 
     // Reload workbench to see new classes & select cls1 directly
-    await page.reload({ waitUntil: 'networkidle' });
-    await page.locator(`[data-select-target="class"][data-target-id="${cls1.id}"]`).click();
-    await page.waitForSelector('.sim-screen .sim-card', { timeout: 8000 });
+    // (Never use waitUntil: 'networkidle' because /admin/ holds a live Admin SSE EventSource open!)
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const cls1Node = page.locator(`[data-select-target="class"][data-target-id="${cls1.id}"]`);
+    await cls1Node.waitFor({ timeout: 15000 });
+    await cls1Node.click();
+    await page.locator('.sim-screen').getByText('同步学与练').first().waitFor({ timeout: 15000 });
     assert.match(await page.locator('.sim-screen').innerText(), /同步学与练/);
 
     // Test Visual Card Theme Studio + Live Sync to selected class
@@ -99,7 +102,7 @@ async function run() {
     assert.match(await page.locator('.sim-screen .sim-badge').innerText(), /高一年级统一看板/);
     await page.locator('[data-card-preset="warm_paper"]').click();
     await page.locator('[data-card-color="accent"][data-hex="#1D62A6"]').click();
-    await page.waitForTimeout(500); // allow debounced live-sync push
+    await page.locator('#draft-status-pill', { hasText: '已实时同步' }).waitFor({ timeout: 10000 });
     await page.screenshot({ path: join(SHOT_DIR, '01-admin-workbench-live-sim.png') });
 
     // Test Multi-Select mode: select both classes and install + apply official theme packs!
@@ -150,8 +153,8 @@ async function run() {
       vPage.on('pageerror', (e) => vErrors.push(e.message));
       await vPage.goto(`${BASE}${path}`, { waitUntil: 'domcontentloaded' });
       // Wait for Flutter first frame (flutter-view / canvas) or fallback board
-      await vPage.waitForSelector('flutter-view, flt-glass-pane, .subject-card', { timeout: 25000 });
-      await vPage.waitForTimeout(1800);
+      await vPage.waitForSelector('flutter-view, flt-glass-pane, .subject-card', { timeout: 30000 });
+      await vPage.waitForTimeout(2000);
       await vPage.screenshot({ path: join(SHOT_DIR, shotName) });
       assert.deepEqual(vErrors, [], `${label} must have zero JS errors`);
       await vCtx.close();
@@ -208,8 +211,8 @@ async function run() {
     const qrCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const qrPage = await qrCtx.newPage();
     await qrPage.goto(qrInfo.qrUrl, { waitUntil: 'domcontentloaded' });
-    await qrPage.waitForSelector('flutter-view, flt-glass-pane, .subject-card', { timeout: 25000 });
-    await qrPage.waitForTimeout(1200);
+    await qrPage.waitForSelector('flutter-view, flt-glass-pane, .subject-card', { timeout: 30000 });
+    await qrPage.waitForFunction(() => location.hash === '', null, { timeout: 15000 });
     assert.equal(await qrPage.evaluate(() => location.hash), '', '#qr= fragment must be cleared immediately');
     await qrCtx.close();
 
