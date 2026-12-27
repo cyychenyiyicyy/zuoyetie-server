@@ -2735,7 +2735,7 @@ export function createApp(env = {}) {
           const targets = Array.isArray(body.targets) ? body.targets : [];
           if (targets.length === 0) fail(400, '请至少选择一个目标');
           const type = String(body.type || 'popup').trim();
-          const validTypes = ['popup', 'sync_now', 'set_theme', 'clear_day', 'reload_plugins', 'check_update', 'unenroll'];
+          const validTypes = ['popup', 'sync_now', 'set_theme', 'clear_day', 'reload_plugins', 'check_update', 'restart_update', 'unenroll'];
           if (!validTypes.includes(type)) fail(400, '不支持的远程指令类型');
           const payload = body.payload && typeof body.payload === 'object' ? { ...body.payload } : {};
           if (type === 'popup' && !String(payload.title || payload.message || '').trim()) fail(400, '弹窗通知需填写标题或正文内容');
@@ -3132,7 +3132,7 @@ export function createApp(env = {}) {
           if (method === 'POST') {
             const body = await readJson(req, 32768);
             const type = String(body.type || 'popup').trim();
-            const validTypes = ['popup', 'sync_now', 'set_theme', 'clear_day', 'reload_plugins', 'check_update', 'unenroll'];
+            const validTypes = ['popup', 'sync_now', 'set_theme', 'clear_day', 'reload_plugins', 'check_update', 'restart_update', 'unenroll'];
             if (!validTypes.includes(type)) fail(400, '不支持的远程指令类型');
             const scope = body.scope;
             if (!['global', 'class', 'device'].includes(scope) || (scope !== 'global' && !String(body.targetId || '').trim())) fail(400, '请选择有效的发布范围和目标');

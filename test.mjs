@@ -206,7 +206,7 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   // M7: /health must NOT leak orgName, classCount or onlineDevices
   const health = await (await fetch(base + '/health')).json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, '2.0.4');
+  assert.equal(health.version, '2.0.5');
   assert.equal(health.mode, 'central-control');
   assert.equal(health.classCount, undefined);
   assert.equal(health.orgName, undefined);
@@ -1645,4 +1645,67 @@ test('v3 regressions: theme specificity precedence, ETag on in-place pack edit, 
   assert.equal(badBatch.status, 404);
   const afterAnns = (await adminCall('GET', '/api/v1/admin/announcements')).json.length;
   assert.equal(afterAnns, beforeAnns, 'failed batch announcement must not commit partial rows');
+
+  // 5. Update timing modes (idle / immediate / custom window) + signed restart_update command (single & batch)
+  const devEnr = await fetch(base + '/api/v1/enroll/class', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ enrollCode: c1.enrollCode, deviceName: '高二3班大屏', platform: 'windows', machineId: 'M-RST-1' }),
+  });
+  assert.equal(devEnr.status, 200);
+  const devInfo = await devEnr.json();
+
+  const idlePol = await adminCall('PUT', '/api/v1/admin/updates/policy', {
+    mode: 'latest',
+    timing: 'idle',
+    windowStart: '19:30',
+    windowEnd: '06:30',
+    scope: 'classes',
+    targetClassIds: [c1.id],
+    allowSkip: false,
+  });
+  assert.equal(idlePol.status, 200);
+  assert.equal(idlePol.json.policy.timing, 'idle');
+  assert.equal(idlePol.json.policy.windowStart, '19:30');
+  assert.equal(idlePol.json.policy.windowEnd, '06:30');
+
+  const immPol = await adminCall('PUT', '/api/v1/admin/updates/policy', {
+    mode: 'latest',
+    timing: 'immediate',
+    windowStart: '19:30',
+    windowEnd: '06:30',
+    scope: 'global',
+    targetClassIds: [],
+    allowSkip: false,
+  });
+  assert.equal(immPol.status, 200);
+  assert.equal(immPol.json.policy.timing, 'immediate');
+
+  const rstCmd = await adminCall('POST', '/api/v1/admin/commands', {
+    scope: 'device',
+    targetId: devInfo.deviceId,
+    type: 'restart_update',
+    payload: { force: true },
+  });
+  assert.equal(rstCmd.status, 201);
+  assert.equal(rstCmd.json.type, 'restart_update');
+  assert.ok(rstCmd.json.signature, 'restart_update command must be Ed25519 signed');
+
+  const batchRst = await adminCall('POST', '/api/v1/admin/commands/batch', {
+    targets: [{ scope: 'class', targetId: c1.id }],
+    type: 'restart_update',
+    payload: { force: true },
+  });
+  assert.equal(batchRst.status, 201);
+  assert.equal(batchRst.json.count, 1);
+
+  const devState = await (await fetch(base + '/api/v1/device/state', {
+    headers: { Authorization: 'Bearer ' + devInfo.deviceToken },
+  })).json();
+  const parsedState = JSON.parse(devState.signedState);
+  assert.equal(parsedState.update.timing, 'immediate');
+  assert.ok(
+    (devState.pendingCommands || []).some((c) => c.type === 'restart_update' && c.signature),
+    'device must receive signed restart_update command in pendingCommands'
+  );
 });

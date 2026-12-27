@@ -860,6 +860,7 @@ function renderStagePane() {
           <details class="stage-more"><summary>更多</summary>
             <button type="button" class="btn sm" data-quick-cmd="reload_plugins">重载插件</button>
             <button type="button" class="btn sm" data-quick-cmd="check_update">检查更新</button>
+            <button type="button" class="btn sm" data-quick-cmd="restart_update">立即重启更新</button>
           </details>
         </div>
         ${
@@ -1305,11 +1306,23 @@ function renderInspectorNotify() {
           ? state.commands
               .slice(0, 5)
               .map(
-                (c) => `
+                (c) => {
+                  const labels = {
+                    popup: '弹窗通知',
+                    sync_now: '立即同步',
+                    set_theme: '切换主题',
+                    clear_day: '清空看板',
+                    reload_plugins: '重载插件',
+                    check_update: '检查更新',
+                    restart_update: '立即重启更新',
+                    unenroll: '解除绑定',
+                  };
+                  return `
                 <div class="row-between" style="padding:5px 0;border-bottom:1px solid var(--border);font-size:12px">
-                  <span><strong>${esc(c.type)}</strong> · <span class="muted">${esc(c.scope)}</span></span>
+                  <span><strong>${esc(labels[c.type] || c.type)}</strong> · <span class="muted">${esc(c.scope)}</span></span>
                   <span class="badge-pill ${c.ackCount >= c.targetTotal && c.targetTotal > 0 ? 'ok' : ''}">回执 ${c.ackCount}/${c.targetTotal}</span>
-                </div>`
+                </div>`;
+                }
               )
               .join('')
           : `<div class="muted" style="font-size:12px">暂无下发指令</div>`
@@ -1443,7 +1456,7 @@ function renderInspectorDetail() {
     <div class="inspector-section">
       <div class="inspector-sec-head">
         <div class="inspector-sec-title">全校运行概况</div>
-        <span class="badge-pill brand">v${esc(state.dashboard?.serverVersion || '2.0.4')}</span>
+        <span class="badge-pill brand">v${esc(state.dashboard?.serverVersion || '2.0.5')}</span>
       </div>
       <div class="muted" style="font-size:12.5px;line-height:1.9">
         学校名称：<strong>${esc(state.org?.name || '—')}</strong><br/>
@@ -2432,6 +2445,54 @@ appEl.addEventListener('click', async (e) => {
       } catch (err) {
         snack(err.message, 'err');
       }
+    } else if (a === 'save-and-restart-update' || a === 'push-restart-update') {
+      const form = document.getElementById('update-policy-form');
+      if (!form) return;
+      const fd = new FormData(form);
+      const scope = String(fd.get('scope') || 'global');
+      const targetClassIds = fd.getAll('targetClassIds').map(String).filter(Boolean);
+      if (scope === 'classes' && !targetClassIds.length) {
+        snack('请先选择目标班级', 'err');
+        return;
+      }
+      const alsoSave = a === 'save-and-restart-update';
+      const scopeLabel = scope === 'global' ? '全校所有在线设备' : `已选 ${targetClassIds.length} 个班级的在线设备`;
+      confirmDialog(
+        alsoSave ? '保存策略并立即重启更新' : '下发立即重启更新指令',
+        `将向${scopeLabel}发送「立即重启更新」指令：已下载就绪的设备会立刻重启安装，未下载的将自动下载并在完成后立即重启（跳过无人等待与维护时段）。确认继续？`,
+        async () => {
+          try {
+            if (alsoSave) {
+              await api('PUT', '/api/v1/admin/updates/policy', {
+                mode: String(fd.get('mode') || 'off'),
+                timing: String(fd.get('timing') || 'startup'),
+                windowStart: String(fd.get('windowStart') || '18:00'),
+                windowEnd: String(fd.get('windowEnd') || '07:00'),
+                updateSource: String(fd.get('updateSource') || 'gitee'),
+                targetVersion: String(fd.get('targetVersion') || '').trim(),
+                scope,
+                targetClassIds,
+                allowSkip: fd.get('allowSkip') === 'on',
+              });
+            }
+            if (scope === 'global') {
+              await api('POST', '/api/v1/admin/commands', { scope: 'global', targetId: '', type: 'restart_update', payload: { force: true } });
+            } else {
+              await api('POST', '/api/v1/admin/commands/batch', {
+                targets: targetClassIds.map((id) => ({ scope: 'class', targetId: id })),
+                type: 'restart_update',
+                payload: { force: true },
+              });
+            }
+            await loadLibraryExtra();
+            await refreshCoreData({ keepDraft: state.draftDirty });
+            render();
+            snack(alsoSave ? '更新策略已保存，并已下发立即重启更新指令' : '已下发立即重启更新指令', 'ok');
+          } catch (err) {
+            snack(err.message, 'err');
+          }
+        }
+      );
     } else if (a === 'save-ai-toggle') {
       try {
         await api('PUT', '/api/v1/admin/ai/config', { ...state.ai, enabled: !state.ai.enabled });
@@ -2918,6 +2979,8 @@ appEl.addEventListener('submit', async (e) => {
       await api('PUT', '/api/v1/admin/updates/policy', {
         mode: String(fd.get('mode') || 'off'),
         timing: String(fd.get('timing') || 'startup'),
+        windowStart: String(fd.get('windowStart') || '18:00'),
+        windowEnd: String(fd.get('windowEnd') || '07:00'),
         updateSource: String(fd.get('updateSource') || 'gitee'),
         targetVersion: String(fd.get('targetVersion') || '').trim(),
         scope: String(fd.get('scope') || 'global'),

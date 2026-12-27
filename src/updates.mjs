@@ -129,7 +129,7 @@ export function createUpdateService(store, events) {
     const timing = patch.timing ?? cur.timing ?? 'startup';
     const windowStart = patch.windowStart ?? cur.windowStart ?? '18:00';
     const windowEnd = patch.windowEnd ?? cur.windowEnd ?? '07:00';
-    if (!['startup','immediate','window','confirm'].includes(timing) ||
+    if (!['startup','idle','immediate','window','confirm'].includes(timing) ||
         ![windowStart,windowEnd].every(t => /^([01]\d|2[0-3]):[0-5]\d$/.test(t)) ||
         windowStart === windowEnd) throw httpError(400, '请选择有效安装时机和时间段');
     if (!['classes','global'].includes(patch.scope)) throw httpError(400,'请选择更新范围');

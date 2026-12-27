@@ -181,11 +181,22 @@ function renderUpdatesRepo(state) {
             <div class="field">
               <div class="field-label">生效时机</div>
               <select class="select" name="timing">
-                <option value="startup" ${(pol.timing || 'startup') === 'startup' ? 'selected' : ''}>下次启动时更新</option>
-                <option value="immediate" ${pol.timing === 'immediate' ? 'selected' : ''}>立即强制更新</option>
-                <option value="window" ${pol.timing === 'window' ? 'selected' : ''}>维护窗口内更新</option>
+                <option value="immediate" ${pol.timing === 'immediate' ? 'selected' : ''}>立即重启更新（下载后无需等待无人操作）</option>
+                <option value="idle" ${pol.timing === 'idle' ? 'selected' : ''}>空闲时自动重启（无人操作约 2 分钟后）</option>
+                <option value="window" ${pol.timing === 'window' ? 'selected' : ''}>维护窗口内无人自动重启</option>
+                <option value="startup" ${(pol.timing || 'startup') === 'startup' ? 'selected' : ''}>下次启动时自动更新</option>
                 <option value="confirm" ${pol.timing === 'confirm' ? 'selected' : ''}>提示教室确认后更新</option>
               </select>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <div class="field-label">维护窗口开始（维护窗口模式生效）</div>
+              <input class="input" type="time" name="windowStart" value="${esc(pol.windowStart || '18:00')}" />
+            </div>
+            <div class="field">
+              <div class="field-label">维护窗口结束（可跨夜，如 18:00–07:00）</div>
+              <input class="input" type="time" name="windowEnd" value="${esc(pol.windowEnd || '07:00')}" />
             </div>
           </div>
           <div class="grid-2">
@@ -229,13 +240,17 @@ function renderUpdatesRepo(state) {
           <div class="field">
             <label class="switch-row">
               <div class="switch-info">
-                <div class="switch-title">允许教室暂缓升级</div>
-                <div class="switch-desc">关闭后教室端将在空闲时强制完成安装</div>
+                <div class="switch-title">允许教室跳过此版本</div>
+                <div class="switch-desc">仅在「提示教室确认后更新」模式生效；静默更新后桌面端均提供一键立即重启按钮</div>
               </div>
-              <span class="switch"><input type="checkbox" name="allowSkip" ${pol.allowSkip !== false ? 'checked' : ''} /><span class="switch-track"></span></span>
+              <span class="switch"><input type="checkbox" name="allowSkip" ${pol.allowSkip ? 'checked' : ''} /><span class="switch-track"></span></span>
             </label>
           </div>
-          <button type="submit" class="btn primary">保存更新策略</button>
+          <div class="row-wrap">
+            <button type="submit" class="btn primary">保存更新策略</button>
+            <button type="button" class="btn soft" data-action="save-and-restart-update">保存并立即重启在线设备</button>
+            <button type="button" class="btn" data-action="push-restart-update">仅下发立即重启指令</button>
+          </div>
         </form>
       </div>
 
