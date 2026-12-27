@@ -164,7 +164,7 @@ function countImpactedDevices(targets) {
 }
 
 function describeTarget(t) {
-  if (!t || t.scope === 'global') return '全校全局';
+  if (!t || t.scope === 'global') return '全校';
   if (t.scope === 'class') {
     const c = state.classes.find((x) => x.id === t.targetId);
     return c ? c.name : '班级';
@@ -267,18 +267,39 @@ function startSse() {
   }
 }
 
+let previewSequence = 0;
+let draftRevision = 0;
+let targetAtEdit = '';
+const targetSignature = () => JSON.stringify(getEffectiveTargets().map(targetKey));
+const expandedPanels = new Set();
+appEl.addEventListener('toggle', event => {
+  const panel = event.target.dataset?.panel;
+  if (!panel) return;
+  if (event.target.open) expandedPanels.add(panel);
+  else expandedPanels.delete(panel);
+}, true);
+
+function discardDraft() {
+  clearTimeout(state.liveSyncTimer);
+  draftRevision++;
+  state.draftDirty = false;
+  state.draftPatch = {};
+  targetAtEdit = '';
+}
+
 async function refreshPreview({ keepDraft = false } = {}) {
+  if (state.draftDirty && targetAtEdit !== targetSignature()) discardDraft();
+  const token = ++previewSequence;
+  const revision = draftRevision;
   const t = state.focusTarget || { scope: 'global', targetId: '' };
   const qs = `scope=${encodeURIComponent(t.scope)}${t.targetId ? `&targetId=${encodeURIComponent(t.targetId)}` : ''}`;
   const prev = await api('GET', `/api/v1/admin/preview?${qs}`);
+  if (token !== previewSequence || targetKey(t) !== targetKey(state.focusTarget)) return;
   state.preview = prev;
   if (prev.themePack && prev.effectiveThemeId) {
     state.themePacks[prev.effectiveThemeId] = prev.themePack;
   }
-  if (!keepDraft) {
-    state.draftPatch = structuredClone(prev.patch || {});
-    state.draftDirty = false;
-  }
+  if (!keepDraft && revision === draftRevision && !state.draftDirty) discardDraft();
 }
 
 async function refreshCoreData({ keepDraft = false } = {}) {
@@ -341,7 +362,7 @@ async function loadSettingsExtra() {
 
 async function boot() {
   try {
-    const b = await fetch('/api/v1/bootstrap').then((r) => r.json());
+    const b = await fetch(apiUrl('/api/v1/bootstrap')).then((r) => r.json());
     state.initialized = Boolean(b.initialized);
     if (!state.initialized) {
       state.booted = true;
@@ -388,13 +409,16 @@ function updateInspectorFooter() {
   const pill = document.getElementById('draft-status-pill');
   const saveBtn = document.getElementById('btn-apply-policy');
   if (pill) {
-    pill.textContent = state.draftDirty ? (state.liveSync ? '同步中…' : '有未应用更改') : state.liveSync ? '已实时同步' : '已保存';
+    pill.textContent = state.draftDirty ? (state.liveSync ? '同步中…' : '未保存') : '已保存';
     pill.className = `badge-pill ${state.draftDirty ? 'warn' : 'ok'}`;
   }
   if (saveBtn) saveBtn.disabled = !state.draftDirty;
 }
 
 function mutateDraft(patchObj, { immediateSim = true, autoPush = true } = {}) {
+  if (targetAtEdit !== targetSignature()) discardDraft();
+  targetAtEdit = targetSignature();
+  draftRevision++;
   Object.assign(state.draftPatch, patchObj);
   state.draftDirty = true;
   if (immediateSim) updateSimulatorDom();
@@ -405,10 +429,19 @@ function mutateDraft(patchObj, { immediateSim = true, autoPush = true } = {}) {
   }
 }
 
-async function applyPolicyChanges({ silent = false } = {}) {
+let writeTail = Promise.resolve();
+function applyPolicyChanges({ silent = false } = {}) {
   clearTimeout(state.liveSyncTimer);
-  const targets = getEffectiveTargets();
-  const patch = { ...state.draftPatch };
+  if (!state.draftDirty || targetAtEdit !== targetSignature()) return;
+  const targets = structuredClone(getEffectiveTargets());
+  const patch = structuredClone(state.draftPatch);
+  const revision = draftRevision;
+  writeTail = writeTail.then(() => savePolicy({ targets, patch, revision, silent }));
+  return writeTail;
+}
+
+async function savePolicy({ targets, patch, revision, silent }) {
+  if (revision !== draftRevision || targetAtEdit !== targetSignature() || (silent && !state.liveSync)) return;
   // If user selected a custom theme pack via theme picker, also ensure the pack is distributed to targets
   const chosenTheme = patch.theme;
   try {
@@ -425,12 +458,14 @@ async function applyPolicyChanges({ silent = false } = {}) {
         mode: patch.lockTheme ? 'lock' : 'apply',
       });
     }
-    state.draftDirty = false;
+    if (revision !== draftRevision || targetAtEdit !== targetSignature()) return;
+    discardDraft();
     await refreshPreview({ keepDraft: false });
     updateSimulatorDom();
     updateInspectorFooter();
     if (!silent) snack(`已应用到 ${targets.length} 个目标（影响 ${countImpactedDevices(targets)} 台设备）`, 'ok');
   } catch (e) {
+    if (revision === draftRevision) { state.liveSync = false; render(); }
     snack('保存策略失败：' + e.message, 'err');
   }
 }
@@ -446,7 +481,7 @@ function renderSetup() {
           <img class="brand-logo" src="./brand.svg" alt="作业帖" />
           <div>
             <div class="auth-title">欢迎使用作业帖集控中心</div>
-            <div class="auth-sub">完成 30 秒初始化，即可统一管理全校教室大屏主题、卡片、插件与作业</div>
+            <div class="auth-sub">设置学校名称和管理员账号</div>
           </div>
         </div>
         <form id="setup-form">
@@ -489,7 +524,7 @@ function renderLogin() {
           <img class="brand-logo" src="./brand.svg" alt="作业帖" />
           <div>
             <div class="auth-title">作业帖集控中心</div>
-            <div class="auth-sub">请使用管理员账号登录</div>
+            <div class="auth-sub">管理员登录</div>
           </div>
         </div>
         <form id="login-form">
@@ -591,11 +626,8 @@ function renderTargetTree() {
                 : `<button type="button" class="btn xs ghost" style="padding:1px 4px" data-toggle-expand="${esc(c.id)}" aria-label="展开">${expanded ? '▾' : '▸'}</button>`
             }
             <div class="target-node-main">
-              <div class="target-node-title">
-                <span>${esc(c.name)}</span>
-                ${c.grade ? `<span class="badge-pill" style="padding:1px 6px;font-size:10.5px">${esc(c.grade)}</span>` : ''}
-              </div>
-              <div class="target-node-meta">${onlineCount}/${devs.length} 在线 · 今日 ${c.todayCount || 0} 项作业</div>
+              <div class="target-node-title">${esc(c.name)}</div>
+              <div class="target-node-meta">${devs.length ? onlineCount + ' / ' + devs.length + ' 在线 · ' : ''}今日 ${c.todayCount || 0} 项</div>
             </div>
           </div>
           ${devRows}
@@ -611,8 +643,8 @@ function renderTargetTree() {
       <div class="tree-header">
         <div class="tree-mode-bar">
           <div class="seg-mini">
-            <button type="button" class="${!state.multiSelect ? 'active' : ''}" data-tree-mode="single">单选设置</button>
-            <button type="button" class="${state.multiSelect ? 'active' : ''}" data-tree-mode="multi">批量多选</button>
+            <button type="button" class="${!state.multiSelect ? 'active' : ''}" data-tree-mode="single">单选</button>
+            <button type="button" class="${state.multiSelect ? 'active' : ''}" data-tree-mode="multi">多选</button>
           </div>
           ${
             state.multiSelect
@@ -620,7 +652,7 @@ function renderTargetTree() {
                    <button type="button" class="btn xs ghost" data-action="select-all-classes">全选班</button>
                    <button type="button" class="btn xs ghost" data-action="clear-multi">清空</button>
                  </div>`
-              : `<span class="badge-pill ok">${onlineTotal}/${state.devices.length} 在线</span>`
+              : state.devices.length ? `<span class="badge-pill ok">${onlineTotal}/${state.devices.length} 在线</span>` : ''
           }
         </div>
         <input class="input sm" id="tree-search-input" value="${esc(state.treeSearch)}" placeholder="搜索班级、教室设备或 IP…" />
@@ -636,13 +668,13 @@ function renderTargetTree() {
           }
           <img class="brand-logo sm" src="./brand.svg" alt="" />
           <div class="target-node-main">
-            <div class="target-node-title">全校全局默认</div>
+            <div class="target-node-title">全校设置</div>
             <div class="target-node-meta">${state.classes.length} 个班级 · ${onlineTotal}/${state.devices.length} 设备在线</div>
           </div>
         </div>
 
         <div class="tree-section-label">
-          <span>班级与教室设备</span>
+          <span>班级</span>
           <span>${state.classes.length}</span>
         </div>
         ${classNodes || '<div class="muted" style="padding:12px 8px;font-size:12.5px">没有匹配的班级或设备</div>'}
@@ -682,10 +714,10 @@ function renderStagePane() {
     targets.length > 1
       ? `批量设置 ${targets.length} 个目标`
       : state.focusTarget.scope === 'global'
-        ? '全校实时画面预览'
+        ? '看板预览'
         : state.focusTarget.scope === 'class'
-          ? `${cls?.name || '班级'} · 实时屏幕模拟`
-          : `${dev?.name || '设备'} · 实时屏幕模拟`;
+          ? `${cls?.name || '班级'}`
+          : `${dev?.name || '设备'}`;
 
   const simHtml = renderSimulatorHtml({
     orgName: state.org?.name || '作业帖',
@@ -701,8 +733,8 @@ function renderStagePane() {
     popupPreview: state.popupPreview,
   });
 
-  const activeThemeObj = resolveThemeObject(themeId, state.themePacks);
-  const boardUrl = cls?.slug ? `/c/${encodeURIComponent(cls.slug)}` : '/';
+
+  const boardUrl = apiUrl(cls?.slug ? `/c/${encodeURIComponent(cls.slug)}` : '/');
 
   return `
     <main class="stage-pane">
@@ -710,22 +742,17 @@ function renderStagePane() {
         <div class="stage-target-info">
           <div class="stage-target-title">
             <span>${esc(titleLabel)}</span>
-            <span class="badge-pill brand">影响 ${impacted} 台设备</span>
+            ${impacted ? '<span class="muted">共 ' + impacted + ' 台设备</span>' : ''}
             ${dev?.online ? `<span class="badge-pill ok">● 实时在线</span>` : state.focusTarget.scope === 'device' ? `<span class="badge-pill">离线</span>` : ''}
-          </div>
-          <div class="stage-target-sub">
-            <span>当前主题：<strong>${esc(activeThemeObj.name)}</strong></span>
-            ${dev ? `<span>· 客户端 ${esc(dev.appVersion || '未知')} · ${esc(dev.meta?.viewport || dev.platform || '桌面端')}</span>` : ''}
-            ${targets.length > 1 ? `<span>· 正在预览：${esc(describeTarget(state.focusTarget))}</span>` : ''}
           </div>
         </div>
         <div class="row-wrap">
           <label class="live-sync-pill ${state.liveSync ? 'on' : ''}" title="开启后，右侧调节主题和卡片样式会实时同步推送到选中设备">
-            <span>实时同步到设备</span>
+            <span>自动应用</span>
             <span class="switch"><input type="checkbox" id="toggle-live-sync" ${state.liveSync ? 'checked' : ''} /><span class="switch-track"></span></span>
           </label>
-          <button type="button" class="btn sm" data-action="toggle-sample-data">${state.useSampleData ? '切换真实作业' : '查看示例卡片'}</button>
-          <a class="btn sm soft" href="${boardUrl}" target="_blank" rel="noopener">打开真实看板 ↗</a>
+          <button type="button" class="btn sm" data-action="toggle-sample-data">${state.useSampleData ? '实际作业' : '示例'}</button>
+          <a class="btn sm soft" href="${boardUrl}" target="_blank" rel="noopener">打开看板</a>
         </div>
       </div>
 
@@ -733,38 +760,21 @@ function renderStagePane() {
 
       <div class="stage-actions-bar">
         <div class="row-wrap">
-          <span class="muted" style="font-size:12px;font-weight:600">对选中目标快捷操作：</span>
-          <button type="button" class="btn sm soft" data-quick-action="popup">发弹窗通知</button>
-          <button type="button" class="btn sm soft" data-quick-action="announcement">发顶部公告</button>
+          <button type="button" class="btn sm soft" data-quick-action="popup">发通知</button>
+          <button type="button" class="btn sm soft" data-quick-action="announcement">发公告</button>
           <button type="button" class="btn sm" data-quick-cmd="sync_now">立即同步</button>
-          <button type="button" class="btn sm" data-quick-cmd="reload_plugins">重载插件</button>
-          <button type="button" class="btn sm" data-quick-cmd="check_update">检查更新</button>
+          <details class="stage-more"><summary>更多</summary>
+            <button type="button" class="btn sm" data-quick-cmd="reload_plugins">重载插件</button>
+            <button type="button" class="btn sm" data-quick-cmd="check_update">检查更新</button>
+          </details>
         </div>
         ${
           targets.length === 1
-            ? `<button type="button" class="btn sm ghost" data-action="open-policy-history">策略历史回滚</button>`
+            ? `<button type="button" class="btn sm ghost" data-action="open-policy-history">历史版本</button>`
             : ''
         }
       </div>
 
-      <div class="telemetry-strip">
-        <div class="tele-card">
-          <div class="tele-k">在线设备 / 总数</div>
-          <div class="tele-v">${state.dashboard?.metrics?.onlineDevices ?? 0} / ${state.dashboard?.metrics?.totalDevices ?? 0}</div>
-        </div>
-        <div class="tele-card">
-          <div class="tele-k">托管主题包</div>
-          <div class="tele-v">${state.themes.length} 套</div>
-        </div>
-        <div class="tele-card">
-          <div class="tele-k">托管插件包</div>
-          <div class="tele-v">${state.plugins.length} 个</div>
-        </div>
-        <div class="tele-card">
-          <div class="tele-k">今日全校作业</div>
-          <div class="tele-v">${state.dashboard?.metrics?.todayHomeworkTotal ?? 0} 项</div>
-        </div>
-      </div>
     </main>`;
 }
 
@@ -793,7 +803,7 @@ function renderInspectorAppearance(merged) {
   return `
     <div class="inspector-section">
       <div class="inspector-sec-head">
-        <div class="inspector-sec-title">界面主题与主题包</div>
+        <div class="inspector-sec-title">主题</div>
         <div class="row" style="gap:4px">
           ${sourceTag('theme')}
           <button type="button" class="btn xs soft" data-action="new-theme-studio">+ 新建</button>
@@ -814,17 +824,13 @@ function renderInspectorAppearance(merged) {
                   <div class="theme-preview-card" style="background:${esc(cFill)};border-left-color:${esc(cAcc)}"></div>
                 </div>
                 <div class="theme-tile-name">${esc(t.name)}</div>
-                <div class="theme-tile-meta">
-                  <span>${t.builtin ? '内置' : '.zytheme'}</span>
-                  <span>${isSel ? '✓ 使用中' : ''}</span>
-                </div>
               </button>`;
           })
           .join('')}
       </div>
       <div style="margin-top:10px">
         <label class="switch-row">
-          <div class="switch-info"><div class="switch-title">锁定主题（禁止教室端切换） ${sourceTag('lockTheme')}</div></div>
+          <div class="switch-info"><div class="switch-title">锁定主题 ${sourceTag('lockTheme')}</div></div>
           <span class="switch"><input type="checkbox" data-policy-bool="lockTheme" ${merged.lockTheme ? 'checked' : ''} /><span class="switch-track"></span></span>
         </label>
       </div>
@@ -832,12 +838,11 @@ function renderInspectorAppearance(merged) {
 
     <div class="inspector-section">
       <div class="inspector-sec-head">
-        <div class="inspector-sec-title">卡片主题编辑器（实时预览）</div>
+        <div class="inspector-sec-title">卡片样式</div>
         ${sourceTag('cardStylePreset')}
       </div>
 
       <div class="field">
-        <div class="field-label">快捷风格预设</div>
         <div class="chip-bar">
           ${Object.entries(CARD_PRESETS)
             .map(
@@ -848,6 +853,7 @@ function renderInspectorAppearance(merged) {
         </div>
       </div>
 
+      <details data-panel="colors" ${expandedPanels.has('colors') ? 'open':''}><summary>配色</summary>
       <div class="field">
         <div class="field-label">
           <span>卡片底色</span>
@@ -876,6 +882,8 @@ function renderInspectorAppearance(merged) {
         </div>
       </div>
 
+      </details>
+      <details data-panel="layout" ${expandedPanels.has('layout') ? 'open':''}><summary>间距与边框</summary>
       <div class="slider-row">
         <div class="slider-head"><span>圆角半径</span><span class="slider-val" id="val-radius">${Math.round(card.radius)} px</span></div>
         <input type="range" class="range-input" min="0" max="40" step="1" value="${Math.round(card.radius)}" data-card-num="radius" />
@@ -911,25 +919,23 @@ function renderInspectorAppearance(merged) {
       </div>
 
       <div class="field">
-        <div class="field-label">卡片副标文字（选填）</div>
+        <div class="field-label">副标题</div>
         <input class="input sm" data-card-str="caption" maxlength="40" value="${esc(card.caption || '')}" placeholder="如：今日作业请认真完成" />
       </div>
 
+      </details>
       <label class="switch-row">
         <div class="switch-info">
           <div class="switch-title">锁定卡片样式 ${sourceTag('lockCardStyles')}</div>
-          <div class="switch-desc">禁止教室端本地修改卡片外观</div>
+
         </div>
         <span class="switch"><input type="checkbox" data-policy-bool="lockCardStyles" ${merged.lockCardStyles ? 'checked' : ''} /><span class="switch-track"></span></span>
       </label>
     </div>
 
-    <div class="inspector-section">
-      <div class="inspector-sec-head">
-        <div class="inspector-sec-title">顶栏徽标与窗口显示</div>
-      </div>
+    <details class="inspector-section" data-panel="window" ${expandedPanels.has('window') ? 'open':''}><summary>标题与窗口</summary>
       <div class="field">
-        <div class="field-label"><span>自定义顶栏徽标</span>${sourceTag('customTitleBadge')}</div>
+        <div class="field-label"><span>看板标题</span>${sourceTag('customTitleBadge')}</div>
         <input class="input sm" data-policy-str="customTitleBadge" maxlength="60" value="${esc(merged.customTitleBadge || '')}" placeholder="如：高一年级统一作业板" />
       </div>
       <div class="slider-row">
@@ -958,7 +964,7 @@ function renderInspectorAppearance(merged) {
           </select>
         </div>
       </div>
-    </div>`;
+    </details>`;
 }
 
 function getAssignmentModeForTarget(assignments, target) {
@@ -1075,7 +1081,7 @@ function renderInspectorPermissions(merged) {
   return `
     <div class="inspector-section">
       <div class="inspector-sec-head">
-        <div class="inspector-sec-title">教室功能权限控制</div>
+        <div class="inspector-sec-title">功能权限</div>
       </div>
       <div style="display:flex;flex-direction:column;gap:7px">
         ${switches
@@ -1138,7 +1144,7 @@ function renderInspectorNotify() {
   return `
     <div class="inspector-section">
       <div class="inspector-sec-head">
-        <div class="inspector-sec-title">发布顶部跑马灯公告</div>
+        <div class="inspector-sec-title">顶部公告</div>
         <span class="badge-pill brand">${targets.length} 个目标</span>
       </div>
       <form id="inline-ann-form">
@@ -1183,7 +1189,7 @@ function renderInspectorNotify() {
 
     <div class="inspector-section">
       <div class="inspector-sec-head">
-        <div class="inspector-sec-title">发送即时弹窗通知</div>
+        <div class="inspector-sec-title">弹窗通知</div>
       </div>
       <form id="inline-popup-form">
         <div class="field">
@@ -1314,7 +1320,7 @@ function renderInspectorDetail() {
 
       <div class="inspector-section">
         <div class="inspector-sec-head">
-          <div class="inspector-sec-title">分级通行码（一键复制）</div>
+          <div class="inspector-sec-title">通行码</div>
           <button type="button" class="btn xs soft" data-rotate-class="${esc(c.id)}">重置全部码</button>
         </div>
         ${[
@@ -1343,7 +1349,7 @@ function renderInspectorDetail() {
     <div class="inspector-section">
       <div class="inspector-sec-head">
         <div class="inspector-sec-title">全校运行概况</div>
-        <span class="badge-pill brand">v${esc(state.dashboard?.serverVersion || '2.1.0')}</span>
+        <span class="badge-pill brand">v${esc(state.dashboard?.serverVersion || '2.0.4')}</span>
       </div>
       <div class="muted" style="font-size:12.5px;line-height:1.9">
         学校名称：<strong>${esc(state.org?.name || '—')}</strong><br/>
@@ -1368,13 +1374,11 @@ function renderInspectorPane() {
   const merged = getMergedPreviewPolicy();
   const targets = getEffectiveTargets();
   const tab = state.inspectorTab || 'appearance';
-  const targetLabel = targets.length > 1 ? `已多选 ${targets.length} 项` : describeTarget(state.focusTarget);
-
   const tabs = [
-    ['appearance', '外观卡片'],
-    ['packages', '主题插件'],
-    ['permissions', '权限班务'],
-    ['notify', '通知指令'],
+    ['appearance', '外观'],
+    ['packages', '资源'],
+    ['permissions', '权限'],
+    ['notify', '通知'],
     ['detail', '详情'],
   ];
 
@@ -1388,10 +1392,6 @@ function renderInspectorPane() {
   return `
     <aside class="inspector-pane">
       <div class="inspector-head">
-        <div class="inspector-title-row">
-          <div style="font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(targetLabel)}</div>
-          <span id="draft-status-pill" class="badge-pill ${state.draftDirty ? 'warn' : 'ok'}">${state.draftDirty ? '有未应用更改' : state.liveSync ? '已实时同步' : '已保存'}</span>
-        </div>
         <div class="inspector-tabs">
           ${tabs
             .map(
@@ -1405,8 +1405,9 @@ function renderInspectorPane() {
       <div class="inspector-body">${bodyHtml}</div>
 
       <div class="inspector-footer">
+        <span id="draft-status-pill" role="status" class="badge-pill" style="margin-right:auto">${state.draftDirty ? '未保存' : '已保存'}</span>
         <button type="button" class="btn sm ghost" data-action="reset-draft">重置</button>
-        <button type="button" class="btn sm primary" id="btn-apply-policy" ${state.draftDirty ? '' : 'disabled'}>立即应用到选中目标</button>
+        <button type="button" class="btn sm primary" id="btn-apply-policy" ${state.draftDirty ? '' : 'disabled'}>应用更改</button>
       </div>
     </aside>`;
 }
@@ -1429,10 +1430,6 @@ function renderShell() {
           <img class="brand-logo" src="./brand.svg" alt="作业帖" />
           <div class="topbar-title-group">
             <div class="topbar-org">${esc(state.org?.name || '作业帖集控中心')}</div>
-            <div class="topbar-sub">
-              <span class="sse-dot ${state.sseLive ? 'live' : ''}"></span>
-              <span>集控中心 v${esc(state.dashboard?.serverVersion || '2.1.0')}</span>
-            </div>
           </div>
         </div>
 
@@ -2038,9 +2035,21 @@ appEl.addEventListener('click', async (e) => {
     return;
   }
 
+  // Never let a queued patch follow a changed selection.
+  if (state.draftDirty && e.target.closest('[data-select-target],[data-remove-multi],[data-action="select-all-classes"],[data-action="clear-multi"]')) {
+    if (state.liveSync) await applyPolicyChanges();
+    if (state.draftDirty) {
+      snack('请先应用或重置更改');
+      render();
+      return;
+    }
+  }
+
   // Tree single / multi mode toggle
   const modeBtn = e.target.closest('[data-tree-mode]');
   if (modeBtn) {
+    if (state.draftDirty && state.liveSync) await applyPolicyChanges();
+    if (state.draftDirty) { snack('请先应用或重置更改'); return; }
     state.multiSelect = modeBtn.dataset.treeMode === 'multi';
     if (!state.multiSelect) {
       state.selectedTargets = [state.focusTarget];
@@ -2076,7 +2085,7 @@ appEl.addEventListener('click', async (e) => {
       } else if (!exists) {
         state.selectedTargets = [...state.selectedTargets, next];
       }
-      state.focusTarget = next;
+      state.focusTarget = exists && state.selectedTargets.length ? state.selectedTargets[0] : next;
     } else {
       state.focusTarget = next;
       state.selectedTargets = [next];
@@ -2181,9 +2190,8 @@ appEl.addEventListener('click', async (e) => {
   if (resetKey) {
     const key = resetKey.dataset.resetKey;
     mutateDraft({ [key]: null });
-    await applyPolicyChanges({ silent: true });
+    await applyPolicyChanges();
     render();
-    snack('已恢复继承上级设置', 'ok');
     return;
   }
 
@@ -2270,10 +2278,12 @@ appEl.addEventListener('click', async (e) => {
     const a = actBtn.dataset.action;
     if (a === 'logout') {
       await api('POST', '/api/v1/admin/logout', {}).catch(() => {});
+      discardDraft();
       state.authed = false;
       stopSse();
       render();
     } else if (a === 'select-all-classes') {
+      if (!state.classes.length) { snack('暂无班级'); return; }
       state.selectedTargets = state.classes.map((c) => ({ scope: 'class', targetId: c.id }));
       if (state.selectedTargets.length) state.focusTarget = state.selectedTargets[0];
       await refreshPreview();
@@ -2287,8 +2297,7 @@ appEl.addEventListener('click', async (e) => {
       state.useSampleData = !state.useSampleData;
       render();
     } else if (a === 'reset-draft') {
-      state.draftPatch = structuredClone(state.preview?.patch || {});
-      state.draftDirty = false;
+      discardDraft();
       render();
     } else if (a === 'open-new-class') {
       openNewClassModal();
@@ -2598,6 +2607,7 @@ appEl.addEventListener('input', (e) => {
 appEl.addEventListener('change', async (e) => {
   const t = e.target;
   if (t.id === 'toggle-live-sync') {
+    clearTimeout(state.liveSyncTimer);
     state.liveSync = t.checked;
     render();
     if (state.liveSync && state.draftDirty) await applyPolicyChanges();

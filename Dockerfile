@@ -1,6 +1,6 @@
 # Multi-stage build bundling the Unified Zero-CDN Flutter Web app alongside Central Control Server
 ARG WEB_REPO=https://github.com/cyychenyiyicyy/zuoyetie.git
-ARG WEB_REF=feature/central-v3-unified
+ARG WEB_REF=c3418ef7c75adb9f60aff6fff31e2900e4892d5f
 ARG FLUTTER_VERSION=3.50.1
 
 FROM ubuntu:24.04 AS web-builder
@@ -18,8 +18,8 @@ RUN git -c advice.detachedHead=false clone --depth 1 --branch "$FLUTTER_VERSION"
       https://github.com/flutter/flutter.git /opt/flutter
 ENV PATH="/opt/flutter/bin:${PATH}"
 WORKDIR /src
-RUN git clone --depth 1 --branch "$WEB_REF" "$WEB_REPO" /src/zuoyetie
 WORKDIR /src/zuoyetie
+RUN git init -q && git fetch --depth 1 "$WEB_REPO" "$WEB_REF" && git checkout -q --detach FETCH_HEAD
 RUN bash tool/build_web.sh
 
 FROM node:24-alpine

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -307,6 +308,33 @@ export function createApp(env = {}) {
   function ensureWritable(classId, deviceId = '') {
     if (resolveEffectivePolicy(db, {classId, deviceId}).policy.readOnlyMode) fail(403, '管理员已开启只读模式');
   }
+  function checkBoardPolicy(classId, next, deviceId = '') {
+    const { policy } = resolveEffectivePolicy(db, { classId, deviceId });
+    if (policy.readOnlyMode) fail(403, '管理员已开启只读模式');
+    if (!policy.lockSubjects) return;
+    const { board } = homework.getBoard(classId);
+    if (next?.revision !== board.revision) fail(409, '请先刷新看板');
+    if (!Array.isArray(next.subjects) || !Array.isArray(next.archivedSubjects)) fail(400, '科目格式无效');
+    // Managed overrides can be materialized by clients. Compare the remaining subjects by ID.
+    const managed = new Map((policy.managedSubjects || []).map(x => [x.id, x]));
+    const other = list => list.filter(x => !managed.has(x?.id)).sort((a,b) => String(a?.id).localeCompare(String(b?.id)));
+    const archived = list => list.filter(id => !managed.has(id)).sort();
+    if (!isDeepStrictEqual(other(next.subjects), other(board.subjects)) ||
+        !isDeepStrictEqual(archived(next.archivedSubjects), archived(board.archivedSubjects))) fail(403, '科目由学校管理');
+    // Materialize only the administrator-defined overrides for managed IDs.
+    next.subjects = [...other(board.subjects), ...[...managed.values()].map(x => ({
+      id: x.id, name: x.name.trim(), short: [...(x.short?.trim() || [...x.name.trim()][0])].slice(0,2).join(''),
+      icon: x.icon ?? 0, color: x.color ?? 0,
+    }))];
+    next.archivedSubjects = archived(board.archivedSubjects);
+  }
+
+  function recheckDevice(req, classId) {
+    const device = requireDevice(req);
+    if (device.class_id !== classId || device.class_archived) fail(409, '设备所属班级已更改');
+    ensureWritable(classId, device.id);
+  }
+
   function checkCodes(codes, except = '') {
     const used = new Set(db.prepare('SELECT enroll_code, join_code, read_code, edit_code FROM classes WHERE id <> ?').all(except).flatMap(Object.values).filter(Boolean));
     for (const code of codes) {
@@ -1320,6 +1348,8 @@ export function createApp(env = {}) {
             const { policy } = resolveEffectivePolicy(db, { classId: device.class_id, deviceId: device.id });
             if (policy.readOnlyMode) fail(403, '当前设备处于集控只读模式');
             const next = await readJson(req, MAX_JSON_BYTES);
+            recheckDevice(req, device.class_id);
+            checkBoardPolicy(device.class_id, next, device.id);
             const { serialized } = homework.commitBoard(device.class_id, next, { expectRevision: next?.revision });
             res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
             return res.end(serialized);
@@ -1331,6 +1361,7 @@ export function createApp(env = {}) {
           const { policy } = resolveEffectivePolicy(db, { classId: device.class_id, deviceId: device.id });
           if (policy.readOnlyMode) fail(403, '当前设备处于集控只读模式');
           const payload = await readJson(req, 65536);
+          recheckDevice(req, device.class_id);
           const { serialized } = homework.appendItem(device.class_id, payload);
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
           return res.end(serialized);
@@ -1748,6 +1779,10 @@ export function createApp(env = {}) {
           if (!isEditor) fail(401, '请先使用班级编辑码解锁编辑权限');
           const next = await readJson(req, MAX_JSON_BYTES);
           ensureWritable(cls.id);
+          // A slow upload may span an archive, session revocation or policy change.
+          const currentClass = ensureClassExists(cls.id);
+          if (resolveWebClassRole(req, urlObj, currentClass) !== 'edit') fail(401, '班级编辑权限已失效');
+          checkBoardPolicy(cls.id, next);
           const { board } = homework.commitBoard(cls.id, next, { expectRevision: next?.revision });
           return sendJson(res, 200, board);
         }
@@ -1756,6 +1791,7 @@ export function createApp(env = {}) {
           if (!isEditor) fail(401, '请先使用班级编辑码解锁编辑权限');
           const payload = await readJson(req, 65536);
           ensureWritable(cls.id);
+          if (resolveWebClassRole(req, urlObj, ensureClassExists(cls.id)) !== 'edit') fail(401, '班级编辑权限已失效');
           const { board } = homework.appendItem(cls.id, payload);
           return sendJson(res, 200, board);
         }
@@ -3534,9 +3570,17 @@ export function createApp(env = {}) {
           return res.end(serialized);
         }
 
+        function recheckLegacyWriter() {
+          const current = ensureClassExists(targetClassId);
+          if (dev) recheckDevice(req, targetClassId);
+          if (matchedClassByEditCode && !safeEqualStr(current.edit_code || '', bearer)) fail(401);
+          if (isLegacyFull && !auth.checkLegacyCode(bearer)) fail(401);
+          ensureWritable(targetClassId, dev?.id);
+        }
         if (method === 'PUT' && pathname === '/v1/homework') {
           const next = await readJson(req, MAX_JSON_BYTES);
-          ensureWritable(targetClassId, dev?.id);
+          recheckLegacyWriter();
+          checkBoardPolicy(targetClassId, next, dev?.id);
           const { serialized } = homework.commitBoard(targetClassId, next, { expectRevision: next?.revision });
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
           return res.end(serialized);
@@ -3544,7 +3588,7 @@ export function createApp(env = {}) {
 
         if (method === 'POST' && pathname === '/v1/items') {
           const payload = await readJson(req, 65536);
-          ensureWritable(targetClassId, dev?.id);
+          recheckLegacyWriter();
           const { serialized } = homework.appendItem(targetClassId, payload);
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
           return res.end(serialized);

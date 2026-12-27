@@ -206,7 +206,7 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   // M7: /health must NOT leak orgName, classCount or onlineDevices
   const health = await (await fetch(base + '/health')).json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, '2.1.0');
+  assert.equal(health.version, '2.0.4');
   assert.equal(health.mode, 'central-control');
   assert.equal(health.classCount, undefined);
   assert.equal(health.orgName, undefined);
@@ -1597,7 +1597,7 @@ test('v3 regressions: theme specificity precedence, ETag on in-place pack edit, 
 
   // Also set policy locks & seatCount
   assert.equal((await adminCall('PUT', `/api/v1/admin/policies?scope=class&targetId=${encodeURIComponent(c1.id)}`, {
-    lockScale: true, allowClearDay: false, seatCount: 46, excludedSeats: [10],
+    lockScale: true, lockSubjects: true, allowClearDay: false, seatCount: 46, excludedSeats: [10],
   })).status, 200);
 
   // Unlock with editCode so authenticated policy fields (seatCount/excludedSeats) are returned
@@ -1609,6 +1609,11 @@ test('v3 regressions: theme specificity precedence, ETag on in-place pack edit, 
   assert.equal(unlock.status, 200);
   const { token } = await unlock.json();
 
+  const denied = await fetch(base + '/api/v1/public/classes/' + c1.id + '/board', {
+    method:'PUT', headers:{Authorization:'Bearer ' + token, 'content-type':'application/json'},
+    body:JSON.stringify({revision:0,subjects:[],archivedSubjects:['math'],days:{}})
+  });
+  assert.equal(denied.status,403);
   const b1 = await fetch(base + `/api/v1/public/classes/${c1.id}/board`, {
     headers: { Authorization: `Bearer ${token}` },
   });

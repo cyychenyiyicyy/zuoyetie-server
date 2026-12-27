@@ -1,3 +1,4 @@
+import { BUILTIN_SUBJECTS } from './homework.mjs';
 import { hashClientPin, randomId } from './db.mjs';
 
 export const DEFAULT_POLICY = Object.freeze({
@@ -59,8 +60,8 @@ export function sanitizePolicyPatch(raw, { isGlobal = false } = {}) {
   const index = (v,limit) => v === undefined || (Number.isInteger(v) && v >= 0 && v < limit);
   if (raw.managedSubjects != null) {
     const list = raw.managedSubjects;
-    if (!Array.isArray(list) || list.length > 30 || list.some(x => !object(x) || !validId(x.id) ||
-        typeof x.name !== 'string' || !x.name.trim() || x.name.length > 24 ||
+    if (!Array.isArray(list) || list.length > 30 || list.some(x => !object(x) || !validId(x.id) || (!BUILTIN_SUBJECTS.includes(x.id) && !/^custom-[a-z0-9-]{1,60}$/.test(x.id)) ||
+        typeof x.name !== 'string' || !x.name.trim() || [...x.name.trim()].length > 12 ||
         (x.short !== undefined && (typeof x.short !== 'string' || x.short.length > 8)) ||
         !index(x.icon,19) || !index(x.color,10)) || new Set(list.map(x=>x.id)).size !== list.length) invalid('统一科目');
   }

@@ -60,14 +60,14 @@ async function run() {
       await fetch(`${BASE}/api/v1/admin/classes`, {
         method: 'POST',
         headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'E2E实验一班', grade: '高一', publicRead: true }),
+        body: JSON.stringify({ name: '高一（1）班', grade: '高一', publicRead: true }),
       })
     ).json();
     const cls2 = await (
       await fetch(`${BASE}/api/v1/admin/classes`, {
         method: 'POST',
         headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'E2E实验二班', grade: '高一', publicRead: true }),
+        body: JSON.stringify({ name: '高一（2）班', grade: '高一', publicRead: true }),
       })
     ).json();
     const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
@@ -98,11 +98,15 @@ async function run() {
     assert.match(await page.locator('.sim-screen').innerText(), /同步学与练/);
 
     // Test Visual Card Theme Studio + Live Sync to selected class
+    await page.evaluate(()=>document.fonts.ready);
+    await page.screenshot({path:join(SHOT_DIR,'00-admin-appearance.png')});
+    await page.locator('[data-panel=window] summary').click();
     await page.fill('[data-policy-str="customTitleBadge"]', '高一年级统一看板');
     assert.match(await page.locator('.sim-screen .sim-badge').innerText(), /高一年级统一看板/);
     await page.locator('[data-card-preset="warm_paper"]').click();
+    await page.locator('[data-panel=colors] summary').click();
     await page.locator('[data-card-color="accent"][data-hex="#1D62A6"]').click();
-    await page.locator('#draft-status-pill', { hasText: '已实时同步' }).waitFor({ timeout: 10000 });
+    await page.locator('#draft-status-pill', { hasText: '已保存' }).waitFor({ timeout: 10000 });
     await page.screenshot({ path: join(SHOT_DIR, '01-admin-workbench-live-sim.png') });
 
     // Test Multi-Select mode: select both classes and install + apply official theme packs!
@@ -151,7 +155,14 @@ async function run() {
       });
       const vErrors = [];
       vPage.on('pageerror', (e) => vErrors.push(e.message));
+      const loaded = vPage.waitForResponse(r => r.url().includes('/api/v1/public/classes/') && r.url().endsWith('/board') && r.status() === 200, {timeout:60000});
       await vPage.goto(`${BASE}${path}`, { waitUntil: 'domcontentloaded' });
+      const snapshot = await (await loaded).json();
+      assert.equal(snapshot.class.id,cls1.id);
+      assert.equal(snapshot.policy.cardStylePreset,'custom');
+      assert.equal(snapshot.policy.cardStyleCustom.accent,0xff1d62a6);
+      assert.equal(snapshot.board.days[today].chinese[0].book,'同步学与练');
+      assert.equal(snapshot.board.days[today].chinese[0].note,undefined);
       // Wait for Flutter first frame (flutter-view / canvas) or fallback board
       await vPage.waitForSelector('flutter-view, flt-glass-pane, .subject-card', { timeout: 30000 });
       await vPage.waitForTimeout(2000);
@@ -222,7 +233,7 @@ async function run() {
   }
 }
 
-run().catch((err) => {
+await run().catch((err) => {
   console.error(err);
   process.exit(1);
 });
