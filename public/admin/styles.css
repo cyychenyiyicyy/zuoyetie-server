@@ -1,4 +1,16 @@
 @font-face {
+  font-family: "Board Shell";
+  src: url("./shell-regular.woff2?v=208") format("woff2");
+  font-weight: 100 449;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Board Shell";
+  src: url("./shell-medium.woff2?v=208") format("woff2");
+  font-weight: 450 900;
+  font-display: swap;
+}
+@font-face {
   font-family: "Board Sans";
   src: url("./ui-regular.woff2") format("woff2");
   font-weight: 100 449;
@@ -46,7 +58,7 @@
   --shadow-md: 0 12px 32px rgba(15, 29, 21, 0.11);
   --shadow-lg: 0 24px 64px rgba(10, 22, 16, 0.18);
 
-  --font: "Board Sans", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font: "Board Shell", "Board Sans", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
   --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 }
 

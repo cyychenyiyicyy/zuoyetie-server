@@ -294,10 +294,10 @@ async function refreshPreview({ keepDraft = false } = {}) {
   if (!keepDraft && revision === draftRevision && !state.draftDirty) discardDraft();
 }
 
-async function refreshCoreData({ keepDraft = false } = {}) {
+async function refreshCoreData({ keepDraft = false, prefetchedOrg = null } = {}) {
   const [dash, org, splash, classes, devices, pairings, themes, plugins, anns, cmds] = await Promise.all([
     api('GET', '/api/v1/admin/dashboard'),
-    api('GET', '/api/v1/admin/org'),
+    prefetchedOrg ? Promise.resolve(prefetchedOrg) : api('GET', '/api/v1/admin/org'),
     api('GET', '/api/v1/admin/splash').catch(() => ({ enabled: false })),
     api('GET', '/api/v1/admin/classes'),
     api('GET', '/api/v1/admin/devices'),
@@ -410,9 +410,9 @@ async function boot() {
     }
     try {
       bootStep(3, '正在验证管理会话', 56);
-      await api('GET', '/api/v1/admin/org');
+      const org = await api('GET', '/api/v1/admin/org');
       bootStep(4, '正在同步班级与设备', 80);
-      await refreshCoreData();
+      await refreshCoreData({ prefetchedOrg: org });
       bootStep(5, '正在打开控制台', 100);
       state.authed = true;
       startSse();

@@ -1,6 +1,6 @@
 # Multi-stage build bundling the Unified Zero-CDN Flutter Web app alongside Central Control Server
 ARG WEB_REPO=https://github.com/cyychenyiyicyy/zuoyetie.git
-ARG WEB_REF=02ac7ebdd3a6ba33ab41753087091fcf12129024
+ARG WEB_REF=796cfeef9306ac631fe0f3e8926255c7c25c9f87
 ARG FLUTTER_VERSION=3.50.1
 
 FROM ubuntu:24.04 AS web-builder
@@ -11,7 +11,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV DASH__SUPPRESS_ANALYTICS=true
 ENV CI=true
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl git unzip xz-utils python3 python3-fonttools \
+      ca-certificates curl git unzip xz-utils python3 python3-fonttools brotli \
     && rm -rf /var/lib/apt/lists/* \
     && git config --global --add safe.directory '*'
 RUN git -c advice.detachedHead=false clone --depth 1 --branch "$FLUTTER_VERSION" \

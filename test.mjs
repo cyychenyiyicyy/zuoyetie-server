@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { brotliDecompressSync, deflateRawSync, gunzipSync } from 'node:zlib';
+import { get as httpGet } from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants, deflateRawSync, gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, createPublicKey, randomBytes, verify as cryptoVerify } from 'node:crypto';
@@ -206,7 +207,7 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   // M7: /health must NOT leak orgName, classCount or onlineDevices
   const health = await (await fetch(base + '/health')).json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, '2.0.7');
+  assert.equal(health.version, '2.0.8');
   assert.equal(health.mode, 'central-control');
   assert.equal(health.classCount, undefined);
   assert.equal(health.orgName, undefined);
@@ -1858,4 +1859,68 @@ test('scoped card designs inherit per subject, admin projection preserves deskto
   assert.equal((await splash('bogus','PUT')).status,400);
   assert.equal((await splash('portrait','DELETE')).status,200);
   assert.equal((await splash('portrait')).status,204);
+});
+
+test('static handler serves precompressed .br sidecars, blocks direct .br reads, and tunes cache headers', async (t) => {
+  const webRoot = mkdtempSync(join(tmpdir(), 'zyt-static-web-'));
+  writeFileSync(join(webRoot, 'flutter_bootstrap.js'), '// boot\n' + 'a'.repeat(1200));
+  writeFileSync(join(webRoot, 'index.html'), '<!doctype html><title>ok</title>');
+  const sampleJs = 'console.log("' + 'x'.repeat(2048) + '");';
+  const preBr = brotliCompressSync(Buffer.from(sampleJs), {
+    params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 },
+  });
+  writeFileSync(join(webRoot, 'main.dart.js'), sampleJs);
+  writeFileSync(join(webRoot, 'main.dart.js.br'), preBr);
+  mkdirSync(join(webRoot, 'assets', 'web-font'), { recursive: true });
+  mkdirSync(join(webRoot, 'assets', 'fonts'), { recursive: true });
+  writeFileSync(join(webRoot, 'assets', 'FontManifest.json'), '[]');
+  writeFileSync(join(webRoot, 'assets', 'web-font', 'core.a1b2c3d4.otf'), Buffer.alloc(1024, 1));
+  writeFileSync(join(webRoot, 'assets', 'fonts', 'MaterialIcons-Regular.otf'), Buffer.alloc(1024, 2));
+
+  const base = await startServer(t, {
+    DATA_DIR: mkdtempSync(join(tmpdir(), 'zyt-static-data-')),
+    WEB_ROOT: webRoot,
+    ADMIN_USERNAME: 'admin',
+    ADMIN_PASSWORD: 'test-pw-1234',
+    PUBLIC_READ: '1',
+    ORG_NAME: 'Test',
+  });
+
+  const rawBrResp = await new Promise((resolve, reject) => {
+    httpGet(base + '/main.dart.js', { headers: { 'accept-encoding': 'br' } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+    }).on('error', reject);
+  });
+  assert.equal(rawBrResp.status, 200);
+  assert.equal(rawBrResp.headers['content-encoding'], 'br');
+  assert.equal(rawBrResp.headers['cache-control'], 'no-cache');
+  assert.match(String(rawBrResp.headers.vary || ''), /Accept-Encoding/i);
+  assert.deepEqual(rawBrResp.body, preBr, 'must serve precompressed .br sidecar verbatim');
+  assert.equal(brotliDecompressSync(rawBrResp.body).toString('utf8'), sampleJs);
+
+  // Direct .br sidecar URL must NOT be served as a static file
+  const rawBr = await fetch(base + '/main.dart.js.br');
+  assert.equal(rawBr.status, 404);
+
+  const manifestRes = await fetch(base + '/assets/FontManifest.json');
+  assert.equal(manifestRes.status, 200);
+  assert.equal(manifestRes.headers.get('cache-control'), 'no-cache');
+
+  const iconRes = await fetch(base + '/assets/fonts/MaterialIcons-Regular.otf');
+  assert.equal(iconRes.status, 200);
+  assert.equal(iconRes.headers.get('cache-control'), 'no-cache');
+
+  const hashedFont = await fetch(base + '/assets/web-font/core.a1b2c3d4.otf');
+  assert.equal(hashedFont.status, 200);
+  assert.equal(hashedFont.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+
+  const adminShellFont = await fetch(base + '/admin/shell-regular.woff2?v=208');
+  assert.equal(adminShellFont.status, 200);
+  assert.equal(adminShellFont.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+
+  const adminCss = await fetch(base + '/admin/styles.css?v=208');
+  assert.equal(adminCss.status, 200);
+  assert.equal(adminCss.headers.get('cache-control'), 'public, max-age=31536000, immutable');
 });

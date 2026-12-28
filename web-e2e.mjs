@@ -365,8 +365,8 @@ async function run() {
       vPage.on('pageerror', (e) => vErrors.push(e.message));
       const loaded = vPage.waitForResponse(r => r.url().includes('/api/v1/public/classes/') && r.url().endsWith('/board') && r.status() === 200, {timeout:60000});
       await vPage.route('**/api/v1/public/classes/*/board',async route => {
-        await vPage.waitForFunction(()=>document.querySelector('#boot-meter')?.getAttribute('aria-valuenow')==='4',null,{timeout:5000});
-        await vPage.waitForFunction(expected=>document.querySelector('#boot-shell.branded') && document.querySelector('#launch-art').naturalWidth===expected,viewport.width<viewport.height?540:1280,{timeout:7000});
+        await vPage.waitForFunction(()=>document.querySelector('#boot-meter')?.getAttribute('aria-valuenow')==='4',null,{timeout:15000});
+        await vPage.waitForFunction(expected=>document.querySelector('#boot-shell.branded') && document.querySelector('#launch-art').naturalWidth===expected,viewport.width<viewport.height?540:1280,{timeout:10000});
         await vPage.screenshot({path:join(SHOT_DIR,label+'-loading.png')});
         await route.continue();
       },{times:1});

@@ -51,10 +51,34 @@ export function createStaticHandler(rootDir, { spaFallback = null, publicPath = 
       }
       const etag = '"' + createHash('sha1').update(raw).digest('base64url') + '"';
       const shouldCompress = COMPRESSIBLE.has(ext) && raw.length > 512;
-      const gz = shouldCompress ? gzipSync(raw, { level: 6 }) : null;
-      const br = shouldCompress && raw.length <= 16 * 1024 * 1024
-        ? brotliCompressSync(raw, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 5 } })
-        : null;
+      let gz = null;
+      let br = null;
+      if (shouldCompress) {
+        if (ext !== '.html') {
+          try {
+            const brPath = filePath + '.br';
+            if (existsSync(brPath)) {
+              const bs = statSync(brPath);
+              if (bs.isFile() && bs.size > 0 && bs.size < raw.length && bs.mtimeMs >= st.mtimeMs - 5000) {
+                br = readFileSync(brPath);
+              }
+            }
+          } catch {}
+          try {
+            const gzPath = filePath + '.gz';
+            if (existsSync(gzPath)) {
+              const gs = statSync(gzPath);
+              if (gs.isFile() && gs.size > 0 && gs.size < raw.length && gs.mtimeMs >= st.mtimeMs - 5000) {
+                gz = readFileSync(gzPath);
+              }
+            }
+          } catch {}
+        }
+        if (!gz) gz = gzipSync(raw, { level: 6 });
+        if (!br && raw.length <= 16 * 1024 * 1024) {
+          br = brotliCompressSync(raw, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 5 } });
+        }
+      }
       const entry = { mtimeMs: st.mtimeMs, size: st.size, etag, contentType, raw, gz, br };
       memCache.set(filePath, entry);
       return entry;
@@ -82,6 +106,7 @@ export function createStaticHandler(rootDir, { spaFallback = null, publicPath = 
     if (parts.some((p) => p.startsWith('.'))) return false;
 
     const candidate = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+    if (candidate.endsWith('.br')) return false;
     let filePath = null;
     let st = null;
     try {
@@ -114,12 +139,18 @@ export function createStaticHandler(rootDir, { spaFallback = null, publicPath = 
     const entry = loadCached(filePath, st);
     const isHtml = filePath.endsWith('.html');
     const normSub = decoded.replace(/\\/g, '/');
-    const isImmutable = /\.(?:wasm|otf|ttf|woff2|png|webp|ico)$/.test(filePath) ||
-      normSub.startsWith('/canvaskit/') || normSub.startsWith('/fonts/');
+    const hasVersionQuery = /[?&]v=[^&]+/.test(String(req.url || ''));
+    const isHashed = /\.[0-9a-f]{8}\.(?:otf|ttf|woff2|js|css|wasm)$/i.test(filePath);
+    const isAlwaysRevalidate = isHtml ||
+      /(?:^|[\\/])(?:flutter_bootstrap\.js|main\.dart\.js|FontManifest\.json|AssetManifest(?:\.bin)?\.json|MaterialIcons-Regular\.otf)$/i.test(filePath) ||
+      (!hasVersionQuery && !isHashed && /\.(?:js|css)$/i.test(filePath));
+    const isImmutable = hasVersionQuery || isHashed ||
+      normSub.startsWith('/canvaskit/') || normSub.startsWith('/fonts/shards/') ||
+      (!isAlwaysRevalidate && (/\.(?:wasm|otf|ttf|woff2|png|webp|ico)$/i.test(filePath) || normSub.startsWith('/fonts/')));
     const headers = {
       'content-type': entry.contentType,
       etag: entry.etag,
-      'cache-control': isHtml || /flutter_bootstrap\.js$|main\.dart\.js$|\.(?:js|css)$/.test(filePath)
+      'cache-control': isAlwaysRevalidate
         ? 'no-cache'
         : isImmutable
           ? 'public, max-age=31536000, immutable'
@@ -128,6 +159,7 @@ export function createStaticHandler(rootDir, { spaFallback = null, publicPath = 
       'x-frame-options': allowSameOriginFrame ? 'SAMEORIGIN' : 'DENY',
       'referrer-policy': 'no-referrer',
       'permissions-policy': 'camera=(), microphone=(self), geolocation=()',
+      ...((entry.br || entry.gz) ? { vary: 'Accept-Encoding' } : {}),
       ...(isHtml ? { 'content-security-policy': csp } : {}),
     };
 
