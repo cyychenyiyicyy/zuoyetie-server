@@ -2200,8 +2200,9 @@ export function createApp(env = {}) {
             if (method === 'PUT') {
               const bytes = await readBody(req, 4 * 1024 * 1024);
               const type = bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' ? 'image/png'
-                : bytes.subarray(0, 3).toString('hex') === 'ffd8ff' ? 'image/jpeg' : '';
-              if (!type || bytes.length < 32) fail(400, '请选择 PNG 或 JPEG 图片');
+                : bytes.subarray(0, 3).toString('hex') === 'ffd8ff' ? 'image/jpeg'
+                : bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP' ? 'image/webp' : '';
+              if (!type || bytes.length < 32) fail(400, '请选择 PNG、JPEG 或 WebP 图片');
               image = { type, etag: '"' + sha256Hex(bytes) + '"', data: bytes.toString('base64') };
             }
             setKv(key, image);

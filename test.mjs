@@ -596,6 +596,11 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   assert.equal(cover.headers.get('content-type'),'image/png');
   assert.deepEqual(Buffer.from(await cover.arrayBuffer()),logo);
   assert.equal((await fetch(base + imagePath,{headers:{'if-none-match':cover.headers.get('etag')}})).status,304);
+  const webpSample = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8 '), Buffer.alloc(24)]);
+  assert.equal((await fetch(base + splashPath,{method:'PUT',headers:{Cookie:adminCookie},body:webpSample})).status,200);
+  const webpCover = await fetch(base + imagePath);
+  assert.equal(webpCover.headers.get('content-type'),'image/webp');
+  assert.deepEqual(Buffer.from(await webpCover.arrayBuffer()),webpSample);
   assert.equal((await adminCall('DELETE',splashPath)).status,200);
   assert.equal((await fetch(base + imagePath)).status,204);
   const patchDev = await adminCall('PATCH', `/api/v1/admin/devices/${encodeURIComponent(dev1Id)}`, {

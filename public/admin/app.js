@@ -351,41 +351,83 @@ async function loadSettingsExtra() {
   state.serverLogs = Array.isArray(logs?.logs) ? logs.logs : Array.isArray(logs) ? logs : [];
 }
 
-function bootStep(step, label) {
+const ADMIN_WARM_KEY = 'zyt.admin.warm.v1';
+const adminBootStart = performance.now();
+let adminWarm = false;
+try { adminWarm = localStorage.getItem(ADMIN_WARM_KEY) === '1'; } catch {}
+let adminBootTick = null;
+
+function bootStep(step, label, pctOverride) {
   const progress = document.getElementById('admin-meter');
-  if (progress) {
-    progress.value = step;
-    document.getElementById('admin-step').textContent = label;
-    document.getElementById('admin-count').textContent = step + ' / 5';
+  if (!progress) return;
+  const pct = typeof pctOverride === 'number' ? pctOverride : ({ 1: 14, 2: 34, 3: 56, 4: 80, 5: 100 }[step] ?? 12);
+  progress.value = pct;
+  const stepEl = document.getElementById('admin-step');
+  const countEl = document.getElementById('admin-count');
+  const hintEl = document.getElementById('admin-hint');
+  if (stepEl) stepEl.textContent = label;
+  if (countEl) countEl.textContent = step === 0 ? '连接中断' : (pct + '%');
+  if (hintEl) {
+    const waited = Math.floor((performance.now() - adminBootStart) / 1000);
+    const baseHint = step === 0
+      ? '请检查网络或服务状态后重试'
+      : adminWarm
+        ? '正在初始化界面，请稍候'
+        : '首次加载资源较多，请耐心等待';
+    hintEl.textContent = step > 0 && waited >= 8 ? `${baseHint} · 已等待 ${waited} 秒` : baseHint;
   }
 }
 
 async function boot() {
-  bootStep(2, '正在连接集控服务');
+  bootStep(2, '正在连接集控服务', 32);
+  adminBootTick = setInterval(() => {
+    const progress = document.getElementById('admin-meter');
+    if (!progress) { clearInterval(adminBootTick); return; }
+    const waited = Math.floor((performance.now() - adminBootStart) / 1000);
+    const cur = Number(progress.value) || 12;
+    if (cur < 92) progress.value = Math.min(92, cur + 1);
+    const countEl = document.getElementById('admin-count');
+    if (countEl && countEl.textContent !== '连接中断') countEl.textContent = Math.round(progress.value) + '%';
+    const hintEl = document.getElementById('admin-hint');
+    if (hintEl && waited >= 8) {
+      const baseHint = adminWarm ? '正在初始化界面，请稍候' : '首次加载资源较多，请耐心等待';
+      hintEl.textContent = `${baseHint} · 已等待 ${waited} 秒`;
+    }
+    if (waited >= 15) {
+      const retry = document.getElementById('admin-retry');
+      if (retry) retry.hidden = false;
+    }
+  }, 1000);
   try {
     const b = await fetch(apiUrl('/api/v1/bootstrap')).then((r) => r.json());
     state.initialized = Boolean(b.initialized);
     if (!state.initialized) {
+      clearInterval(adminBootTick);
+      try { localStorage.setItem(ADMIN_WARM_KEY, '1'); } catch {}
       state.booted = true;
       render();
       return;
     }
     try {
-      bootStep(3, '正在验证管理会话');
+      bootStep(3, '正在验证管理会话', 56);
       await api('GET', '/api/v1/admin/org');
-      bootStep(4, '正在同步班级与设备');
+      bootStep(4, '正在同步班级与设备', 80);
       await refreshCoreData();
-      bootStep(5, '正在打开控制台');
+      bootStep(5, '正在打开控制台', 100);
       state.authed = true;
       startSse();
     } catch {
       state.authed = false;
     }
   } catch (e) {
-    bootStep(2, '连接失败，请重新加载');
-    document.getElementById('admin-retry').hidden = false;
+    clearInterval(adminBootTick);
+    bootStep(0, '连接失败，请重新加载', 32);
+    const retry = document.getElementById('admin-retry');
+    if (retry) retry.hidden = false;
     return;
   }
+  clearInterval(adminBootTick);
+  try { localStorage.setItem(ADMIN_WARM_KEY, '1'); } catch {}
   state.booted = true;
   render();
 }
@@ -440,9 +482,16 @@ function presentBoard(id, studioPack = null) {
     slot.classList.add('classroom-screen');
     slot.dataset.state = 'loading';
     const observer = new ResizeObserver(() => fitScreen(entry));
+    const errBox = document.createElement('div');
+    errBox.className = 'classroom-error';
+    errBox.innerHTML = '<strong>教室大屏预览加载超时或失败</strong><p>请检查网络连接，或点击下方按钮重新加载预览</p><button type="button" class="btn sm primary">重新加载大屏</button>';
+    errBox.querySelector('button').addEventListener('click', () => {
+      disposeBoard(id);
+      presentBoard(id, studioPack);
+    });
     entry = {slot, frame, observer, ready: false, key: '', payload: null, width, height};
     projections.set(id, entry);
-    slot.replaceChildren(frame);
+    slot.replaceChildren(frame, errBox);
     observer.observe(slot);
     entry.timer = setTimeout(() => {
       if (slot.dataset.state !== 'painted') slot.dataset.state = 'error';
@@ -514,6 +563,11 @@ window.addEventListener('message', (event) => {
       slot.dataset.activeDate = String(payload.activeDate || '');
     } else if (event.data === 'zyt:failed') {
       slot.dataset.state = 'error';
+    } else if (event.data.startsWith('zyt:progress:')) {
+      try {
+        const info = JSON.parse(event.data.slice('zyt:progress:'.length));
+        if (info?.error && slot.dataset.state !== 'painted') slot.dataset.state = 'error';
+      } catch {}
     }
   }
 });
@@ -1700,8 +1754,8 @@ function openSplashModal(orientation) {
     orientation === 'portrait' ? '配置竖版开屏图' : '配置横版开屏图',
     `<form id="settings-editor">
        <div class="field">
-         <div class="field-label">选择 PNG 或 JPEG 图片（最大 4MB）</div>
-         <input class="input" type="file" accept="image/png,image/jpeg" required />
+         <div class="field-label">选择 PNG、JPEG 或 WebP 图片（最大 4MB）</div>
+         <input class="input" type="file" accept="image/png,image/jpeg,image/webp" required />
        </div>
        <img class="splash-preview" id="splash-preview-img" style="display:none" alt="开屏预览" />
        <button type="submit" class="btn primary block">上传并生效</button>

@@ -7,6 +7,11 @@
   <title>作业帖集控中心</title>
   <link rel="icon" type="image/svg+xml" href="./brand.svg" />
   <link rel="apple-touch-icon" href="./logo.png" />
+  <link rel="modulepreload" href="./app.js?v=206" />
+  <link rel="modulepreload" href="./scope.js" />
+  <link rel="modulepreload" href="./push.js" />
+  <link rel="modulepreload" href="./library-views.js" />
+  <link rel="modulepreload" href="./simulator.js" />
   <link rel="stylesheet" href="./styles.css?v=206" />
   <link rel="stylesheet" href="./settings.css?v=206" />
 </head>
@@ -16,9 +21,10 @@
       <div class="boot-card">
         <img class="brand-logo lg" src="./brand.svg" alt="作业帖" />
         <div class="boot-title">作业帖集控中心</div>
-        <progress id="admin-meter" aria-label="后台加载阶段" max="5" value="1"></progress>
-        <div class="boot-sub" role="status"><span id="admin-step">正在加载管理资源</span><span id="admin-count">1 / 5</span></div>
-        <a id="admin-retry" href="./" hidden>重新加载</a>
+        <progress id="admin-meter" aria-label="后台加载进度" max="100" value="12"></progress>
+        <div class="boot-sub" role="status"><span id="admin-step">正在加载管理资源</span><span id="admin-count">12%</span></div>
+        <div id="admin-hint" class="boot-hint">正在连接集控控制台，请稍候</div>
+        <a id="admin-retry" class="boot-retry" href="./" hidden>重新加载</a>
       </div>
     </div>
   </div>

@@ -1,9 +1,13 @@
 /* One persistent scope, one settings surface. */
 [hidden] { display:none!important }
-.boot-card {width:min(300px,88vw);padding:12px;background:none;box-shadow:none;border:0;margin:auto}
+.boot-card {width:min(320px,88vw);padding:12px;background:none;box-shadow:none;border:0;margin:auto}
 .boot-card .brand-logo {margin-bottom:12px}
-.boot-sub {display:flex;justify-content:space-between;font-variant-numeric:tabular-nums}
-.boot-card progress {margin:18px 0 12px}
+.boot-sub {display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-variant-numeric:tabular-nums;color:var(--ink-2)}
+.boot-sub #admin-count {font-weight:650;color:var(--brand)}
+.boot-hint {margin-top:6px;font-size:12.5px;color:var(--muted);text-align:left;font-variant-numeric:tabular-nums}
+.boot-retry {display:inline-block;margin-top:14px;padding:7px 16px;border-radius:999px;background:var(--brand);color:#fff;font-size:13px;font-weight:600;text-decoration:none}
+.boot-retry:hover {background:var(--brand-hover);text-decoration:none}
+.boot-card progress {margin:18px 0 10px;height:7px}
 progress {display:block;width:100%;height:5px;border:0;appearance:none;border-radius:8px;overflow:hidden;accent-color:var(--brand);background:#e5eee8}
 progress::-webkit-progress-bar {background:#e5eee8}
 progress::-webkit-progress-value {background:#167753;border-radius:8px;transition:width .25s}
@@ -44,7 +48,11 @@ progress:indeterminate::-webkit-progress-bar {background:transparent}
 #preview-target {width:auto;max-width:220px}
 .inspector-pane {background:#fcfdfc;border-left:1px solid var(--border)}
 .inspector-body {padding-top:10px}
-.classroom-screen[data-state="loading"]::after {display:none}
+.classroom-screen[data-state="loading"]::after,
+.classroom-screen[data-state="error"]::after {display:none}
+.classroom-error {position:absolute;inset:0;z-index:4;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#eff3f1;color:var(--ink-2);padding:20px;text-align:center}
+.classroom-screen[data-state="error"] .classroom-error {display:flex}
+.classroom-error p {margin:0;font-size:13.5px;color:var(--muted)}
 .page-scroll {background:#fff;overflow:auto;padding:0 clamp(26px,6vw,110px);min-width:0}
 .page-container,.settings-sheet {width:100%;margin:0 auto;max-width:880px;padding:42px 0 84px}
 .settings-sheet h1 {font-size:26px;line-height:1.4;font-weight:550;letter-spacing:-.5px;margin:0 0 6px}
