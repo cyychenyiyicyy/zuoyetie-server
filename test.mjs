@@ -207,7 +207,7 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   // M7: /health must NOT leak orgName, classCount or onlineDevices
   const health = await (await fetch(base + '/health')).json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, '2.0.8');
+  assert.equal(health.version, '2.0.9');
   assert.equal(health.mode, 'central-control');
   assert.equal(health.classCount, undefined);
   assert.equal(health.orgName, undefined);
@@ -215,7 +215,7 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   // Built-in frontends: /admin/, /, /m/ + CSP header + /install.sh & /install.ps1
   const adminHtmlRes = await fetch(base + '/admin/');
   assert.equal(adminHtmlRes.status, 200);
-  assert.ok(adminHtmlRes.headers.get('content-security-policy'), 'HTML must send CSP');
+  assert.match(adminHtmlRes.headers.get('content-security-policy'), /connect-src 'self';/);
   assert.equal((await fetch(base + '/admin/', { headers: { 'If-None-Match': adminHtmlRes.headers.get('etag') } })).status, 304);
 
   const mobileHtmlRes = await fetch(base + '/m/');
@@ -1721,15 +1721,34 @@ test('v3 regressions: theme specificity precedence, ETag on in-place pack edit, 
   assert.equal(batchRst.status, 201);
   assert.equal(batchRst.json.count, 1);
 
-  const devState = await (await fetch(base + '/api/v1/device/state', {
+  const stateFrom = async origin => (await fetch(origin + '/api/v1/device/state', {
     headers: { Authorization: 'Bearer ' + devInfo.deviceToken },
   })).json();
+  const devState = await stateFrom(base);
   const parsedState = JSON.parse(devState.signedState);
   assert.equal(parsedState.update.timing, 'immediate');
   assert.ok(
     (devState.pendingCommands || []).some((c) => c.type === 'restart_update' && c.signature),
     'device must receive signed restart_update command in pendingCommands'
   );
+  const cutoff = Date.now();
+  const heldBase = await startServer(t, { DATA_DIR: dir, DEVICE_UPDATE_CUTOFF_MS: String(cutoff) });
+  const held = JSON.parse((await stateFrom(heldBase)).signedState);
+  assert.equal(held.update.mode, 'off');
+  assert.equal(held.update.release, null);
+  assert.equal(held.update.targetVersion, '');
+  assert.ok(!held.pendingCommands.some(c => ['check_update','restart_update'].includes(c.type)));
+  const original = JSON.parse((await stateFrom(base)).signedState);
+  assert.equal(original.update.mode, 'latest');
+  assert.ok(original.pendingCommands.some(c => c.type === 'restart_update'));
+  const resumed = await adminCall('PUT', '/api/v1/admin/updates/policy', {
+    mode:'pinned', targetVersion:'2.0.6', scope:'global',
+  });
+  assert.equal(resumed.status, 200);
+  const fresh = JSON.parse((await stateFrom(heldBase)).signedState);
+  assert.equal(fresh.update.mode, 'pinned');
+  assert.ok(!fresh.pendingCommands.some(c => c.type === 'restart_update'));
+
 });
 
 test('on-demand caching shares the fetch with policy warmup and concurrent HTTP Range / HEAD requests', async t => {
@@ -1885,6 +1904,16 @@ test('static handler serves precompressed .br sidecars, blocks direct .br reads,
     PUBLIC_READ: '1',
     ORG_NAME: 'Test',
   });
+
+  const projection = await fetch(base + '/?projection=desktop');
+  assert.equal(projection.status, 200);
+  assert.match(projection.headers.get('content-security-policy'), /connect-src 'self' blob:;/);
+  assert.match(projection.headers.get('content-security-policy'), /frame-ancestors 'self';/);
+  const cached = await fetch(base + '/?projection=desktop', {
+    headers: { 'If-None-Match': projection.headers.get('etag') },
+  });
+  assert.equal(cached.status, 304);
+  assert.match(cached.headers.get('content-security-policy'), /connect-src 'self' blob:;/);
 
   const rawBrResp = await new Promise((resolve, reject) => {
     httpGet(base + '/main.dart.js', { headers: { 'accept-encoding': 'br' } }, (res) => {

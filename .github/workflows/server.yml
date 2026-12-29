@@ -75,10 +75,9 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## 作业帖集控服务器 ${{ github.ref_name }}
 
-          - 静态资源服务支持直接下发构建期预压缩的 Brotli q11 / Gzip 产物（拦截直链 `.br` 访问），按资源类型精确区分版本化强缓存与入口协商缓存，避免升级卡旧缓存与复开冗余流量。
-          - 管理后台 `/admin/` 引入子集化字体（`shell-regular.woff2` / `shell-medium.woff2`，约 80 KB），冷开流量下降约 81%，消除登录后重复 `org` 请求，并支持单区投影加载进度与错误重试。
-          - 开屏图上传接口与管理后台支持 `image/webp` 格式，兼容既有 PNG/JPEG 开屏图回退。
-          - 内置零外链 Flutter Web v2.0.8：真实字节流冷/热加载进度提示、去重 `Board Sans` 双份中文字体、图标字体裁剪、首屏数据并行预取。
+          - 修复安卓浏览器在集控「设计卡片」中导入贴纸、背景图片失败的问题。仅 Flutter 页面允许读取本地图片对象，管理页的连接策略保持不变。
+          - 内置 Flutter Web v2.0.9，支持 PNG、JPEG 和 WebP，自动等比缩小大图，区分读取、格式、尺寸与解码错误。
+          - 本版不需要教室客户端升级。
           EOF
           gh release create "$tag" --verify-tag --latest --title "作业帖集控服务器 $tag" \
             --notes-file release-notes.md \

@@ -111,3 +111,7 @@ Compose 在容器内固定使用 `/data`（容器内固定监听 `0.0.0.0:8080`�
 - **本仓库（`zuoyetie-server`）自 `v2.0.0` 起采用 [GNU AGPL-3.0](LICENSE) 开源协议**（网络服务形式部署与修改后须按 AGPL-3.0 第 13 条向网络交互用户提供对应完整源码，前端页面已内置源码获取入口）。
 - **版本分界线**：此前以 MIT 发布的 `v1.2.0` 及以前版本**永久按 MIT 许可证计算**，不受本次变更影响；AGPL-3.0 仅自 `v2.0.0` 起生效。
 - 配套桌面端 [`zuoyetie`](https://github.com/cyychenyiyicyy/zuoyetie) 与安卓端 [`zuoyetie-android`](https://github.com/cyychenyiyicyy/zuoyetie-android) 自 `v2.0.0` 起采用 GPL-3.0 + 插件例外条款；插件 SDK `@zuoyetie/plugin-sdk` 保持 MIT。
+
+### 仅升级集控服务时保留教室端版本
+
+可在启动时传入 `DEVICE_UPDATE_CUTOFF_MS`（切换前服务器的 Unix 毫秒时间戳）。集控对该时刻及以前保存的升级策略返回关闭状态，并过滤此前未执行的检查更新、重启更新指令。原策略、指令和回执仍保留在数据库中，其余指令照常。后续管理员主动保存的新策略和新发出的指令仍生效。请在后续启动时沿用同一时间戳，避免旧策略恢复。已在设备本地启动的安装无法通过此设置撤销。默认不设此项时沿用原行为。

@@ -16,6 +16,91 @@ function findBrowserExecutable() {
   );
 }
 
+// Test a real Android-size Flutter iframe and save through the admin UI.
+// Use the same signed-in test account, with an isolated mobile viewport.
+async function checkCardUploads(browser, storageState, base, shotDir) {
+  const ctx = await browser.newContext({
+    storageState, viewport: { width: 412, height: 839 },
+    isMobile: true, hasTouch: true, deviceScaleFactor: 1,
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36',
+  });
+  try {
+    const page = await ctx.newPage();
+    const blocked = [];
+    page.on('console', msg => {
+      if (msg.text().includes('connect-src') && msg.text().includes('blob:')) blocked.push('blob');
+    });
+    await page.goto(base + '/admin/', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#classroom[data-state="painted"]', { timeout: 90000 });
+    await page.selectOption('#design-subject', 'math');
+    await page.click('#edit-design');
+    await page.locator('#classroom.editing').waitFor();
+    await page.waitForTimeout(1600);
+    const samples = await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      const c = canvas.getContext('2d');
+      canvas.width = 480;
+      canvas.height = 960;
+      c.fillStyle = '#008564';
+      c.fillRect(50, 90, 360, 650);
+      const sticker = canvas.toDataURL('image/png').split(',')[1];
+      const webp = canvas.toDataURL('image/webp').split(',')[1];
+      canvas.width = 800;
+      canvas.height = 1200;
+      const pixels = c.createImageData(800, 1200);
+      let n = 713;
+      for (let i = 0; i < pixels.data.length; i++) {
+        n = (1664525 * n + 1013904223) >>> 0;
+        pixels.data[i] = i % 4 === 3 ? 255 : n >>> 24;
+      }
+      c.putImageData(pixels, 0, 0);
+      const photo = canvas.toDataURL('image/jpeg', .95).split(',')[1];
+      return {sticker, webp, photo};
+    });
+    const pick = async (x, files) => {
+      const [picker] = await Promise.all([
+        page.waitForEvent('filechooser', {timeout:10000}),
+        page.touchscreen.tap(x, 418),
+      ]);
+      assert.match(await picker.element().getAttribute('accept'), /image\/jpeg/);
+      await picker.setFiles(files);
+      await page.waitForTimeout(3000);
+    };
+    await pick(84, [
+      { name:'相册图片', mimeType:'image/png', buffer:Buffer.from(samples.sticker, 'base64') },
+      { name:'sticker.webp', mimeType:'image/webp', buffer:Buffer.from(samples.webp, 'base64') },
+    ]);
+    await pick(217, { name:'photo.jpg', mimeType:'image/jpeg', buffer:Buffer.from(samples.photo, 'base64') });
+    await page.screenshot({path:join(shotDir,'mobile-studio.png')});
+    const saving = page.waitForResponse(r => r.url().includes('/admin/policies?') && r.request().method()==='PUT', {timeout:20000});
+    await page.touchscreen.tap(320, 787);
+    const result = await saving;
+    assert.ok(result.ok(), 'save mobile card policy');
+    const response = await result.json();
+    const style = response.patch.subjectCards.math.style;
+    const reread = await ctx.request.get(result.url());
+    assert.ok(reread.ok());
+    const persisted = (await reread.json()).patch.subjectCards.math.style;
+    assert.ok(persisted.image === style.image, 'saved photo must survive reload');
+    assert.ok(JSON.stringify(persisted.stickers) === JSON.stringify(style.stickers), 'saved stickers must survive reload');
+    const stickers = style.stickers.filter(s => s.png);
+    assert.equal(stickers.length, 2, 'PNG and WebP both imported');
+    const checkPng = (value, maxBytes, maxDim) => {
+      const data = Buffer.from(value, 'base64');
+      assert.equal(data.readUInt32BE(0), 0x89504e47);
+      assert.ok(data.length <= maxBytes);
+      assert.ok(data.readUInt32BE(16) > 0 && data.readUInt32BE(16) < data.readUInt32BE(20));
+      assert.ok(data.readUInt32BE(20) <= maxDim);
+    };
+    for (const s of stickers) checkPng(s.png, 750000, 400);
+    checkPng(style.image, 1800000, 1200);
+    assert.deepEqual(blocked, []);
+    console.log('Mobile Card Studio PNG/WebP stickers + JPEG background saved');
+  } finally {
+    await ctx.close();
+  }
+}
+
 async function run() {
   mkdirSync(SHOT_DIR, { recursive: true });
   const browser = await chromium
@@ -495,6 +580,7 @@ async function run() {
       await page.waitForSelector('.settings-sheet h1');
     }
     assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
+    await checkCardUploads(browser, {cookies: await ctx.cookies(), origins: []}, BASE, SHOT_DIR);
     assert.deepEqual(failed,[]);
     console.log('WEB_E2E_ALL_PASSED');
   } finally {

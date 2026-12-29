@@ -29,8 +29,9 @@ const MAX_CACHE_FILE_BYTES = 24 * 1024 * 1024;
 const HTML_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
+// file_selector_web returns blob: URLs. cross_file reads them via XHR, not img-src.
 export const FLUTTER_WEB_CSP =
-  "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'";
+  "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' blob:; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'";
 
 export function createStaticHandler(rootDir, { spaFallback = null, publicPath = '', csp = HTML_CSP, allowSameOriginFrame = false } = {}) {
   if (!rootDir || !existsSync(rootDir)) return null;

@@ -191,7 +191,11 @@ export function createApp(env = {}) {
   const auth = createAuthHelpers(store, env);
   const homework = createHomeworkService(store, events);
   const aiProxy = createAiProxyService(store);
-  const updates = createUpdateService(store, events);
+  // Optional cutover barrier. Preserve history; only subsequent explicit
+  // admin actions can start a classroom update after a server-only release.
+  const updateCutoff = Number(env.DEVICE_UPDATE_CUTOFF_MS || 0);
+  if (!Number.isSafeInteger(updateCutoff) || updateCutoff < 0) throw new Error('Invalid DEVICE_UPDATE_CUTOFF_MS');
+  const updates = createUpdateService(store, events, { updateCutoff });
   const plugins = createPluginService(store, events);
   const themes = createThemeService(store, events);
 
@@ -301,6 +305,7 @@ export function createApp(env = {}) {
          LEFT JOIN command_acks a ON a.command_id = c.id AND a.device_id = ?
          WHERE a.command_id IS NULL
            AND c.created_at >= ?
+           AND (c.type NOT IN ('check_update', 'restart_update') OR c.created_at > ?)
            AND ((c.expires_at > ?) OR (c.expires_at = 0 AND c.created_at > ?))
            AND (c.scope = 'global'
                 OR (c.scope = 'class' AND c.target_id = ?)
@@ -308,7 +313,7 @@ export function createApp(env = {}) {
          ORDER BY c.created_at ASC
          LIMIT 30`
       )
-      .all(device.id, enrolledAt, now, legacyCutoff, device.class_id || '', device.id);
+      .all(device.id, enrolledAt, updateCutoff, now, legacyCutoff, device.class_id || '', device.id);
     return rows.map((r) =>
       signCommandObject({
         id: r.id,

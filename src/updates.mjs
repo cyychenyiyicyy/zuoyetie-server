@@ -84,7 +84,7 @@ function safeSegment(name) {
   return clean;
 }
 
-export function createUpdateService(store, events) {
+export function createUpdateService(store, events, { updateCutoff = 0 } = {}) {
   const { db, dataDir, getKv, setKv, signing } = store;
   const cacheDir = join(dataDir, 'updates-cache');
   mkdirSync(cacheDir, { recursive: true });
@@ -142,6 +142,13 @@ export function createUpdateService(store, events) {
 
   function getPolicy() {
     const saved = getKv('update_policy', null) || {};
+    // Expose the effective mode to administrators as well as to devices.
+    // No write here: a later deliberate policy save supersedes the cutoff.
+    if (updateCutoff && (db.prepare("SELECT updated_at FROM kv_settings WHERE key='update_policy'").get()?.updated_at ?? 0) <= updateCutoff) {
+      saved.mode = 'off';
+      saved.targetTag = '';
+      saved.targetVersion = '';
+    }
     return {
       mode: 'off',
       timing: 'startup', windowStart: '18:00', windowEnd: '07:00',
