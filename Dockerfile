@@ -1,6 +1,6 @@
 # Multi-stage build bundling the Unified Zero-CDN Flutter Web app alongside Central Control Server
 ARG WEB_REPO=https://github.com/cyychenyiyicyy/zuoyetie.git
-ARG WEB_REF=e2de8d0c3dbf090d0b6a1392ef17b13d9ed1c53f
+ARG WEB_REF=4658e294fc17ad77a930f911a117cde7727cd2e2
 ARG FLUTTER_VERSION=3.50.1
 
 FROM ubuntu:24.04 AS web-builder

@@ -66,6 +66,11 @@ async function checkCardUploads(browser, storageState, base, shotDir) {
       await picker.setFiles(files);
       await page.waitForTimeout(3000);
     };
+    // Retrying both pickers also tests that the fifth tap reaches Save
+    // when Flutter replaces the initial mobile semantics placeholder.
+    const invalid = { name:'invalid.jpg', mimeType:'image/jpeg', buffer:Buffer.from('not an image') };
+    await pick(84, [invalid]);
+    await pick(217, invalid);
     await pick(84, [
       { name:'相册图片', mimeType:'image/png', buffer:Buffer.from(samples.sticker, 'base64') },
       { name:'sticker.webp', mimeType:'image/webp', buffer:Buffer.from(samples.webp, 'base64') },
