@@ -75,7 +75,7 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## 作业帖集控服务器 ${{ github.ref_name }}
 
-          - 内置 Flutter Web v2.0.10：声明式插件引擎新增 60fps `splitFlap` 翻页日历倒计时与固定前缀 `carousel` 流畅轮播组件（零 Node 权限、100% 向后兼容）。
+          - 内置 Flutter Web v2.0.11，支持环绕式居中展示卡、插画心愿滚轮与跨年归零态。
           - 完整支持 2027 元旦极简主题包与零底栏侵入看板挂件的按设备精准分发。
           EOF
           gh release create "$tag" --verify-tag --latest --title "作业帖集控服务器 $tag" \

@@ -399,9 +399,9 @@ async function boot() {
     }
   }, 1000);
   try {
-    const b = await fetch(apiUrl('/api/v1/bootstrap')).then((r) => r.json());
+    const b = await api('GET', '/api/v1/admin/status');
     state.initialized = Boolean(b.initialized);
-    if (!state.initialized) {
+    if (!state.initialized || !b.authenticated) {
       clearInterval(adminBootTick);
       try { localStorage.setItem(ADMIN_WARM_KEY, '1'); } catch {}
       state.booted = true;

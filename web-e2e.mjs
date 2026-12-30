@@ -124,7 +124,15 @@ async function run() {
     const page = await ctx.newPage();
     const shot = name => page.screenshot({path:join(SHOT_DIR,name+'.png')});
     const delay = ms => new Promise(resolve => setTimeout(resolve,ms));
-    await page.route('**/api/v1/bootstrap',async route => {await delay(1200);await route.continue();},{times:1});
+    const failed = [];
+    page.on('pageerror', (e) => failed.push('pageerror: ' + e.message));
+    page.on('response', (r) => {
+      if (r.url().includes('/api/v1/admin/') && r.status() >= 400) {
+        failed.push(`${r.status()} ${r.url()}`);
+      }
+    });
+
+    await page.route('**/api/v1/admin/status',async route => {await delay(1200);await route.continue();},{times:1});
     await page.goto(`${BASE}/admin/`, { waitUntil: 'domcontentloaded' });
     await page.locator('#admin-meter').waitFor();
     await shot('admin-loading');
@@ -136,14 +144,6 @@ async function run() {
       await loginBtn.click();
       await page.waitForSelector('.admin-shell', { timeout: 10000 });
     }
-    const failed = [];
-    page.on('pageerror', (e) => failed.push('pageerror: ' + e.message));
-    page.on('response', (r) => {
-      if (r.url().includes('/api/v1/admin/') && r.status() >= 400) {
-        failed.push(`${r.status()} ${r.url()}`);
-      }
-    });
-
     // Verify official brand logo loaded cleanly (naturalWidth > 0)
     const logoLoaded = await page.locator('.topbar img.brand-logo').evaluate((img) => img.complete && img.naturalWidth > 0);
     assert.equal(logoLoaded, true, 'Official brand logo must load cleanly in admin topbar');
