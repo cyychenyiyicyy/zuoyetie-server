@@ -75,9 +75,8 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## 作业帖集控服务器 ${{ github.ref_name }}
 
-          - 修复安卓浏览器在集控「设计卡片」中导入贴纸、背景图片失败的问题。仅 Flutter 页面允许读取本地图片对象，管理页的连接策略保持不变。
-          - 内置 Flutter Web v2.0.9，支持 PNG、JPEG 和 WebP，自动等比缩小大图，区分读取、格式、尺寸与解码错误。
-          - 本版不需要教室客户端升级。
+          - 内置 Flutter Web v2.0.10：声明式插件引擎新增 60fps `splitFlap` 翻页日历倒计时与固定前缀 `carousel` 流畅轮播组件（零 Node 权限、100% 向后兼容）。
+          - 完整支持 2027 元旦极简主题包与零底栏侵入看板挂件的按设备精准分发。
           EOF
           gh release create "$tag" --verify-tag --latest --title "作业帖集控服务器 $tag" \
             --notes-file release-notes.md \
