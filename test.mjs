@@ -1463,6 +1463,43 @@ test('v3 central upgrades: theme packs, .ztp zip plugins, batch targets, live pr
   assert.equal(assignPlug.status, 200);
   assert.equal(assignPlug.json.assignments.length, 2);
 
+  // A device must opt in. Legacy clients keep receiving their v3 policy.
+  const scene = {schemaVersion:3,id:'school.scene',name:'Scene',version:'1.0.0',
+    permissions:['ui:slots'], extension:{api:1,views:[{slot:'before',size:[80,20],
+      draw:[{kind:'text',text:'hello',w:80,h:20}]}]}};
+  const uploadScene = async (manifest,extra={}) => (await fetch(base+'/api/v1/admin/plugins/upload-ztp',{
+    method:'POST', headers:{Cookie:cookie}, body:buildTestZip({'manifest.json':JSON.stringify(manifest),...extra}),
+  })).status;
+  assert.equal(await uploadScene({...scene,runtimeScript:'main.js'}),400);
+  assert.equal(await uploadScene({...scene,permissions:['network:fetch']}),400);
+  assert.equal(await uploadScene({...scene,extension:{...scene.extension,layout:[{}]}}),400);
+  assert.equal(await uploadScene(scene,{'main.js':'unused'}),400);
+  assert.equal(await uploadScene(scene,{'package-meta.json':'{}'}),400);
+  assert.equal(await uploadScene(scene),201);
+  assert.equal(await uploadScene({...scene,name:'unversioned change'}),409);
+  assert.equal(await uploadScene({...scene,version:'1.0.1'}),201);
+  assert.equal(await uploadScene(scene),409);
+  assert.equal((await adminCall('POST','/api/v1/admin/plugins/school.scene/assign-targets',{
+    targets:[{scope:'device',targetId:dev1.deviceId}],mode:'required'})).status,200);
+  const stateFor = async (dev,modern=true) => (await (await fetch(base+'/api/v1/device/state',{
+    headers:{Authorization:'Bearer '+dev.deviceToken,...(modern?{'X-Zyt-Scene':'1'}:{})}
+  })).json()).plugins.find(p=>p.id===scene.id);
+  assert.equal(await stateFor(dev1,false),undefined);
+  assert.equal(await stateFor(dev2),undefined);
+  const {signature,...directive}=await stateFor(dev1);
+  assert.equal(directive.version,'1.0.1');
+  const bundle=await (await fetch(base+directive.downloadUrl,{
+    headers:{Authorization:'Bearer '+dev1.deviceToken,'X-Zyt-Scene':'1'}
+  })).json();
+  const core=Object.fromEntries(['id','version','hasNodeRuntime','manifest','files'].map(k=>[k,bundle[k]]));
+  assert.equal(createHash('sha256').update(JSON.stringify(core)).digest('hex'),directive.sha256);
+  const {signingPublicKey}=await (await fetch(base+'/api/v1/bootstrap')).json();
+  const key=createPublicKey({key:Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),Buffer.from(signingPublicKey,'base64')]),format:'der',type:'spki'});
+  const verifyScene=(payload,sig)=>cryptoVerify(null,Buffer.from(payload),key,Buffer.from(sig,'base64'));
+  assert.ok(verifyScene('plugin:v2:'+JSON.stringify(directive),signature));
+  assert.equal(verifyScene('plugin:v2:'+JSON.stringify({...directive,mode:'blocked'}),signature),false);
+  assert.ok(verifyScene('plugin:'+scene.id+':1.0.1:'+directive.sha256,bundle.signature));
+
   // Bad .ztp requesting homework:write must be rejected
   const badZtp = buildTestZip({
     'manifest.json': JSON.stringify({

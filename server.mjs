@@ -371,7 +371,7 @@ export function createApp(env = {}) {
     pairLimiter.recordFailure(ip);
     if (!String(body.machineId || '').trim() && !normalizeMac(body.macAddress)) fail(400, '缺少机器编号或 MAC');
   }
-  function buildDeviceState(device) {
+  function buildDeviceState(device, req) {
     const org = getOrg();
     const { policy, policyVersion } = resolveEffectivePolicy(db, {
       classId: device.class_id || '',
@@ -386,7 +386,7 @@ export function createApp(env = {}) {
     };
 
     const announcements = getActiveAnnouncements(device.class_id || '', device.id);
-    const managedPlugins = plugins.resolveForDevice({ classId: device.class_id || '', deviceId: device.id });
+    const managedPlugins = plugins.resolveForDevice({ scenes: req.headers['x-zyt-scene'] === '1', classId: device.class_id || '', deviceId: device.id });
     const managedThemes = themes.resolveForDevice({ classId: device.class_id || '', deviceId: device.id });
     const updateDirective = updates.resolveForDevice({
       deviceId: device.id,
@@ -863,7 +863,7 @@ export function createApp(env = {}) {
           deviceId: device.id,
           deviceToken: token,
           reused,
-          ...buildDeviceState(device),
+          ...buildDeviceState(device, req),
         });
       }
 
@@ -956,7 +956,7 @@ export function createApp(env = {}) {
             status: 'approved',
             deviceId: device.id,
             deviceToken: claimedToken,
-            ...buildDeviceState(device),
+            ...buildDeviceState(device, req),
           });
         }
         return sendJson(res, 200, { status: row.status, expiresAt: row.expires_at });
@@ -1020,7 +1020,7 @@ export function createApp(env = {}) {
           deviceId: device.id,
           deviceToken: token,
           reused,
-          ...buildDeviceState(device),
+          ...buildDeviceState(device, req),
         });
       }
 
@@ -1078,7 +1078,7 @@ export function createApp(env = {}) {
             deviceId: device.id,
             deviceToken: token,
             reused,
-            ...buildDeviceState(device),
+            ...buildDeviceState(device, req),
           });
         }
 
@@ -1140,7 +1140,7 @@ export function createApp(env = {}) {
             ip,
           });
           db.prepare('UPDATE devices SET last_seen_at = ?, ip = ? WHERE id = ?').run(Date.now(), ip, device.id);
-          return sendJson(res, 200, buildDeviceState(device));
+          return sendJson(res, 200, buildDeviceState(device, req));
         }
 
         // Only device-authenticated writes and admin previews may access local designs.
@@ -1449,7 +1449,7 @@ export function createApp(env = {}) {
 
         if (method === 'GET' && /^\/api\/v1\/device\/plugins\/[^/]+\/bundle$/.test(pathname)) {
           const pluginId = decodeURIComponent(pathname.split('/')[5]);
-          const allowed = plugins.resolveForDevice({classId: device.class_id || '', deviceId:device.id});
+          const allowed = plugins.resolveForDevice({scenes:req.headers['x-zyt-scene'] === '1',classId: device.class_id || '', deviceId:device.id});
           if (!allowed.some(p => p.id === pluginId && ['required','optional'].includes(p.mode))) fail(403, '插件未授权');
           const bundleJson = plugins.getBundleJson(pluginId);
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, no-store' });

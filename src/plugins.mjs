@@ -1,3 +1,4 @@
+import { checkExtension } from './extension.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
@@ -299,6 +300,23 @@ export function createPluginService(store, events) {
 
   function savePlugin({ manifest, files = {}, isOfficial = false, allowNode = false }) {
     if (!manifest || typeof manifest !== 'object') throw httpError(400, 'Invalid plugin manifest');
+    checkExtension(manifest);
+    if (!manifest.extension && typeof manifest.id==='string' && getPluginById(manifest.id.trim())?.manifest.extension) {
+      throw httpError(409,'统一包 ID 不得切换为传统可执行插件');
+    }
+    if (manifest.extension) {
+      if (allowNode || !files || Object.keys(files).some(k=>!['manifest.json','package-meta.json'].includes(k))) {
+        throw httpError(400, '统一包只接收内联资源，禁止脚本与附加文件');
+      }
+      const previous = getPluginById(manifest.id);
+      if (previous && !previous.manifest.extension) throw httpError(409, '请为统一包选择独立 ID');
+      if (previous) {
+        const compare = String(manifest.version).split('.').map((n,i)=>Number(n)-Number(previous.version.split('.')[i])).find(Boolean);
+        if (compare<0 || (!compare && JSON.stringify(previous.manifest)!==JSON.stringify(manifest))) {
+          throw httpError(409,'修改后须提升版本号');
+        }
+      }
+    }
     const name = String(manifest.name || '').trim();
     const version = String(manifest.version || '1.0.0').trim();
     if (!name) throw httpError(400, '插件缺少名称');
@@ -384,6 +402,7 @@ export function createPluginService(store, events) {
   }
 
   function setAllowNode(pluginId, allowNode) {
+    if (allowNode && getPluginById(pluginId)?.manifest.extension) throw httpError(400,'统一包禁止 Node');
     const row = db.prepare('SELECT id FROM plugins WHERE id = ?').get(pluginId);
     if (!row) throw httpError(404, 'Plugin not found');
     db.prepare('UPDATE plugins SET allow_node = ?, updated_at = ? WHERE id = ?').run(allowNode ? 1 : 0, Date.now(), pluginId);
@@ -487,10 +506,11 @@ export function createPluginService(store, events) {
     return readFileSync(bundlePath, 'utf8');
   }
 
-  function resolveForDevice({ classId = '', deviceId = '' } = {}) {
+  function resolveForDevice({ classId = '', deviceId = '', scenes = true } = {}) {
     const all = listPlugins();
     const out = [];
     for (const p of all) {
+      if (p.manifest.extension && !scenes) continue;
       const globalA = p.assignments.find((a) => a.scope === 'global');
       const classA = classId ? p.assignments.find((a) => a.scope === 'class' && a.targetId === classId) : null;
       const deviceA = deviceId ? p.assignments.find((a) => a.scope === 'device' && a.targetId === deviceId) : null;
@@ -528,6 +548,11 @@ export function createPluginService(store, events) {
       manifest = JSON.parse(manifestBuf.toString('utf8'));
     } catch {
       throw httpError(400, '.ztp 内的 manifest.json 不是合法 JSON');
+    }
+    if (manifest.extension && extracted['package-meta.json']) {
+      let hashes;
+      try { hashes = JSON.parse(extracted['package-meta.json']).filesSha256; } catch {}
+      if (hashes?.['manifest.json'] !== createHash('sha256').update(manifestBuf).digest('hex')) throw httpError(400, '扩展清单摘要错误');
     }
     const files = {};
     for (const [rel, bytes] of Object.entries(extracted)) {
