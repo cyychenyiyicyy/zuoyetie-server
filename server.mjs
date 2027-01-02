@@ -386,7 +386,12 @@ export function createApp(env = {}) {
     };
 
     const announcements = getActiveAnnouncements(device.class_id || '', device.id);
-    const managedPlugins = plugins.resolveForDevice({ scenes: req.headers['x-zyt-scene'] === '1', classId: device.class_id || '', deviceId: device.id });
+    const managedPlugins = plugins.resolveForDevice({
+      scenes: req.headers['x-zyt-scene'] === '1',
+      mortise: req.headers['x-zyt-mortise'] === '1',
+      classId: device.class_id || '',
+      deviceId: device.id,
+    });
     const managedThemes = themes.resolveForDevice({ classId: device.class_id || '', deviceId: device.id });
     const updateDirective = updates.resolveForDevice({
       deviceId: device.id,
@@ -1449,7 +1454,12 @@ export function createApp(env = {}) {
 
         if (method === 'GET' && /^\/api\/v1\/device\/plugins\/[^/]+\/bundle$/.test(pathname)) {
           const pluginId = decodeURIComponent(pathname.split('/')[5]);
-          const allowed = plugins.resolveForDevice({scenes:req.headers['x-zyt-scene'] === '1',classId: device.class_id || '', deviceId:device.id});
+          const allowed = plugins.resolveForDevice({
+            scenes: req.headers['x-zyt-scene'] === '1',
+            mortise: req.headers['x-zyt-mortise'] === '1',
+            classId: device.class_id || '',
+            deviceId: device.id,
+          });
           if (!allowed.some(p => p.id === pluginId && ['required','optional'].includes(p.mode))) fail(403, '插件未授权');
           const bundleJson = plugins.getBundleJson(pluginId);
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, no-store' });
@@ -3274,7 +3284,14 @@ export function createApp(env = {}) {
           const zipBytes = await readBody(req, 32 * 1024 * 1024);
           const allowNode = urlObj.searchParams.get('allowNode') === '1';
           const saved = plugins.savePluginFromZtp(zipBytes, { allowNode });
-          addAudit(admin.username, 'plugin.upload', saved.id, { version: saved.version, format: 'ztp', hasNodeRuntime: saved.hasNodeRuntime }, ip);
+          addAudit(admin.username, 'plugin.upload', saved.id, { version: saved.version, format: saved.manifest?.mortise ? 'mortise' : 'ztp', hasNodeRuntime: saved.hasNodeRuntime }, ip);
+          return sendJson(res, 201, saved);
+        }
+
+        if (method === 'POST' && pathname === '/api/v1/admin/plugins/upload-mortise') {
+          const archiveBytes = await readBody(req, 4200000);
+          const saved = plugins.saveMortisePackage(archiveBytes);
+          addAudit(admin.username, 'plugin.upload', saved.id, { version: saved.version, format: 'mortise', hasNodeRuntime: false }, ip);
           return sendJson(res, 201, saved);
         }
 

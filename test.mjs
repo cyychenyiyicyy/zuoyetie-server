@@ -1990,3 +1990,181 @@ test('static handler serves precompressed .br sidecars, blocks direct .br reads,
   assert.equal(adminCss.status, 200);
   assert.equal(adminCss.headers.get('cache-control'), 'public, max-age=31536000, immutable');
 });
+
+test('mortise packages validate, enforce version gates, negotiate X-Zyt-Mortise and coexist with legacy .ztp', async (t) => {
+  const { crc32 } = await import('node:zlib');
+  function buildMortiseZip(entries) {
+    const body = [];
+    const index = [];
+    let offset = 0;
+    for (const [name, content] of Object.entries(entries)) {
+      const filename = Buffer.from(name, 'ascii');
+      const data = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+      const header = Buffer.alloc(30);
+      header.writeUInt32LE(0x04034b50, 0);
+      header.writeUInt16LE(20, 4);
+      header.writeUInt16LE(33, 12);
+      header.writeUInt32LE(crc32(data), 14);
+      header.writeUInt32LE(data.length, 18);
+      header.writeUInt32LE(data.length, 22);
+      header.writeUInt16LE(filename.length, 26);
+      const central = Buffer.alloc(46);
+      central.writeUInt32LE(0x02014b50, 0);
+      central.writeUInt16LE(20, 4);
+      header.copy(central, 6, 4);
+      central.writeUInt32LE(offset, 42);
+      index.push(central, filename);
+      body.push(header, filename, data);
+      offset += header.length + filename.length + data.length;
+    }
+    const dir = Buffer.concat(index);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(Object.keys(entries).length, 8);
+    end.writeUInt16LE(Object.keys(entries).length, 10);
+    end.writeUInt32LE(dir.length, 12);
+    end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...body, dir, end]);
+  }
+
+  const base = await startServer(t, {
+    DATA_DIR: mkdtempSync(join(tmpdir(), 'zyt-mortise-')),
+    ADMIN_USERNAME: 'admin',
+    ADMIN_PASSWORD: 'test-pw-mortise-2027',
+    ORG_NAME: 'Mortise 测试校',
+  });
+  const loginRes = await fetch(base + '/api/v1/admin/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'test-pw-mortise-2027' }),
+  });
+  assert.equal(loginRes.status, 200);
+  const cookie = loginRes.headers.get('set-cookie').split(';')[0];
+
+  const createCls = await fetch(base + '/api/v1/admin/classes', {
+    method: 'POST',
+    headers: { Cookie: cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ name: '高一(1)班' }),
+  });
+  assert.equal(createCls.status, 201);
+  const cls = await createCls.json();
+  const inv = await (
+    await fetch(base + '/api/v1/admin/invites', {
+      method: 'POST',
+      headers: { Cookie: cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ classId: cls.id, maxUses: 2, expiresHours: 24 }),
+    })
+  ).json();
+  const dev = await (
+    await fetch(base + '/api/v1/enroll/invite', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        inviteCode: inv.code,
+        machineId: 'M-MORTISE-1',
+        macAddress: 'aa:bb:cc:dd:ee:99',
+        deviceName: 'Mortise 教室大屏',
+      }),
+    })
+  ).json();
+
+  // Reject malformed / undeclared file / unknown permission
+  const badZip = buildMortiseZip({
+    'manifest.json': JSON.stringify({ id: 'bad.ext', version: '0.1.0', permissions: ['theme:write'], theme: { accent: '#123456' } }),
+    'extra.txt': 'forbidden',
+  });
+  const badRes = await fetch(base + '/api/v1/admin/plugins/upload-mortise', {
+    method: 'POST',
+    headers: { Cookie: cookie, 'content-type': 'application/octet-stream' },
+    body: badZip,
+  });
+  assert.equal(badRes.status, 400);
+
+  // Upload valid Mortise theme + read-only slot package
+  const v1Zip = buildMortiseZip({
+    'manifest.json': JSON.stringify({
+      id: 'mortise.notice-banner',
+      version: '0.1.1',
+      main: 'main.js',
+      permissions: ['script', 'ui:slots', 'theme:write'],
+      theme: { title: '晨曦提示条', accent: '#1D6B57', canvas: '#F3F8F5' },
+    }),
+    'main.js': "export default async ({ slots, h }) => { await slots.add('board.top', 'center', h('Text', { text: '早读安静自习' })) }\n",
+  });
+  const up1 = await fetch(base + '/api/v1/admin/plugins/upload-mortise', {
+    method: 'POST',
+    headers: { Cookie: cookie, 'content-type': 'application/octet-stream' },
+    body: v1Zip,
+  });
+  assert.equal(up1.status, 201);
+  const saved = await up1.json();
+  assert.equal(saved.id, 'mortise.notice-banner');
+  assert.equal(saved.manifest.mortise.api, 1);
+  assert.equal(saved.manifest.mortise.digest, createHash('sha256').update(v1Zip).digest('hex'));
+  assert.equal(saved.hasNodeRuntime, false);
+
+  // Node policy cannot be enabled on Mortise packages
+  const nodeDeny = await fetch(base + '/api/v1/admin/plugins/mortise.notice-banner/node-policy', {
+    method: 'PUT',
+    headers: { Cookie: cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ allowNode: true }),
+  });
+  assert.equal(nodeDeny.status, 400);
+
+  // Same-version mutation & downgrade rejected with 409
+  const tamperedSameVer = buildMortiseZip({
+    'manifest.json': JSON.stringify({
+      id: 'mortise.notice-banner',
+      version: '0.1.1',
+      permissions: ['theme:write'],
+      theme: { title: '改了内容', accent: '#000000' },
+    }),
+  });
+  assert.equal(
+    (
+      await fetch(base + '/api/v1/admin/plugins/upload-mortise', {
+        method: 'POST',
+        headers: { Cookie: cookie, 'content-type': 'application/octet-stream' },
+        body: tamperedSameVer,
+      })
+    ).status,
+    409,
+  );
+
+  // Assign globally to devices
+  const assignRes = await fetch(base + '/api/v1/admin/plugins/mortise.notice-banner/assign-targets', {
+    method: 'POST',
+    headers: { Cookie: cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ mode: 'optional', targets: [{ scope: 'global' }] }),
+  });
+  assert.equal(assignRes.status, 200);
+
+  // Legacy device (without X-Zyt-Mortise: 1) MUST NOT see or download Mortise package
+  const legacyState = await (
+    await fetch(base + '/api/v1/device/state', {
+      headers: { Authorization: 'Bearer ' + dev.deviceToken, 'X-Zyt-Scene': '1' },
+    })
+  ).json();
+  assert.equal(legacyState.plugins.some((p) => p.id === 'mortise.notice-banner'), false);
+  const legacyDl = await fetch(base + '/api/v1/device/plugins/mortise.notice-banner/bundle', {
+    headers: { Authorization: 'Bearer ' + dev.deviceToken, 'X-Zyt-Scene': '1' },
+  });
+  assert.equal(legacyDl.status, 403);
+
+  // Mortise-capable device (with X-Zyt-Mortise: 1) receives signed directive & exact archive bytes
+  const mortiseState = await (
+    await fetch(base + '/api/v1/device/state', {
+      headers: { Authorization: 'Bearer ' + dev.deviceToken, 'X-Zyt-Scene': '1', 'X-Zyt-Mortise': '1' },
+    })
+  ).json();
+  const dirEntry = mortiseState.plugins.find((p) => p.id === 'mortise.notice-banner');
+  assert.ok(dirEntry && dirEntry.signature);
+  const bundleRes = await fetch(base + dirEntry.downloadUrl, {
+    headers: { Authorization: 'Bearer ' + dev.deviceToken, 'X-Zyt-Scene': '1', 'X-Zyt-Mortise': '1' },
+  });
+  assert.equal(bundleRes.status, 200);
+  const bundle = await bundleRes.json();
+  assert.equal(bundle.sha256, dirEntry.sha256);
+  const decodedArchive = Buffer.from(bundle.files['package.mortise.b64'], 'base64');
+  assert.deepEqual(decodedArchive, v1Zip);
+});

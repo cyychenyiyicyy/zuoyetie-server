@@ -1,4 +1,5 @@
 import { checkExtension } from './extension.mjs';
+import { isMortiseManifest, validateMortiseArchive } from './mortise.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
@@ -304,6 +305,9 @@ export function createPluginService(store, events) {
     if (!manifest.extension && typeof manifest.id==='string' && getPluginById(manifest.id.trim())?.manifest.extension) {
       throw httpError(409,'统一包 ID 不得切换为传统可执行插件');
     }
+    if (!manifest.mortise && typeof manifest.id==='string' && getPluginById(manifest.id.trim())?.manifest.mortise) {
+      throw httpError(409,'Mortise 扩展 ID 不得切换为其他格式插件');
+    }
     if (manifest.extension) {
       if (allowNode || !files || Object.keys(files).some(k=>!['manifest.json','package-meta.json'].includes(k))) {
         throw httpError(400, '统一包只接收内联资源，禁止脚本与附加文件');
@@ -402,7 +406,10 @@ export function createPluginService(store, events) {
   }
 
   function setAllowNode(pluginId, allowNode) {
-    if (allowNode && getPluginById(pluginId)?.manifest.extension) throw httpError(400,'统一包禁止 Node');
+    const current = getPluginById(pluginId);
+    if (allowNode && (current?.manifest.extension || current?.manifest.mortise)) {
+      throw httpError(400, '统一包与 Mortise 扩展禁止 Node');
+    }
     const row = db.prepare('SELECT id FROM plugins WHERE id = ?').get(pluginId);
     if (!row) throw httpError(404, 'Plugin not found');
     db.prepare('UPDATE plugins SET allow_node = ?, updated_at = ? WHERE id = ?').run(allowNode ? 1 : 0, Date.now(), pluginId);
@@ -506,11 +513,12 @@ export function createPluginService(store, events) {
     return readFileSync(bundlePath, 'utf8');
   }
 
-  function resolveForDevice({ classId = '', deviceId = '', scenes = true } = {}) {
+  function resolveForDevice({ classId = '', deviceId = '', scenes = true, mortise = false } = {}) {
     const all = listPlugins();
     const out = [];
     for (const p of all) {
       if (p.manifest.extension && !scenes) continue;
+      if (p.manifest.mortise && !mortise) continue;
       const globalA = p.assignments.find((a) => a.scope === 'global');
       const classA = classId ? p.assignments.find((a) => a.scope === 'class' && a.targetId === classId) : null;
       const deviceA = deviceId ? p.assignments.find((a) => a.scope === 'device' && a.targetId === deviceId) : null;
@@ -539,6 +547,104 @@ export function createPluginService(store, events) {
     return out;
   }
 
+  function saveMortisePackage(archiveBytes, { assignments } = {}) {
+    const parsed = validateMortiseArchive(archiveBytes);
+    const { clean: id, dir: pluginDir } = assertSafePluginDir(parsed.id);
+    const previous = getPluginById(id);
+    if (previous && !previous.manifest.mortise) {
+      throw httpError(409, '请为 Mortise 扩展选择独立 ID');
+    }
+    if (previous) {
+      const compare = String(parsed.version)
+        .split('.')
+        .map((n, i) => Number(n) - Number(previous.version.split('.')[i]))
+        .find(Boolean);
+      if (compare < 0 || (!compare && previous.manifest.mortise.digest !== parsed.digest)) {
+        throw httpError(409, '修改后须提升版本号');
+      }
+    }
+    if (assignments !== undefined) validateAssignments(assignments);
+
+    const displayName = String(
+      parsed.theme.title || parsed.manifest.name || parsed.id
+    ).trim();
+    const description = String(
+      parsed.manifest.description ||
+        (parsed.hasScript ? 'Mortise 跨平台脚本与界面扩展包' : 'Mortise 纯主题扩展包')
+    ).trim();
+    const sanitizedManifest = {
+      id,
+      name: displayName,
+      version: parsed.version,
+      author: String(parsed.manifest.author || 'Mortise'),
+      description,
+      icon: parsed.hasScript ? 'extension' : 'palette',
+      permissions: parsed.permissions,
+      mortise: {
+        api: 1,
+        digest: parsed.digest,
+        hasScript: parsed.hasScript,
+        theme: parsed.theme,
+        ...(parsed.domains ? { domains: parsed.domains } : {}),
+      },
+    };
+
+    mkdirSync(pluginDir, { recursive: true });
+    const cleanFiles = {
+      'package.mortise.b64': archiveBytes.toString('base64'),
+    };
+    const bundleObj = {
+      id,
+      version: parsed.version,
+      hasNodeRuntime: false,
+      manifest: sanitizedManifest,
+      files: cleanFiles,
+    };
+    const bundleJson = JSON.stringify(bundleObj);
+    const bundleSha = createHash('sha256').update(bundleJson).digest('hex');
+    const bundleSig = signing ? signing.sign(`plugin:${id}:${parsed.version}:${bundleSha}`) : '';
+    const signedBundleJson = JSON.stringify({
+      ...bundleObj,
+      sha256: bundleSha,
+      signature: bundleSig,
+      signingPublicKey: signing ? signing.publicKeyBase64 : '',
+    });
+    writeFileSync(resolve(pluginDir, 'bundle.json'), signedBundleJson, 'utf8');
+
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO plugins (id, name, version, author, description, icon, permissions_json, manifest_json, bundle_sha256, bundle_size, has_node_runtime, allow_node, is_official, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         name = excluded.name, version = excluded.version, author = excluded.author,
+         description = excluded.description, icon = excluded.icon,
+         permissions_json = excluded.permissions_json, manifest_json = excluded.manifest_json,
+         bundle_sha256 = excluded.bundle_sha256, bundle_size = excluded.bundle_size,
+         has_node_runtime = excluded.has_node_runtime, allow_node = excluded.allow_node,
+         updated_at = excluded.updated_at`
+    ).run(
+      id,
+      displayName,
+      parsed.version,
+      sanitizedManifest.author,
+      description,
+      sanitizedManifest.icon,
+      JSON.stringify(parsed.permissions),
+      JSON.stringify(sanitizedManifest),
+      bundleSha,
+      Buffer.byteLength(signedBundleJson),
+      0,
+      0,
+      0,
+      now,
+      now
+    );
+
+    if (Array.isArray(assignments)) setAssignments(id, assignments);
+    events.notifyPluginsChanged('global', '');
+    return getPluginById(id);
+  }
+
   function savePluginFromZtp(zipBytes, { allowNode = false, assignments } = {}) {
     const extracted = extractZtpArchive(zipBytes);
     const manifestBuf = extracted['manifest.json'];
@@ -548,6 +654,10 @@ export function createPluginService(store, events) {
       manifest = JSON.parse(manifestBuf.toString('utf8'));
     } catch {
       throw httpError(400, '.ztp 内的 manifest.json 不是合法 JSON');
+    }
+    if (isMortiseManifest(manifest)) {
+      if (allowNode) throw httpError(400, 'Mortise 扩展禁止 Node');
+      return saveMortisePackage(zipBytes, { assignments });
     }
     if (manifest.extension && extracted['package-meta.json']) {
       let hashes;
@@ -602,6 +712,7 @@ export function createPluginService(store, events) {
   return {
     savePlugin,
     savePluginFromZtp,
+    saveMortisePackage,
     setAllowNode,
     getPluginById,
     listPlugins,
