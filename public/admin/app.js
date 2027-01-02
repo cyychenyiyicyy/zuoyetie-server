@@ -993,10 +993,9 @@ function renderInspectorPackages() {
 
     <div class="inspector-section">
       <div class="inspector-sec-head">
-        <div class="inspector-sec-title">插件</div>
+        <div class="inspector-sec-title">Mortise 扩展</div>
         <div class="row" style="gap:5px">
-          <button type="button" class="btn xs soft" data-action="install-starter-plugins">官方示例</button>
-          <label class="btn xs" style="cursor:pointer">上传<input type="file" accept=".ztp,.zip,.json,.ztplugin.json" id="quick-upload-plugin" style="display:none" /></label>
+          <label class="btn xs" style="cursor:pointer">上传 .mortise<input type="file" accept=".mortise" id="quick-upload-plugin" style="display:none" /></label>
         </div>
       </div>
       ${pluginRows}
@@ -1009,8 +1008,7 @@ function renderInspectorPermissions(merged) {
     ['allowAiLab', '允许 AI 作业助手', '开启智能解析与 AI 工具'],
     ['allowVoiceAi', '允许语音录入 AI', '开启课堂语音转作业'],
     ['allowClearDay', '允许一键清空当日', '防误删时可关闭'],
-    ['allowLocalPlugins', '允许教室本地装插件', '关闭后仅运行集控下发插件'],
-    ['allowNodePlugins', '允许 Node 后端插件', '高权限，建议按需开启'],
+    ['allowLocalPlugins', '允许教室本地装扩展', '关闭后仅运行集控下发扩展'],
     ['lockSettings', '锁定客户端设置', '修改本地设置需输入管理员 PIN'],
     ['lockUnenroll', '禁止随意退出集控', '解绑需管理员或离线退出口令'],
   ];
@@ -1914,22 +1912,17 @@ async function handleThemeUploadFile(file) {
 async function handlePluginUploadFile(file) {
   if (!file) return;
   try {
-    if (file.name.toLowerCase().endsWith('.ztp') || file.name.toLowerCase().endsWith('.zip')) {
-      const buf = await file.arrayBuffer();
-      const saved = await api('POST', '/api/v1/admin/plugins/upload-ztp', buf, { raw: true });
-      await refreshCoreData({ keepDraft: state.draftDirty });
-      render();
-      snack(`插件包「${saved.name}」(.ztp) 上传成功`, 'ok');
-    } else {
-      const text = await file.text();
-      const body = JSON.parse(text);
-      const saved = await api('POST', '/api/v1/admin/plugins', body);
-      await refreshCoreData({ keepDraft: state.draftDirty });
-      render();
-      snack(`插件「${saved.name}」上传成功`, 'ok');
+    if (!file.name.toLowerCase().endsWith('.mortise')) {
+      snack('旧版 .ztp / JSON 插件格式已于 v2.1.0 弃用，请上传 .mortise 扩展包', 'err');
+      return;
     }
+    const buf = await file.arrayBuffer();
+    const saved = await api('POST', '/api/v1/admin/plugins/upload-mortise', buf, { raw: true });
+    await refreshCoreData({ keepDraft: state.draftDirty });
+    render();
+    snack(`Mortise 扩展「${saved.name}」上传成功`, 'ok');
   } catch (err) {
-    snack('上传插件失败：' + err.message, 'err');
+    snack('上传扩展失败：' + err.message, 'err');
   }
 }
 

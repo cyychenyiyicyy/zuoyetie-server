@@ -207,7 +207,7 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
   // M7: /health must NOT leak orgName, classCount or onlineDevices
   const health = await (await fetch(base + '/health')).json();
   assert.equal(health.ok, true);
-  assert.equal(health.version, '2.0.11');
+  assert.equal(health.version, '2.1.0');
   assert.equal(health.mode, 'central-control');
   assert.equal(health.classCount, undefined);
   assert.equal(health.orgName, undefined);
@@ -483,41 +483,16 @@ test('v2 central control: F1-F3, H2-H25, M1-M25, L5-L6 full end-to-end verificat
     'Ed25519 signature on command must verify cleanly'
   );
 
-  // 6. Section 6 & H6: Plugin path-traversal blocked, homework:write rejected, Node runtime requires explicit approval
-  const badPlugId = await adminCall('POST', '/api/v1/admin/plugins', {
-    manifest: { id: '../escape', name: 'Bad', version: '1.0.0', permissions: [] },
-  });
-  assert.equal(badPlugId.status, 400);
-
-  const writePermPlug = await adminCall('POST', '/api/v1/admin/plugins', {
-    manifest: { id: 'school.bad-write', name: 'BadWrite', version: '1.0.0', permissions: ['homework:write'] },
-  });
-  assert.equal(writePermPlug.status, 400, 'homework:write must be rejected');
-
-  const nodePlug = await adminCall('POST', '/api/v1/admin/plugins', {
-    manifest: {
-      schemaVersion: 2,
-      id: 'school.node-demo',
-      name: 'Node 演示插件',
-      version: '2.0.0',
-      permissions: ['homework:read', 'dock:page','dock:button','runtime:node','network:fetch','ui:dialog','scheduler:timer'],
-      runtimeScript: 'runtime.mjs',
-    },
+  // 6. Section 6 & H6: Legacy JSON / Node plugin endpoints deprecated in v2.1.0 (unified Mortise .mortise only)
+  const legacyPlugPost = await adminCall('POST', '/api/v1/admin/plugins', {
+    manifest: { id: 'school.node-demo', name: 'Node 演示插件', version: '2.0.0', permissions: ['runtime:node'], runtimeScript: 'runtime.mjs' },
     runtimeSource: 'console.log("hi");',
-    assignments: [{ scope: 'global', targetId: '', mode: 'required' }],
   });
-  assert.equal(nodePlug.status, 201);
-  assert.equal(nodePlug.json.hasNodeRuntime, true);
-  assert.deepEqual(nodePlug.json.permissions, ['homework:read','dock:page','dock:button','runtime:node','network:fetch','ui:modal','timer:schedule']);
-  assert.equal(nodePlug.json.allowNode, false, 'Node runtime must default to unapproved');
+  assert.equal(legacyPlugPost.status, 410, 'legacy JSON / Node plugin creation must be deprecated (410 Gone)');
+  assert.match(String(legacyPlugPost.json?.error || ''), /\.mortise/);
 
   const nodePolicy = '/api/v1/admin/plugins/school.node-demo/node-policy';
-  assert.equal((await adminCall('PUT',nodePolicy,{allowNode:'false'})).status,400);
-  assert.equal((await adminCall('PUT',nodePolicy,{allowNode:true})).json.allowNode,true);
-  const replacement={manifest:{id:'school.node-demo',name:'新版',version:'2.0.0',
-    runtimeScript:'runtime.mjs',permissions:['runtime:node','network:fetch']},runtimeSource:'console.log("v2")'};
-  assert.equal((await adminCall('POST','/api/v1/admin/plugins',{...replacement,assignments:[{scope:'clazz'}]})).status,400);
-  assert.equal((await adminCall('POST','/api/v1/admin/plugins',replacement)).json.allowNode,false);
+  assert.equal((await adminCall('PUT', nodePolicy, { allowNode: true })).status, 400);
 
   // 7. F1: Forced Update Scope Safety (empty targetClassIds MUST affect 0 devices, never whole school!) + Streaming Upload + Range
   const fakeInstaller = Buffer.from('ZUOYETIE-V2-INSTALLER-'.repeat(2048));
@@ -1431,7 +1406,7 @@ test('v3 central upgrades: theme packs, .ztp zip plugins, batch targets, live pr
   assert.equal(pubBoard.policy.customTitleBadge, '初一年级统一看板');
   assert.equal(pubBoard.themePack.id, 'campus_mint');
 
-  // 2. .ztp ZIP plugin upload + multi-target assign + homework:write rejection
+  // 2. Legacy .ztp ZIP plugins are deprecated in v2.1.0 (410 Gone); unified .mortise upload & multi-target assign work cleanly
   const ztpBuf = buildTestZip({
     'my-plug/manifest.json': JSON.stringify({
       schemaVersion: 3,
@@ -1449,11 +1424,88 @@ test('v3 central upgrades: theme packs, .ztp zip plugins, batch targets, live pr
     headers: { Cookie: cookie, 'content-type': 'application/octet-stream' },
     body: ztpBuf,
   });
-  assert.equal(ztpRes.status, 201);
-  const ztpJson = await ztpRes.json();
-  assert.equal(ztpJson.id, 'school.zip-demo');
+  assert.equal(ztpRes.status, 410, 'legacy .ztp upload must return 410 Gone');
 
-  const assignPlug = await adminCall('POST', '/api/v1/admin/plugins/school.zip-demo/assign-targets', {
+  const legacySceneZip = buildTestZip({
+    'manifest.json': JSON.stringify({
+      schemaVersion: 3,
+      id: 'school.scene',
+      name: 'Scene',
+      version: '1.0.0',
+      permissions: ['ui:slots'],
+      extension: { api: 1, views: [{ slot: 'before', size: [80, 20], draw: [{ kind: 'text', text: 'hello', w: 80, h: 20 }] }] },
+    }),
+  });
+  assert.equal(
+    (await fetch(base + '/api/v1/admin/plugins/upload-ztp', { method: 'POST', headers: { Cookie: cookie }, body: legacySceneZip })).status,
+    410,
+    'legacy zyt.scene.1 .ztp must return 410 Gone'
+  );
+
+  // Valid Mortise package uploads cleanly (via /upload-mortise or /upload-ztp), supports multi-target assign, and verifies Ed25519 signature
+  const buildStoredZip = (entries) => {
+    const body = [];
+    const index = [];
+    let offset = 0;
+    const crcTable = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      crcTable[i] = c >>> 0;
+    }
+    const crc32 = (buf) => {
+      let c = 0xffffffff;
+      for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    for (const [name, content] of Object.entries(entries)) {
+      const filename = Buffer.from(name, 'ascii');
+      const data = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+      const header = Buffer.alloc(30);
+      header.writeUInt32LE(0x04034b50, 0);
+      header.writeUInt16LE(20, 4);
+      header.writeUInt16LE(33, 12);
+      header.writeUInt32LE(crc32(data), 14);
+      header.writeUInt32LE(data.length, 18);
+      header.writeUInt32LE(data.length, 22);
+      header.writeUInt16LE(filename.length, 26);
+      const central = Buffer.alloc(46);
+      central.writeUInt32LE(0x02014b50, 0);
+      central.writeUInt16LE(20, 4);
+      header.copy(central, 6, 4);
+      central.writeUInt32LE(offset, 42);
+      index.push(central, filename);
+      body.push(header, filename, data);
+      offset += header.length + filename.length + data.length;
+    }
+    const cdir = Buffer.concat(index);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(Object.keys(entries).length, 8);
+    end.writeUInt16LE(Object.keys(entries).length, 10);
+    end.writeUInt32LE(cdir.length, 12);
+    end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...body, cdir, end]);
+  };
+  const mortiseDemoBuf = buildStoredZip({
+    'manifest.json': JSON.stringify({
+      id: 'school.mortise-demo',
+      version: '1.2.0',
+      permissions: ['theme:write'],
+      theme: { title: 'Mortise 示例扩展', accent: '#0F766E' },
+    }),
+  });
+  const mortiseUp = await fetch(base + '/api/v1/admin/plugins/upload-mortise', {
+    method: 'POST',
+    headers: { Cookie: cookie, 'content-type': 'application/octet-stream' },
+    body: mortiseDemoBuf,
+  });
+  assert.equal(mortiseUp.status, 201);
+  const mortiseJson = await mortiseUp.json();
+  assert.equal(mortiseJson.id, 'school.mortise-demo');
+  assert.equal(mortiseJson.deprecated, false);
+
+  const assignPlug = await adminCall('POST', '/api/v1/admin/plugins/school.mortise-demo/assign-targets', {
     targets: [
       { scope: 'class', targetId: cls1.id },
       { scope: 'device', targetId: dev2.deviceId },
@@ -1463,57 +1515,34 @@ test('v3 central upgrades: theme packs, .ztp zip plugins, batch targets, live pr
   assert.equal(assignPlug.status, 200);
   assert.equal(assignPlug.json.assignments.length, 2);
 
-  // A device must opt in. Legacy clients keep receiving their v3 policy.
-  const scene = {schemaVersion:3,id:'school.scene',name:'Scene',version:'1.0.0',
-    permissions:['ui:slots'], extension:{api:1,views:[{slot:'before',size:[80,20],
-      draw:[{kind:'text',text:'hello',w:80,h:20}]}]}};
-  const uploadScene = async (manifest,extra={}) => (await fetch(base+'/api/v1/admin/plugins/upload-ztp',{
-    method:'POST', headers:{Cookie:cookie}, body:buildTestZip({'manifest.json':JSON.stringify(manifest),...extra}),
-  })).status;
-  assert.equal(await uploadScene({...scene,runtimeScript:'main.js'}),400);
-  assert.equal(await uploadScene({...scene,permissions:['network:fetch']}),400);
-  assert.equal(await uploadScene({...scene,extension:{...scene.extension,layout:[{}]}}),400);
-  assert.equal(await uploadScene(scene,{'main.js':'unused'}),400);
-  assert.equal(await uploadScene(scene,{'package-meta.json':'{}'}),400);
-  assert.equal(await uploadScene(scene),201);
-  assert.equal(await uploadScene({...scene,name:'unversioned change'}),409);
-  assert.equal(await uploadScene({...scene,version:'1.0.1'}),201);
-  assert.equal(await uploadScene(scene),409);
-  assert.equal((await adminCall('POST','/api/v1/admin/plugins/school.scene/assign-targets',{
-    targets:[{scope:'device',targetId:dev1.deviceId}],mode:'required'})).status,200);
-  const stateFor = async (dev,modern=true) => (await (await fetch(base+'/api/v1/device/state',{
-    headers:{Authorization:'Bearer '+dev.deviceToken,...(modern?{'X-Zyt-Scene':'1'}:{})}
-  })).json()).plugins.find(p=>p.id===scene.id);
-  assert.equal(await stateFor(dev1,false),undefined);
-  assert.equal(await stateFor(dev2),undefined);
-  const {signature,...directive}=await stateFor(dev1);
-  assert.equal(directive.version,'1.0.1');
-  const bundle=await (await fetch(base+directive.downloadUrl,{
-    headers:{Authorization:'Bearer '+dev1.deviceToken,'X-Zyt-Scene':'1'}
-  })).json();
-  const core=Object.fromEntries(['id','version','hasNodeRuntime','manifest','files'].map(k=>[k,bundle[k]]));
-  assert.equal(createHash('sha256').update(JSON.stringify(core)).digest('hex'),directive.sha256);
-  const {signingPublicKey}=await (await fetch(base+'/api/v1/bootstrap')).json();
-  const key=createPublicKey({key:Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),Buffer.from(signingPublicKey,'base64')]),format:'der',type:'spki'});
-  const verifyScene=(payload,sig)=>cryptoVerify(null,Buffer.from(payload),key,Buffer.from(sig,'base64'));
-  assert.ok(verifyScene('plugin:v2:'+JSON.stringify(directive),signature));
-  assert.equal(verifyScene('plugin:v2:'+JSON.stringify({...directive,mode:'blocked'}),signature),false);
-  assert.ok(verifyScene('plugin:'+scene.id+':1.0.1:'+directive.sha256,bundle.signature));
-
-  // Bad .ztp requesting homework:write must be rejected
-  const badZtp = buildTestZip({
-    'manifest.json': JSON.stringify({
-      id: 'school.bad-zip',
-      name: '非法插件',
-      version: '1.0.0',
-      permissions: ['homework:write'],
-    }),
+  const stateFor = async (dev, modern = true) =>
+    (
+      await (
+        await fetch(base + '/api/v1/device/state', {
+          headers: { Authorization: 'Bearer ' + dev.deviceToken, ...(modern ? { 'X-Zyt-Mortise': '1' } : {}) },
+        })
+      ).json()
+    ).plugins.find((p) => p.id === 'school.mortise-demo');
+  assert.equal(await stateFor(dev1, false), undefined);
+  const { signature, ...directive } = await stateFor(dev1, true);
+  assert.equal(directive.version, '1.2.0');
+  const bundle = await (
+    await fetch(base + directive.downloadUrl, {
+      headers: { Authorization: 'Bearer ' + dev1.deviceToken, 'X-Zyt-Mortise': '1' },
+    })
+  ).json();
+  const core = Object.fromEntries(['id', 'version', 'hasNodeRuntime', 'manifest', 'files'].map((k) => [k, bundle[k]]));
+  assert.equal(createHash('sha256').update(JSON.stringify(core)).digest('hex'), directive.sha256);
+  const { signingPublicKey } = await (await fetch(base + '/api/v1/bootstrap')).json();
+  const key = createPublicKey({
+    key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(signingPublicKey, 'base64')]),
+    format: 'der',
+    type: 'spki',
   });
-  assert.equal((await fetch(base + '/api/v1/admin/plugins/upload-ztp', {
-    method: 'POST',
-    headers: { Cookie: cookie, 'content-type': 'application/octet-stream' },
-    body: badZtp,
-  })).status, 400);
+  const verifyMortise = (payload, sig) => cryptoVerify(null, Buffer.from(payload), key, Buffer.from(sig, 'base64'));
+  assert.ok(verifyMortise('plugin:v2:' + JSON.stringify(directive), signature));
+  assert.equal(verifyMortise('plugin:v2:' + JSON.stringify({ ...directive, mode: 'blocked' }), signature), false);
+  assert.ok(verifyMortise('plugin:school.mortise-demo:1.2.0:' + directive.sha256, bundle.signature));
 
   // 3. Batch commands + batch announcements + live preview snapshot
   const batchCmd = await adminCall('POST', '/api/v1/admin/commands/batch', {
@@ -1556,7 +1585,7 @@ test('v3 central upgrades: theme packs, .ztp zip plugins, batch targets, live pr
   assert.equal(preview.json.policy.theme, 'campus_mint');
   assert.equal(preview.json.themePack.id, 'campus_mint');
   assert.equal(preview.json.announcements.length, 1);
-  assert.equal(preview.json.plugins.some((p) => p.id === 'school.zip-demo'), true);
+  assert.equal(preview.json.plugins.some((p) => p.id === 'school.mortise-demo'), true);
 
   // 4. Admin SSE stream receives live heartbeat event
   const ac = new AbortController();
@@ -2027,8 +2056,9 @@ test('mortise packages validate, enforce version gates, negotiate X-Zyt-Mortise 
     return Buffer.concat([...body, dir, end]);
   }
 
+  const dir = mkdtempSync(join(tmpdir(), 'zyt-mortise-'));
   const base = await startServer(t, {
-    DATA_DIR: mkdtempSync(join(tmpdir(), 'zyt-mortise-')),
+    DATA_DIR: dir,
     ADMIN_USERNAME: 'admin',
     ADMIN_PASSWORD: 'test-pw-mortise-2027',
     ORG_NAME: 'Mortise 测试校',
@@ -2230,4 +2260,78 @@ test('mortise packages validate, enforce version gates, negotiate X-Zyt-Mortise 
     });
     assert.equal(res.status, 400, `server must reject ${forbiddenPerm} in Mortise descriptor`);
   }
+
+  // Reject net:fetch without explicit domains allowlist
+  const noDomainsNetZip = buildMortiseZip({
+    'manifest.json': JSON.stringify({
+      id: 'mortise.no-domains-net',
+      version: '0.1.1',
+      main: 'main.js',
+      permissions: ['script', 'net:fetch'],
+    }),
+    'main.js': 'export default async () => {}\n',
+  });
+  assert.equal(
+    (
+      await fetch(base + '/api/v1/admin/plugins/upload-mortise', {
+        method: 'POST',
+        headers: { Cookie: cookie, 'content-type': 'application/octet-stream' },
+        body: noDomainsNetZip,
+      })
+    ).status,
+    400,
+    'net:fetch without explicit domains allowlist must be rejected'
+  );
+
+  // Historical legacy .ztp row in SQLite: listed as deprecated=true in admin, NEVER delivered to devices, and can be deleted cleanly
+  const directStore = openDatabase(dir);
+  try {
+    const ts = Date.now();
+    directStore.db
+      .prepare(
+        `INSERT INTO plugins (id, name, version, author, description, icon, permissions_json, manifest_json, bundle_sha256, bundle_size, has_node_runtime, allow_node, is_official, created_at, updated_at)
+         VALUES (?, ?, ?, '', ?, 'extension', ?, ?, ?, 0, 0, 0, 0, ?, ?)`
+      )
+      .run(
+        'legacy.old-ztp',
+        '旧版 ZTP 插件',
+        '1.0.0',
+        '来自 v2.0.x 升级残留',
+        JSON.stringify(['homework:read']),
+        JSON.stringify({ schemaVersion: 3, id: 'legacy.old-ztp', name: '旧版 ZTP 插件', version: '1.0.0', permissions: ['homework:read'] }),
+        'deadbeef',
+        ts,
+        ts
+      );
+    directStore.db
+      .prepare(
+        `INSERT INTO plugin_assignments (plugin_id, scope, target_id, mode, preset_settings_json, lock_settings, updated_at)
+         VALUES (?, 'global', '', 'required', '{}', 0, ?)`
+      )
+      .run('legacy.old-ztp', ts);
+  } finally {
+    directStore.close();
+  }
+  const adminPluginsAfterLegacy = await (
+    await fetch(base + '/api/v1/admin/plugins', { headers: { Cookie: cookie } })
+  ).json();
+  const legacyRow = adminPluginsAfterLegacy.find((p) => p.id === 'legacy.old-ztp');
+  assert.ok(legacyRow, 'historical legacy plugin row should remain visible in admin for cleanup');
+  assert.equal(legacyRow.deprecated, true);
+
+  const stateWithLegacyRow = await (
+    await fetch(base + '/api/v1/device/state', {
+      headers: { Authorization: 'Bearer ' + dev.deviceToken, 'X-Zyt-Scene': '1', 'X-Zyt-Mortise': '1' },
+    })
+  ).json();
+  assert.equal(
+    stateWithLegacyRow.plugins.some((p) => p.id === 'legacy.old-ztp'),
+    false,
+    'historical legacy .ztp row MUST NOT be delivered to devices'
+  );
+  const delLegacy = await fetch(base + '/api/v1/admin/plugins/legacy.old-ztp', {
+    method: 'DELETE',
+    headers: { Cookie: cookie },
+  });
+  assert.equal(delLegacy.status, 200);
 });

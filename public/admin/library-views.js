@@ -23,7 +23,7 @@ export function renderLibraryView(state) {
         <div class="row-between" style="flex-wrap:wrap">
           <div class="sub-tabs" role="tablist">
             <button type="button" class="sub-tab ${sub === 'themes' ? 'active' : ''}" data-lib-tab="themes">主题包 (.zytheme)</button>
-            <button type="button" class="sub-tab ${sub === 'plugins' ? 'active' : ''}" data-lib-tab="plugins">插件包 (.ztp / JSON)</button>
+            <button type="button" class="sub-tab ${sub === 'plugins' ? 'active' : ''}" data-lib-tab="plugins">Mortise 扩展包 (.mortise)</button>
           </div>
           <div class="muted" style="font-size:12.5px">在「主题与插件」中分配给当前范围</div>
         </div>
@@ -107,9 +107,9 @@ function renderPluginsRepo(state) {
                   <div class="muted mono" style="font-size:11.5px">${esc(p.id)} · v${esc(p.version)}</div>
                 </div>
                 ${
-                  p.hasNodeRuntime
-                    ? `<span class="badge-pill ${p.allowNode ? 'warn' : 'danger'}">${p.allowNode ? 'Node 已放行' : 'Node 待审批'}</span>`
-                    : `<span class="badge-pill ok">声明式</span>`
+                  p.deprecated
+                    ? `<span class="badge-pill warn">旧版已弃用 (.ztp)</span>`
+                    : `<span class="badge-pill ok">Mortise</span>`
                 }
               </div>
               <div class="muted" style="font-size:12.5px;min-height:18px">${esc(p.description || '无简介')}</div>
@@ -118,30 +118,24 @@ function renderPluginsRepo(state) {
               </div>
               <div class="muted" style="font-size:12px">已分配规则：<strong>${(p.assignments || []).length}</strong> 条</div>
               <div class="row-wrap" style="margin-top:auto">
-                ${
-                  p.hasNodeRuntime
-                    ? `<button type="button" class="btn sm ${p.allowNode ? '' : 'soft'}" data-toggle-plugin-node="${esc(p.id)}" data-next-allow="${p.allowNode ? '0' : '1'}">${p.allowNode ? '撤销 Node 放行' : '批准 Node 运行'}</button>`
-                    : ''
-                }
-                <button type="button" class="btn sm danger" data-del-plugin="${esc(p.id)}">删除插件</button>
+                <button type="button" class="btn sm danger" data-del-plugin="${esc(p.id)}">${p.deprecated ? '移除旧版残留' : '删除扩展'}</button>
               </div>
             </div>`;
         })
         .join('')
-    : `<div class="muted" style="padding:24px 0">暂无托管插件。可上传 <span class="mono">.ztp</span> 单文件插件包或 <span class="mono">.ztplugin.json</span>，或一键安装官方示例插件。</div>`;
+    : `<div class="muted" style="padding:24px 0">暂无托管扩展。可上传 <span class="mono">.mortise</span> 扩展包并签名下发至教室大屏（旧版 .ztp 已于 v2.1.0 弃用）。</div>`;
 
   return `
     <div class="card">
       <div class="card-head">
         <div>
-          <div class="card-title">插件包仓库</div>
-          <div class="card-sub">支持直接上传 .ztp 压缩插件包或 .ztplugin.json 清单，通过服务端 Ed25519 签名安全下发教室大屏</div>
+          <div class="card-title">Mortise 扩展包仓库</div>
+          <div class="card-sub">统一支持上传 .mortise 沙箱扩展包，通过服务端 Ed25519 签名安全下发教室大屏</div>
         </div>
         <div class="row-wrap">
-          <button type="button" class="btn soft" data-action="install-starter-plugins">安装官方示例插件</button>
           <label class="btn primary" style="cursor:pointer">
-            上传 .ztp / .ztplugin.json
-            <input type="file" accept=".ztp,.zip,.json,.ztplugin.json" id="upload-plugin-file" style="display:none" />
+            上传 .mortise 扩展包
+            <input type="file" accept=".mortise" id="upload-plugin-file" style="display:none" />
           </label>
         </div>
       </div>

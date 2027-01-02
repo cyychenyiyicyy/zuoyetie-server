@@ -300,127 +300,18 @@ export function createPluginService(store, events) {
   }
 
   function savePlugin({ manifest, files = {}, isOfficial = false, allowNode = false }) {
-    if (!manifest || typeof manifest !== 'object') throw httpError(400, 'Invalid plugin manifest');
-    checkExtension(manifest);
-    if (!manifest.extension && typeof manifest.id==='string' && getPluginById(manifest.id.trim())?.manifest.extension) {
-      throw httpError(409,'统一包 ID 不得切换为传统可执行插件');
-    }
-    if (!manifest.mortise && typeof manifest.id==='string' && getPluginById(manifest.id.trim())?.manifest.mortise) {
-      throw httpError(409,'Mortise 扩展 ID 不得切换为其他格式插件');
-    }
-    if (manifest.extension) {
-      if (allowNode || !files || Object.keys(files).some(k=>!['manifest.json','package-meta.json'].includes(k))) {
-        throw httpError(400, '统一包只接收内联资源，禁止脚本与附加文件');
-      }
-      const previous = getPluginById(manifest.id);
-      if (previous && !previous.manifest.extension) throw httpError(409, '请为统一包选择独立 ID');
-      if (previous) {
-        const compare = String(manifest.version).split('.').map((n,i)=>Number(n)-Number(previous.version.split('.')[i])).find(Boolean);
-        if (compare<0 || (!compare && JSON.stringify(previous.manifest)!==JSON.stringify(manifest))) {
-          throw httpError(409,'修改后须提升版本号');
-        }
-      }
-    }
-    const name = String(manifest.name || '').trim();
-    const version = String(manifest.version || '1.0.0').trim();
-    if (!name) throw httpError(400, '插件缺少名称');
-    const { clean: id, dir: pluginDir } = assertSafePluginDir(manifest.id);
-
-    // Section 6: Validate & filter permissions — disallow homework:write / checkin:write
-    const rawPerms = Array.isArray(manifest.permissions) ? manifest.permissions.map(String) : [];
-    const forbidden = rawPerms.filter((p) => p === 'homework:write' || p === 'checkin:write');
-    if (forbidden.length > 0) {
-      throw httpError(400, `出于安全限制，插件不允许申请写作业/写登记权限：${forbidden.join(', ')}`);
-    }
-    const aliases = new Map([['ui:dialog','ui:modal'],['scheduler:timer','timer:schedule']]);
-    const cleanPerms = [...new Set(rawPerms.map(p=>aliases.get(p) || p).filter(p=>ALLOWED_PLUGIN_PERMISSIONS.has(p)))];
-    const sanitizedManifest = { ...manifest, id, name, version, permissions: cleanPerms };
-
-    mkdirSync(pluginDir, { recursive: true });
-
-    const cleanFiles = { 'manifest.json': JSON.stringify(sanitizedManifest, null, 2) };
-    let hasNodeRuntime = Boolean(
-      typeof sanitizedManifest.runtimeScript === 'string' && sanitizedManifest.runtimeScript.trim()
-    );
-    if (files && typeof files === 'object') {
-      for (const [relPath, content] of Object.entries(files)) {
-        const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
-        if (!cleanRel || cleanRel.includes('..') || cleanRel.startsWith('.')) continue;
-        if (typeof content !== 'string' || cleanRel.toLowerCase() === 'manifest.json') continue;
-        if (Buffer.byteLength(content) > 2 * 1024 * 1024) {
-          throw httpError(413, `插件文件 ${cleanRel} 超过 2 MiB 限制`);
-        }
-        if (/\.(?:m?js|cjs)$/i.test(cleanRel)) hasNodeRuntime = true;
-        cleanFiles[cleanRel] = content;
-      }
-    }
-
-    const bundleObj = { id, version, hasNodeRuntime, manifest: sanitizedManifest, files: cleanFiles };
-    const bundleJson = JSON.stringify(bundleObj);
-    const bundleSha = createHash('sha256').update(bundleJson).digest('hex');
-    const bundleSig = signing ? signing.sign(`plugin:${id}:${version}:${bundleSha}`) : '';
-    const signedBundleJson = JSON.stringify({
-      ...bundleObj,
-      sha256: bundleSha,
-      signature: bundleSig,
-      signingPublicKey: signing ? signing.publicKeyBase64 : '',
-    });
-    writeFileSync(resolve(pluginDir, 'bundle.json'), signedBundleJson, 'utf8');
-
-    const now = Date.now();
-    // An approval belongs to one reviewed bundle, even when version strings are reused.
-    const existing = db.prepare('SELECT allow_node, bundle_sha256 FROM plugins WHERE id = ?').get(id);
-    const finalAllowNode = allowNode === true ||
-      (existing?.bundle_sha256 === bundleSha && existing.allow_node === 1) ? 1 : 0;
-
-    db.prepare(
-      `INSERT INTO plugins (id, name, version, author, description, icon, permissions_json, manifest_json, bundle_sha256, bundle_size, has_node_runtime, allow_node, is_official, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         name = excluded.name, version = excluded.version, author = excluded.author,
-         description = excluded.description, icon = excluded.icon,
-         permissions_json = excluded.permissions_json, manifest_json = excluded.manifest_json,
-         bundle_sha256 = excluded.bundle_sha256, bundle_size = excluded.bundle_size,
-         has_node_runtime = excluded.has_node_runtime, allow_node = excluded.allow_node,
-         updated_at = excluded.updated_at`
-    ).run(
-      id,
-      name,
-      version,
-      String(sanitizedManifest.author || '社区开发者'),
-      String(sanitizedManifest.description || ''),
-      String(sanitizedManifest.icon || 'extension'),
-      JSON.stringify(cleanPerms),
-      JSON.stringify(sanitizedManifest),
-      bundleSha,
-      Buffer.byteLength(signedBundleJson),
-      hasNodeRuntime ? 1 : 0,
-      finalAllowNode,
-      isOfficial ? 1 : 0,
-      now,
-      now
-    );
-
-    events.notifyPluginsChanged('global', '');
-    return getPluginById(id);
+    throw httpError(410, '旧版 JSON / .ztp 插件格式已于 v2.1.0 弃用，请改用 .mortise 扩展包');
   }
 
   function setAllowNode(pluginId, allowNode) {
-    const current = getPluginById(pluginId);
-    if (allowNode && (current?.manifest.extension || current?.manifest.mortise)) {
-      throw httpError(400, '统一包与 Mortise 扩展禁止 Node');
-    }
-    const row = db.prepare('SELECT id FROM plugins WHERE id = ?').get(pluginId);
-    if (!row) throw httpError(404, 'Plugin not found');
-    db.prepare('UPDATE plugins SET allow_node = ?, updated_at = ? WHERE id = ?').run(allowNode ? 1 : 0, Date.now(), pluginId);
-    events.notifyPluginsChanged('global', '');
-    return getPluginById(pluginId);
+    throw httpError(400, 'v2.1.0 已统一使用 Mortise 沙箱扩展，禁止启用 Node 运行时');
   }
 
   function getPluginById(id) {
     const row = db.prepare('SELECT * FROM plugins WHERE id = ?').get(id);
     if (!row) return null;
     const assignments = db.prepare('SELECT * FROM plugin_assignments WHERE plugin_id = ?').all(id);
+    const manifest = JSON.parse(row.manifest_json || '{}');
     return {
       id: row.id,
       name: row.name,
@@ -429,11 +320,12 @@ export function createPluginService(store, events) {
       description: row.description,
       icon: row.icon,
       permissions: JSON.parse(row.permissions_json || '[]'),
-      manifest: JSON.parse(row.manifest_json || '{}'),
+      manifest,
+      deprecated: !Boolean(manifest && manifest.mortise),
       sha256: row.bundle_sha256,
       bundleSize: row.bundle_size,
-      hasNodeRuntime: Boolean(row.has_node_runtime),
-      allowNode: Boolean(row.allow_node),
+      hasNodeRuntime: false,
+      allowNode: false,
       isOfficial: Boolean(row.is_official),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -496,12 +388,7 @@ export function createPluginService(store, events) {
   }
 
   function installOfficialStarters() {
-    const installed = [];
-    for (const starter of OFFICIAL_STARTER_PLUGINS) {
-      const saved = savePlugin({ manifest: starter.manifest, files: starter.files, isOfficial: true });
-      installed.push(saved);
-    }
-    return installed;
+    throw httpError(410, '旧版 .ztp 官方示例插件已于 v2.1.0 弃用，请直接上传 .mortise 扩展包');
   }
 
   function getBundleJson(pluginId) {
@@ -517,8 +404,9 @@ export function createPluginService(store, events) {
     const all = listPlugins();
     const out = [];
     for (const p of all) {
-      if (p.manifest.extension && !scenes) continue;
-      if (p.manifest.mortise && !mortise) continue;
+      // v2.1.0: Only deliver verified Mortise extensions to Mortise-capable devices;
+      // historical legacy .ztp rows remain safely inert until deleted by admin.
+      if (!p.manifest?.mortise || !mortise) continue;
       const globalA = p.assignments.find((a) => a.scope === 'global');
       const classA = classId ? p.assignments.find((a) => a.scope === 'class' && a.targetId === classId) : null;
       const deviceA = deviceId ? p.assignments.find((a) => a.scope === 'device' && a.targetId === deviceId) : null;
@@ -660,32 +548,18 @@ export function createPluginService(store, events) {
   function savePluginFromZtp(zipBytes, { allowNode = false, assignments } = {}) {
     const extracted = extractZtpArchive(zipBytes);
     const manifestBuf = extracted['manifest.json'];
-    if (!manifestBuf) throw httpError(400, '.ztp 插件包缺少根目录 manifest.json');
+    if (!manifestBuf) throw httpError(400, '压缩包缺少根目录 manifest.json');
     let manifest;
     try {
       manifest = JSON.parse(manifestBuf.toString('utf8'));
     } catch {
-      throw httpError(400, '.ztp 内的 manifest.json 不是合法 JSON');
+      throw httpError(400, 'manifest.json 不是合法 JSON');
     }
     if (isMortiseManifest(manifest)) {
       if (allowNode) throw httpError(400, 'Mortise 扩展禁止 Node');
       return saveMortisePackage(zipBytes, { assignments });
     }
-    if (manifest.extension && extracted['package-meta.json']) {
-      let hashes;
-      try { hashes = JSON.parse(extracted['package-meta.json']).filesSha256; } catch {}
-      if (hashes?.['manifest.json'] !== createHash('sha256').update(manifestBuf).digest('hex')) throw httpError(400, '扩展清单摘要错误');
-    }
-    const files = {};
-    for (const [rel, bytes] of Object.entries(extracted)) {
-      if (rel === 'manifest.json') continue;
-      // Preserve UTF-8 source/JSON/text files cleanly
-      files[rel] = bytes.toString('utf8');
-    }
-    if (assignments !== undefined) validateAssignments(assignments);
-    const saved = savePlugin({ manifest, files, allowNode });
-    if (Array.isArray(assignments)) setAssignments(saved.id, assignments);
-    return getPluginById(saved.id);
+    throw httpError(410, '旧版 .ztp 插件格式已于 v2.1.0 弃用，请上传 .mortise 扩展包');
   }
 
   function assignTargets(pluginId, targets, { mode = 'required', presetSettings = null, lockSettings = false } = {}) {

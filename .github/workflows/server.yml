@@ -75,8 +75,9 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## 作业帖集控服务器 ${{ github.ref_name }}
 
-          - 内置 Flutter Web v2.0.11，支持环绕式居中展示卡、插画心愿滚轮与跨年归零态。
-          - 完整支持 2027 元旦极简主题包与零底栏侵入看板挂件的按设备精准分发。
+          - 内置 Flutter Web v2.1.0，全面统一使用 Mortise (`.mortise`) 扩展体系，正式弃用旧版 `.ztp` / Node 插件格式。
+          - 集控后台同步升级为纯 Mortise 扩展包上传与按设备/班级签发分发，旧版历史 `.ztp` 记录自动标为已弃用并禁止继续下发，可一键清理。
+          - 完善沙箱边界（`net:fetch` 强制显式域名白名单，彻底下线 `runtime:node`），修复并回归验证全套集控、同步与 Web E2E 流程。
           EOF
           gh release create "$tag" --verify-tag --latest --title "作业帖集控服务器 $tag" \
             --notes-file release-notes.md \

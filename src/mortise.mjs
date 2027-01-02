@@ -190,6 +190,9 @@ export function validateMortiseArchive(buf) {
     }
     domains = [...new Set(manifest.domains)];
   }
+  if (grants.includes('net:fetch') && (!domains || domains.length === 0)) {
+    throw fail('net:fetch requires a non-empty domains allowlist');
+  }
 
   let theme = {};
   if ('theme' in manifest) {
