@@ -18,6 +18,40 @@ const MORTISE_PERMISSIONS = new Set([
 
 const HOST_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
 
+const ZUOYETIE_ALLOWED_PERMISSIONS = new Set([
+  'homework:read',
+  'subjects:read',
+  'subjects:write',
+  'checkin:read',
+  'dock:page',
+  'dock:button',
+  'dock:capsule',
+  'banner:top',
+  'board:widget',
+  'settings:register',
+  'settings:read',
+  'settings:write',
+  'ui:notify',
+  'ui:modal',
+  'ui:slots',
+  'ui:override',
+  'hooks:listen',
+  'hooks:intercept',
+  'sync:provider',
+  'clipboard:write',
+  'storage:kv',
+  'network:fetch',
+  'timer:schedule',
+  'theme:read',
+  'theme:write',
+]);
+
+const ZUOYETIE_FORBIDDEN_PERMISSIONS = new Set([
+  'homework:write',
+  'checkin:write',
+  'runtime:node',
+]);
+
 function fail(message) {
   return Object.assign(new Error(`Invalid Mortise package: ${message}`), { status: 400 });
 }
@@ -189,12 +223,14 @@ export function validateMortiseArchive(buf) {
     }
   }
 
+  const assetFiles = new Map();
   if ('assets' in manifest) {
     if (!Array.isArray(manifest.assets)) throw fail('invalid manifest assets');
     for (const asset of manifest.assets) {
       if (typeof asset !== 'string' || !/^assets\/.+\.(png|jpg|jpeg|webp|json)$/i.test(asset) || !files.has(asset)) {
         throw fail(`invalid or missing asset "${asset}"`);
       }
+      assetFiles.set(asset, files.get(asset));
       files.delete(asset);
     }
   }
@@ -203,6 +239,76 @@ export function validateMortiseArchive(buf) {
     throw fail(`undeclared files: ${[...files.keys()].join(', ')}`);
   }
 
+  // Validate optional Zuoyetie extended descriptor (`assets/zuoyetie.json`).
+  let zuoyetie = null;
+  const effectivePerms = [...grants];
+  if (assetFiles.has('assets/zuoyetie.json')) {
+    let desc;
+    try {
+      desc = JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(assetFiles.get('assets/zuoyetie.json')));
+    } catch {
+      throw fail('assets/zuoyetie.json is not valid UTF-8 JSON');
+    }
+    if (!desc || typeof desc !== 'object' || Array.isArray(desc)) {
+      throw fail('assets/zuoyetie.json must be a JSON object');
+    }
+    if ('runtimeScript' in desc || 'backgroundServices' in desc) {
+      throw fail('Mortise extensions cannot declare runtimeScript or backgroundServices');
+    }
+    if ('permissions' in desc) {
+      if (!Array.isArray(desc.permissions)) {
+        throw fail('assets/zuoyetie.json permissions must be an array');
+      }
+      for (const rawPerm of desc.permissions) {
+        const perm = String(rawPerm || '').trim();
+        if (ZUOYETIE_FORBIDDEN_PERMISSIONS.has(perm)) {
+          throw fail(`forbidden permission in assets/zuoyetie.json: ${perm}`);
+        }
+        if (!MORTISE_PERMISSIONS.has(perm) && !ZUOYETIE_ALLOWED_PERMISSIONS.has(perm)) {
+          throw fail(`unsupported permission in assets/zuoyetie.json: ${perm}`);
+        }
+        if (!effectivePerms.includes(perm)) effectivePerms.push(perm);
+      }
+    }
+    zuoyetie = {
+      name: typeof desc.name === 'string' ? desc.name.trim() : '',
+      author: typeof desc.author === 'string' ? desc.author.trim() : '',
+      description: typeof desc.description === 'string' ? desc.description.trim() : '',
+      icon: typeof desc.icon === 'string' ? desc.icon.trim() : '',
+    };
+  }
+
+  // Validate optional full schema-1 ThemePack (`assets/theme.json`).
+  let themePackName = '';
+  if (assetFiles.has('assets/theme.json')) {
+    if (!grants.includes('theme:write')) {
+      throw fail('assets/theme.json requires theme:write permission');
+    }
+    let tp;
+    try {
+      tp = JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(assetFiles.get('assets/theme.json')));
+    } catch {
+      throw fail('assets/theme.json is not valid UTF-8 JSON');
+    }
+    if (!tp || typeof tp !== 'object' || Array.isArray(tp) || tp.schema !== 1 || typeof tp.id !== 'string') {
+      throw fail('assets/theme.json must be a schema 1 ThemePack object');
+    }
+    if (typeof tp.name === 'string') themePackName = tp.name.trim();
+  }
+
   const digest = createHash('sha256').update(buf).digest('hex');
-  return { id, version, digest, permissions: grants, domains, theme, hasScript, manifest };
+  return {
+    id,
+    version,
+    digest,
+    permissions: effectivePerms,
+    mortisePermissions: grants,
+    domains,
+    theme,
+    hasScript,
+    hasThemePack: assetFiles.has('assets/theme.json'),
+    themePackName,
+    zuoyetie,
+    manifest,
+  };
 }

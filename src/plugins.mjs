@@ -566,24 +566,36 @@ export function createPluginService(store, events) {
     if (assignments !== undefined) validateAssignments(assignments);
 
     const displayName = String(
-      parsed.theme.title || parsed.manifest.name || parsed.id
+      parsed.zuoyetie?.name ||
+        parsed.themePackName ||
+        parsed.theme.title ||
+        parsed.manifest.name ||
+        parsed.id
     ).trim();
     const description = String(
-      parsed.manifest.description ||
+      parsed.zuoyetie?.description ||
+        parsed.manifest.description ||
         (parsed.hasScript ? 'Mortise 跨平台脚本与界面扩展包' : 'Mortise 纯主题扩展包')
+    ).trim();
+    const author = String(
+      parsed.zuoyetie?.author || parsed.manifest.author || 'Mortise'
+    ).trim();
+    const icon = String(
+      parsed.zuoyetie?.icon || (parsed.hasScript ? 'extension' : 'palette')
     ).trim();
     const sanitizedManifest = {
       id,
       name: displayName,
       version: parsed.version,
-      author: String(parsed.manifest.author || 'Mortise'),
+      author,
       description,
-      icon: parsed.hasScript ? 'extension' : 'palette',
+      icon,
       permissions: parsed.permissions,
       mortise: {
         api: 1,
         digest: parsed.digest,
         hasScript: parsed.hasScript,
+        hasThemePack: parsed.hasThemePack,
         theme: parsed.theme,
         ...(parsed.domains ? { domains: parsed.domains } : {}),
       },

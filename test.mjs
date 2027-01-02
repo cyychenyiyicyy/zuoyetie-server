@@ -2167,4 +2167,67 @@ test('mortise packages validate, enforce version gates, negotiate X-Zyt-Mortise 
   assert.equal(bundle.sha256, dirEntry.sha256);
   const decodedArchive = Buffer.from(bundle.files['package.mortise.b64'], 'base64');
   assert.deepEqual(decodedArchive, v1Zip);
+
+  // Extended Mortise package with assets/zuoyetie.json + assets/theme.json succeeds
+  const extendedZip = buildMortiseZip({
+    'manifest.json': JSON.stringify({
+      id: 'mortise.newyear-extended',
+      version: '0.1.1',
+      main: 'main.js',
+      permissions: ['script', 'theme:write', 'ui:slots', 'host:read', 'host:command', 'storage:kv'],
+      assets: ['assets/zuoyetie.json', 'assets/theme.json'],
+    }),
+    'main.js': "export default async ({ slots, h }) => { await slots.add('board.center', 'center', h('Text', { text: '2027' })) }\n",
+    'assets/zuoyetie.json': JSON.stringify({
+      name: '晨光序 · 2027',
+      author: '作业帖',
+      description: '完整扩展元数据测试',
+      icon: 'celebration',
+      permissions: ['homework:read', 'settings:register', 'ui:notify', 'hooks:listen'],
+    }),
+    'assets/theme.json': JSON.stringify({
+      schema: 1,
+      id: 'newyear-2027-dawn',
+      name: '晨光序 · 2027',
+      base: 'light',
+      colors: { surface: '#FFF9F4', primary: '#AB2839', onSurface: '#382425' },
+    }),
+  });
+  const extUp = await fetch(base + '/api/v1/admin/plugins/upload-mortise', {
+    method: 'POST',
+    headers: { Cookie: cookie, 'content-type': 'application/octet-stream' },
+    body: extendedZip,
+  });
+  assert.equal(extUp.status, 201);
+  const extSaved = await extUp.json();
+  assert.equal(extSaved.name, '晨光序 · 2027');
+  assert.equal(extSaved.icon, 'celebration');
+  assert.equal(extSaved.manifest.mortise.hasThemePack, true);
+  assert.ok(extSaved.permissions.includes('homework:read'));
+  assert.ok(extSaved.permissions.includes('ui:notify'));
+  assert.ok(extSaved.permissions.includes('hooks:listen'));
+
+  // Reject forbidden permissions (homework:write / checkin:write / runtime:node) in assets/zuoyetie.json
+  for (const forbiddenPerm of ['homework:write', 'checkin:write', 'runtime:node']) {
+    const badPermZip = buildMortiseZip({
+      'manifest.json': JSON.stringify({
+        id: 'mortise.forbidden-perm',
+        version: '0.1.1',
+        main: 'main.js',
+        permissions: ['script', 'host:command'],
+        assets: ['assets/zuoyetie.json'],
+      }),
+      'main.js': 'export default async () => {}\n',
+      'assets/zuoyetie.json': JSON.stringify({
+        name: '非法权限包',
+        permissions: [forbiddenPerm],
+      }),
+    });
+    const res = await fetch(base + '/api/v1/admin/plugins/upload-mortise', {
+      method: 'POST',
+      headers: { Cookie: cookie, 'content-type': 'application/octet-stream' },
+      body: badPermZip,
+    });
+    assert.equal(res.status, 400, `server must reject ${forbiddenPerm} in Mortise descriptor`);
+  }
 });
